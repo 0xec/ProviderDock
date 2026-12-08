@@ -59,14 +59,14 @@ jobs:
             -format UDZO \
             "ProviderDock-macos-arm64.dmg"
 
-      - name: Build Windows installers & portable zip
+      - name: Build Windows packages
         if: startsWith(matrix.platform, 'windows-')
         shell: pwsh
         run: |
           if ("${{ matrix.platform }}" -eq "windows-arm64") {
-            bun run tauri build --bundles nsis --target ${{ matrix.target }}
+            bun run tauri build --no-bundle --target ${{ matrix.target }}
           } else {
-            bun run tauri build --target ${{ matrix.target }}
+            bun run tauri build --bundles msi --target ${{ matrix.target }}
           }
           $releaseDir = "src-tauri/target/${{ matrix.target }}/release"
           $portableDir = "portable-${{ matrix.platform }}"
@@ -91,7 +91,6 @@ jobs:
           name: ProviderDock-${{ matrix.platform }}
           path: |
             ProviderDock-${{ matrix.platform }}-portable.zip
-            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
 
   release:
