@@ -374,19 +374,17 @@ impl Agent for CodexAgent {
                     "command" => cur_cmd = val.to_string(),
                     "url" => cur_url = val.to_string(),
                     "enabled" => cur_enabled = val != "false",
-                    "args" => {
-                        if val.starts_with('[') && val.ends_with(']') {
-                            let inner = &val[1..val.len() - 1];
-                            cur_args = inner
-                                .split(',')
-                                .map(|s| {
-                                    s.trim()
-                                        .trim_matches(|c| c == '"' || c == '\'')
-                                        .to_string()
-                                })
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                        }
+                    "args" if val.starts_with('[') && val.ends_with(']') => {
+                        let inner = &val[1..val.len() - 1];
+                        cur_args = inner
+                            .split(',')
+                            .map(|s| {
+                                s.trim()
+                                    .trim_matches(|c| c == '"' || c == '\'')
+                                    .to_string()
+                            })
+                            .filter(|s| !s.is_empty())
+                            .collect();
                     }
                     _ => {}
                 }
