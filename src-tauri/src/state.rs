@@ -294,9 +294,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
         let Some(agent) = crate::agents::registry().get(&plan.agent_id) else {
             continue;
         };
-        if !agent.is_installed() {
-            continue;
-        }
+        let installed = agent.is_installed();
         let ag = agent.descriptor();
         let mut bindings = vec![];
         for b in &plan.bindings {
@@ -320,6 +318,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "glyph": ag.icon_glyph,
             "configPath": agent.display_config_path(),
             "supportsMultiProvider": ag.supports_multi_provider,
+            "installed": installed,
             "enabled": plan.enabled,
             "routeMode": plan.route_mode,
             "env": plan.env,
