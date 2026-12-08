@@ -155,7 +155,7 @@ fn stepfun_plan_usage_and_balance_modes() {
     assert_eq!(bal_snap.balances[0].primary_text(), "¥20.00");
 
     let custom = providers::registry().get("custom").unwrap();
-    let newapi_body = r#"{"code":true,"data":{"expires_at":0,"name":"Reasonix-0xEC","object":"token_usage","total_available":0,"total_granted":23405,"total_used":156410,"unlimited_quota":true},"message":"ok"}"#;
+    let newapi_body = r#"{"code":true,"data":{"expires_at":0,"name":"test-token","object":"token_usage","total_available":0,"total_granted":23405,"total_used":156410,"unlimited_quota":true},"message":"ok"}"#;
     let newapi_snap = custom.parse_quota_response(200, newapi_body).unwrap();
     assert_eq!(newapi_snap.balances.len(), 1);
     assert!(matches!(newapi_snap.balances[0].kind, BalanceKind::Unlimited));
@@ -933,6 +933,9 @@ async fn live_quota_smoke_from_dotenv() {
         ("custom-fundeai-token", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/api/usage/token"), QuotaMode::Balance),
         ("custom-fundeai-sub", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/v1/dashboard/billing/subscription"), QuotaMode::Balance),
         ("custom-fundeai-usage", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/v1/dashboard/billing/usage"), QuotaMode::Balance),
+        ("custom-newapi-token", "NEWAPI_API_KEY", Some("NEWAPI_BASE_URL"), Some("https://newapi.example.com/api/usage/token"), QuotaMode::Balance),
+        ("custom-newapi-sub", "NEWAPI_API_KEY", Some("NEWAPI_BASE_URL"), Some("https://newapi.example.com/v1/dashboard/billing/subscription"), QuotaMode::Balance),
+        ("custom-newapi-usage", "NEWAPI_API_KEY", Some("NEWAPI_BASE_URL"), Some("https://newapi.example.com/v1/dashboard/billing/usage"), QuotaMode::Balance),
     ];
 
     let client = reqwest::Client::new();
