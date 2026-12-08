@@ -25,7 +25,13 @@ impl Provider for MiniMaxProvider {
             quota_mode: "window".into(),
             default_endpoint: "https://api.minimaxi.com/v1".into(),
             default_models: vec![
-                ModelSpec::new("MiniMax-M2.5", 200, 16, &["text", "image"], &["low", "high"]),
+                ModelSpec::new(
+                    "MiniMax-M2.5",
+                    200,
+                    16,
+                    &["text", "image"],
+                    &["low", "high"],
+                ),
                 ModelSpec::new("MiniMax-M2.1", 200, 8, &["text"], &[]),
             ],
             remote_catalog: ["MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-Text-01"]
@@ -134,10 +140,7 @@ fn minimax_reset(obj: &Value, end_key: &str, remains_key: &str) -> ResetSchedule
     if end_raw > 0 {
         return ResetSchedule::AtEpochMs(epoch_to_ms(end_raw));
     }
-    let remains_ms = obj
-        .get(remains_key)
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0) as i64;
+    let remains_ms = obj.get(remains_key).and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
     if remains_ms > 0 {
         return ResetSchedule::AtEpochMs(Local::now().timestamp_millis() + remains_ms);
     }

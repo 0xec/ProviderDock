@@ -30,7 +30,13 @@ impl Provider for StepFunProvider {
             quota_mode: "window".into(),
             default_endpoint: "https://api.stepfun.com/step_plan/v1".into(),
             default_models: vec![
-                ModelSpec::new("step-3.7-flash", 262, 16, &["text", "image"], &["low", "medium", "high"]),
+                ModelSpec::new(
+                    "step-3.7-flash",
+                    262,
+                    16,
+                    &["text", "image"],
+                    &["low", "medium", "high"],
+                ),
                 ModelSpec::new("step-2-16k", 16, 4, &["text"], &[]),
                 ModelSpec::new("step-1o-turbo-vision", 32, 8, &["text", "image"], &[]),
             ],
@@ -338,7 +344,12 @@ fn parse_step_plan_usage(root: &Value) -> Result<QuotaSnapshot, String> {
             }
             let reset = reset_from_keys(
                 bucket,
-                &["resets_at_ms", "reset_at_ms", "expires_at_ms", "expire_at_ms"],
+                &[
+                    "resets_at_ms",
+                    "reset_at_ms",
+                    "expires_at_ms",
+                    "expire_at_ms",
+                ],
             )
             .epoch_ms()
             .unwrap_or(0);
@@ -436,7 +447,10 @@ fn parse_stepfun_dashboard(root: &Value) -> Result<QuotaSnapshot, String> {
         -1.0,
     );
     if credit_left < 0.0 {
-        credit_left = js_num_or(credit.get("topup_credit_left_rate").unwrap_or(&json!(-1)), -1.0);
+        credit_left = js_num_or(
+            credit.get("topup_credit_left_rate").unwrap_or(&json!(-1)),
+            -1.0,
+        );
     }
     let mut total = 0.0;
     let mut residual = 0.0;
