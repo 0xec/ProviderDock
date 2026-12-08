@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   Button,
   Checkbox,
   Divider,
   Dropdown,
   Empty,
   Flex,
+  Input,
   List,
   Modal,
   Segmented,
@@ -22,13 +24,114 @@ import {
   CloseOutlined,
   CheckOutlined,
   HolderOutlined,
+  DeleteOutlined,
+  PlusOutlined,
 } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
 import { BrandAvatar, SurfaceCard } from "../ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
-import { api, type Subscription } from "../api";
+import { api, type AgentInfo, type Subscription } from "../api";
 
 const { Text, Title } = Typography;
+
+type EnvRow = { key: string; value: string };
+
+function AgentEnvSection({ agent }: { agent: AgentInfo }) {
+  const { run } = useApp();
+  const [rows, setRows] = useState<EnvRow[]>([{ key: "", value: "" }]);
+  const [error, setError] = useState("");
+  const skipAutoSave = useRef(true);
+  const envKey = JSON.stringify(agent.env ?? {});
+  const savedEnvKey = JSON.stringify(
+    Object.entries(agent.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  );
+
+  useEffect(() => {
+    skipAutoSave.current = true;
+    const entries = Object.entries(agent.env ?? {});
+    setRows(entries.length ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }]);
+    setError("");
+  }, [agent.id, envKey]);
+
+  useEffect(() => {
+    if (skipAutoSave.current) {
+      skipAutoSave.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const env: Record<string, string> = {};
+      for (const row of rows) {
+        const key = row.key.trim();
+        if (!key && !row.value) continue;
+        if (!key) {
+          setError("ENV 名称不能为空");
+          return;
+        }
+        if (Object.prototype.hasOwnProperty.call(env, key)) {
+          setError(`ENV 名称重复：${key}`);
+          return;
+        }
+        env[key] = row.value;
+      }
+      const nextEnvKey = JSON.stringify(
+        Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
+      );
+      if (nextEnvKey === savedEnvKey) return;
+      setError("");
+      run(() => api.saveAgentEnv(agent.id, env));
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [rows, agent.id, savedEnvKey, run]);
+
+  const updateRow = (index: number, patch: Partial<EnvRow>) => {
+    setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    setError("");
+  };
+
+  return (
+    <SurfaceCard
+      title="ENV"
+      extra={<Text type="secondary" style={{ fontSize: 12 }}>修改后自动保存</Text>}
+    >
+      <Flex vertical gap={10}>
+        {error && <Alert type="error" showIcon message={error} />}
+        {rows.map((row, index) => (
+          <Flex key={index} align="center" gap={8}>
+            <Input
+              value={row.key}
+              onChange={(e) => updateRow(index, { key: e.target.value })}
+              placeholder="KEY"
+              spellCheck={false}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <Input
+              value={row.value}
+              onChange={(e) => updateRow(index, { value: e.target.value })}
+              placeholder="VALUE"
+              spellCheck={false}
+              style={{ flex: 2, minWidth: 0 }}
+            />
+            <Button
+              type="text"
+              danger
+              icon={<DeleteOutlined />}
+              aria-label="删除 ENV 配置项"
+              onClick={() => setRows((prev) => prev.filter((_, i) => i !== index))}
+            />
+          </Flex>
+        ))}
+        <Flex align="center" gap={12} wrap>
+          <Button icon={<PlusOutlined />} onClick={() => setRows((prev) => [...prev, { key: "", value: "" }])}>
+            添加配置项
+          </Button>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            修改后自动保存到 {agent.configPath} 的 env；{agent.enabled ? "立即写入配置" : "启用 Agent 后写入配置"}
+          </Text>
+        </Flex>
+      </Flex>
+    </SurfaceCard>
+  );
+}
 
 export default function AgentsPage({
   sidebarOpen,
@@ -56,7 +159,12 @@ export default function AgentsPage({
   useEffect(() => () => dragCleanup.current?.(), []);
 
   const sorted = useMemo(
-    () => [...agents].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+    () =>
+      [...agents].sort(
+        (a, b) =>
+          Number(b.enabled) - Number(a.enabled) ||
+          a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      ),
     [agents]
   );
   const agent = agents.find((a) => a.id === selectedAgentId) ?? agents[0];
@@ -108,7 +216,11 @@ export default function AgentsPage({
                     background: selected ? token.colorPrimary : undefined,
                   }}
                 >
-                  <Flex align="center" gap={10} style={{ width: "100%", minWidth: 0 }}>
+                  <Flex
+                    align="center"
+                    gap={10}
+                    style={{ width: "100%", minWidth: 0, opacity: a.enabled ? 1 : 0.55 }}
+                  >
                     <BrandAvatar
                       name={a.id}
                       glyph={a.glyph}
@@ -325,6 +437,8 @@ export default function AgentsPage({
                 />
               )}
             </SurfaceCard>
+
+            {agent.id === "claude" && <AgentEnvSection agent={agent} />}
 
             <SurfaceCard
               title="从订阅池多选模型"

@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{application_exists, command_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Map, Value};
@@ -21,6 +21,10 @@ impl Agent for OpenCodeAgent {
 
     fn icon_file(&self) -> &str {
         "opencode.svg"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("opencode") || application_exists(&["OpenCode"])
     }
 
     fn descriptor(&self) -> AgentDescriptor {

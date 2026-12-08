@@ -42,7 +42,11 @@ impl ModelsDev {
         }
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if self.parse(&text) {
-            let _ = std::fs::create_dir_all(models_dev_cache_path().parent().unwrap_or(std::path::Path::new(".")));
+            let _ = std::fs::create_dir_all(
+                models_dev_cache_path()
+                    .parent()
+                    .unwrap_or(std::path::Path::new(".")),
+            );
             let _ = std::fs::write(models_dev_cache_path(), &text);
             Ok(self.cached_count())
         } else {
@@ -74,10 +78,26 @@ impl ModelsDev {
                     &[],
                 );
                 let limit = m_obj.get("limit").cloned().unwrap_or(Value::Null);
-                let ctx_raw = limit.get("context").and_then(|v| v.as_i64()).unwrap_or(200000);
-                let out_raw = limit.get("output").and_then(|v| v.as_i64()).unwrap_or(16384);
-                spec.context_limit_k = (if ctx_raw >= 1024 { ctx_raw / 1000 } else { ctx_raw }).max(1) as i32;
-                spec.max_output_tokens_k = (if out_raw >= 1024 { out_raw / 1000 } else { out_raw }).max(1) as i32;
+                let ctx_raw = limit
+                    .get("context")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(200000);
+                let out_raw = limit
+                    .get("output")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(16384);
+                spec.context_limit_k = (if ctx_raw >= 1024 {
+                    ctx_raw / 1000
+                } else {
+                    ctx_raw
+                })
+                .max(1) as i32;
+                spec.max_output_tokens_k = (if out_raw >= 1024 {
+                    out_raw / 1000
+                } else {
+                    out_raw
+                })
+                .max(1) as i32;
                 if let Some(mods) = m_obj
                     .get("modalities")
                     .and_then(|m| m.get("input"))
@@ -94,7 +114,10 @@ impl ModelsDev {
                 if spec.input_modalities.is_empty() {
                     spec.input_modalities.push("text".into());
                 }
-                let has_reasoning = m_obj.get("reasoning").and_then(|v| v.as_bool()).unwrap_or(false);
+                let has_reasoning = m_obj
+                    .get("reasoning")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 if let Some(opts) = m_obj.get("reasoning_options").and_then(|v| v.as_array()) {
                     for opt in opts {
                         if opt.get("type").and_then(|v| v.as_str()) == Some("effort") {
@@ -119,8 +142,10 @@ impl ModelsDev {
                 if let Some(cost) = m_obj.get("cost").filter(|c| c.is_object()) {
                     if cost.get("input").is_some() || cost.get("output").is_some() {
                         spec.has_pricing = true;
-                        spec.input_cost_per_m = cost.get("input").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        spec.output_cost_per_m = cost.get("output").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        spec.input_cost_per_m =
+                            cost.get("input").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        spec.output_cost_per_m =
+                            cost.get("output").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         spec.cache_read_cost_per_m = cost
                             .get("cache_read")
                             .and_then(|v| v.as_f64())
@@ -134,12 +159,24 @@ impl ModelsDev {
                 let prov_lower = prov_key.to_lowercase();
                 let should_replace = |cand: &ModelSpec, existing: &ModelSpec| -> bool {
                     const CANONICAL: &[&str] = &[
-                        "anthropic", "openai", "deepseek", "google", "zai", "zhipuai", "opencode-go",
-                        "opencode", "stepfun", "minimax", "xai", "qwen", "openrouter",
+                        "anthropic",
+                        "openai",
+                        "deepseek",
+                        "google",
+                        "zai",
+                        "zhipuai",
+                        "opencode-go",
+                        "opencode",
+                        "stepfun",
+                        "minimax",
+                        "xai",
+                        "qwen",
+                        "openrouter",
                     ];
-                    let cand_paid = cand.has_pricing && (cand.input_cost_per_m > 0.0 || cand.output_cost_per_m > 0.0);
-                    let exist_paid =
-                        existing.has_pricing && (existing.input_cost_per_m > 0.0 || existing.output_cost_per_m > 0.0);
+                    let cand_paid = cand.has_pricing
+                        && (cand.input_cost_per_m > 0.0 || cand.output_cost_per_m > 0.0);
+                    let exist_paid = existing.has_pricing
+                        && (existing.input_cost_per_m > 0.0 || existing.output_cost_per_m > 0.0);
                     if cand_paid != exist_paid {
                         return cand_paid;
                     }
@@ -147,8 +184,10 @@ impl ModelsDev {
                     cand_canon && cand_paid
                 };
                 let key_lower = spec.id.to_lowercase();
-                let insert_if = |next: &mut HashMap<String, ModelSpec>, key: &str, spec: &ModelSpec| {
-                    match next.get(key) {
+                let insert_if =
+                    |next: &mut HashMap<String, ModelSpec>, key: &str, spec: &ModelSpec| match next
+                        .get(key)
+                    {
                         Some(existing) => {
                             if should_replace(spec, existing) {
                                 next.insert(key.to_string(), spec.clone());
@@ -157,8 +196,7 @@ impl ModelsDev {
                         None => {
                             next.insert(key.to_string(), spec.clone());
                         }
-                    }
-                };
+                    };
                 insert_if(&mut next, &key_lower, &spec);
                 if let Some(slash) = key_lower.rfind('/') {
                     let short = &key_lower[slash + 1..];
@@ -228,13 +266,18 @@ impl ModelsDev {
             let mut shared = 0;
             for tt in &target_tokens {
                 for ct in &cand_tokens {
-                    if tt == ct || (tt.len() >= 3 && ct.starts_with(tt)) || (ct.len() >= 3 && tt.starts_with(ct)) {
+                    if tt == ct
+                        || (tt.len() >= 3 && ct.starts_with(tt))
+                        || (ct.len() >= 3 && tt.starts_with(ct))
+                    {
                         shared += 1;
                         break;
                     }
                 }
             }
-            let union = (target_tokens.len() + cand_tokens.len()).saturating_sub(shared).max(1);
+            let union = (target_tokens.len() + cand_tokens.len())
+                .saturating_sub(shared)
+                .max(1);
             let mut score = shared as f64 / union as f64;
             if c_norm.contains(&norm_target) || norm_target.contains(&c_norm) {
                 score += 0.25;
@@ -265,7 +308,15 @@ impl ModelsDev {
 
 fn normalize(s: &str) -> String {
     let mut out = s.to_string();
-    for suffix in [":free", ":preview", ":latest", "-free", "-preview", "-latest", "-instruct"] {
+    for suffix in [
+        ":free",
+        ":preview",
+        ":latest",
+        "-free",
+        "-preview",
+        "-latest",
+        "-instruct",
+    ] {
         if out.ends_with(suffix) {
             out.truncate(out.len() - suffix.len());
         }
