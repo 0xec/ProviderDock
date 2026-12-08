@@ -1,0 +1,179 @@
+use crate::agents::config_io::*;
+use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::model::WireProtocol;
+use crate::paths::expand_home;
+use serde_json::{json, Map, Value};
+
+pub struct OpenCodeAgent;
+
+fn primary_path() -> String {
+    if expand_home("~/.config/opencode/opencode.jsonc").exists() {
+        "~/.config/opencode/opencode.jsonc".to_string()
+    } else {
+        "~/.config/opencode/opencode.json".to_string()
+    }
+}
+
+impl Agent for OpenCodeAgent {
+    fn id(&self) -> &str {
+        "opencode"
+    }
+
+    fn icon_file(&self) -> &str {
+        "opencode.svg"
+    }
+
+    fn descriptor(&self) -> AgentDescriptor {
+        AgentDescriptor {
+            id: "opencode".into(),
+            display_name: "OpenCode".into(),
+            icon_glyph: "▣".into(),
+            supports_multi_provider: true,
+            primary_config_path: "~/.config/opencode/opencode.json".into(),
+            skills_dir: "~/.config/opencode/skills".into(),
+        }
+    }
+
+    fn default_ingress_protocol(&self) -> WireProtocol {
+        WireProtocol::OpenAiChat
+    }
+
+    fn extract_session_id(&self, headers: &[(String, String)], _body: &Value) -> Option<String> {
+        headers
+            .iter()
+            .find(|(k, _)| k == "x-opencode-session")
+            .or_else(|| headers.iter().find(|(k, _)| k == "x-session-id"))
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
+        let plan = ctx.plan;
+        let path = primary_path();
+        let mut root = read_jsonc(&expand_home(&path));
+        if !root.is_object() {
+            root = json!({});
+        }
+        let obj = root.as_object_mut().unwrap();
+        if !obj.contains_key("$schema") {
+            obj.insert("$schema".into(), json!("https://opencode.ai/config.json"));
+        }
+        obj.remove("provider");
+        let mut providers = obj
+            .get("providers")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+
+        if plan.route_mode == "proxy" {
+            let mut models = Map::new();
+            for b in &plan.bindings {
+                let sub = ctx.find_sub(&b.sub_id);
+                let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+                let label = match sub {
+                    Some(s) => format!("{} ({})", b.model_id, s.name),
+                    None => b.model_id.clone(),
+                };
+                models.insert(b.model_id.clone(), model_spec_to_opencode(spec, &label));
+            }
+            providers.insert(
+                "ai-sub-switch".into(),
+                json!({
+                    "name": "AI Sub Switch",
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "settings": {
+                        "baseURL": format!("http://127.0.0.1:{}/route/opencode/v1", plan.gateway_port),
+                        "apiKey": "local-gateway-token"
+                    },
+                    "models": Value::Object(models)
+                }),
+            );
+        } else {
+            providers.remove("ai-sub-switch");
+            let mut built: Vec<(String, Value)> = vec![];
+            for b in &plan.bindings {
+                let sub = match ctx.find_sub(&b.sub_id) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let idx = built.iter().position(|(k, _)| k == &sub.id);
+                let entry = match idx {
+                    Some(i) => &mut built[i].1,
+                    None => {
+                        let is_responses = sub.protocol.to_lowercase().contains("responses");
+                        let anth_only = !is_responses
+                            && sub.protocol.to_lowercase().contains("anthropic")
+                            && !sub.protocol.to_lowercase().contains("openai");
+                        let package = if is_responses {
+                            "@opencode/ai/providers/openai"
+                        } else if anth_only {
+                            "@opencode/ai/providers/anthropic"
+                        } else {
+                            "@opencode/ai/providers/openai-compatible"
+                        };
+                        let sub_proto = if is_responses {
+                            WireProtocol::OpenAiResponses
+                        } else if anth_only {
+                            WireProtocol::Anthropic
+                        } else {
+                            WireProtocol::OpenAiChat
+                        };
+                        let resolved_url = crate::agents::endpoint_for_sub(sub, sub_proto);
+                        built.push((
+                            sub.id.clone(),
+                            json!({
+                                "name": sub.name,
+                                "package": package,
+                                "settings": {
+                                    "baseURL": resolved_url,
+                                    "apiKey": if sub.api_key.is_empty() { "sk-••••" } else { &sub.api_key },
+                                },
+                            }),
+                        ));
+                        &mut built.last_mut().unwrap().1
+                    }
+                };
+                let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+                entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, &b.model_id);
+            }
+            for (k, v) in built {
+                providers.insert(k, v);
+            }
+        }
+        obj.insert("providers".into(), Value::Object(providers));
+        if !plan.default_binding.model_id.is_empty() {
+            let prefix = if plan.route_mode == "proxy" {
+                "ai-sub-switch".to_string()
+            } else {
+                plan.default_binding.sub_id.clone()
+            };
+            obj.insert(
+                "model".into(),
+                json!(format!("{}/{}", prefix, plan.default_binding.model_id)),
+            );
+        }
+        json_pretty(&root)
+    }
+
+    fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
+        let path = primary_path();
+        let content = self.preview_config(ctx);
+        atomic_write("opencode", &path, &content)?;
+        Ok(format!("已写入 {}", path))
+    }
+
+    fn restore(&self) -> Result<(), String> {
+        let path = primary_path();
+        restore_backup_if_exists("opencode_prompt", "~/.config/opencode/AGENTS.md")?;
+        restore_backup_if_exists("opencode_mcp", &path)?;
+        restore_backup("opencode", &path)
+    }
+
+    fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
+        merge_json_mcp_and_write("opencode", &primary_path(), "mcp", servers, true)
+    }
+
+    fn scan_mcp(&self) -> Vec<Value> {
+        read_json_mcp(&primary_path(), "mcp")
+    }
+}
