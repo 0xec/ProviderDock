@@ -79,6 +79,60 @@ function toHex(color: string, backdrop: string): string {
   return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
+function ResizableTitle(
+  props: React.ThHTMLAttributes<HTMLTableCellElement> & {
+    width?: number;
+    onResize?: (width: number) => void;
+  },
+) {
+  const { onResize, width, children, style, ...restProps } = props;
+  if (!width || !onResize) {
+    return (
+      <th {...restProps} style={style}>
+        {children}
+      </th>
+    );
+  }
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = width;
+    const onMove = (ev: PointerEvent) => {
+      onResize(Math.max(48, Math.round(startWidth + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  return (
+    <th {...restProps} style={{ ...style, position: "relative" }}>
+      {children}
+      <span
+        onPointerDown={handlePointerDown}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute",
+          right: -4,
+          top: 0,
+          bottom: 0,
+          width: 8,
+          cursor: "col-resize",
+          userSelect: "none",
+          zIndex: 1,
+        }}
+      />
+    </th>
+  );
+}
+
 export default function AnalyticsPage() {
   const { usageLogs, agents, reload } = useApp();
   const { modal } = AntApp.useApp();
@@ -117,6 +171,35 @@ export default function AnalyticsPage() {
     };
   }, [agentFilter, metricIdx, range, usageLogs.length, usageLogs[0]?.id]);
 
+  const [page, setPage] = useState(1);
+  const [logItems, setLogItems] = useState<any[]>([]);
+  const [logTotal, setLogTotal] = useState(0);
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  useEffect(() => {
+    setPage(1);
+  }, [agentFilter, range]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLogsLoading(true);
+    api
+      .logsPage(agentFilter, range, page, 20)
+      .then((res) => {
+        if (!cancelled) {
+          setLogItems(res?.items ?? []);
+          setLogTotal(res?.total ?? 0);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLogsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentFilter, range, page, usageLogs.length, usageLogs[0]?.id]);
+
   const agentIndex = useMemo(() => {
     const byKey = new Map<string, { id: string; name: string; glyph?: string }>();
     for (const a of agents) {
@@ -126,31 +209,6 @@ export default function AnalyticsPage() {
     }
     return byKey;
   }, [agents]);
-
-  const filtered = useMemo(() => {
-    let logs = usageLogs;
-    if (agentFilter !== "all") {
-      const target = agentIndex.get(agentFilter.toLowerCase());
-      logs = logs.filter((l) => {
-        const raw = l.agent.toLowerCase();
-        if (target) {
-          return raw === target.id.toLowerCase() || raw === target.name.toLowerCase();
-        }
-        return raw === agentFilter.toLowerCase();
-      });
-    }
-    if (range !== "all") {
-      const days = range === "today" ? 1 : Number(range);
-      const cutoff = new Date();
-      cutoff.setHours(0, 0, 0, 0);
-      cutoff.setDate(cutoff.getDate() - (days - 1));
-      logs = logs.filter((l) => {
-        const d = l.date ? new Date(`${l.date}T00:00:00`) : new Date();
-        return d >= cutoff;
-      });
-    }
-    return logs;
-  }, [usageLogs, agentFilter, range, agentIndex]);
 
   const agentOptions = useMemo(() => {
     const opts = new Map<string, { label: string; glyph?: string }>();
@@ -210,34 +268,56 @@ export default function AnalyticsPage() {
   const tokenStat = parseStatValue(data?.totalTokens, "0");
   const cacheStat = parseStatValue(data?.avgCachePct, "0.0%");
 
-  const logColumns = [
-    { title: "时间", dataIndex: "time", width: 84 },
+  const [colWidths, setColWidths] = useState<Record<string, number>>({
+    time: 124,
+    agent: 110,
+    sub: 120,
+    model: 160,
+    cost: 78,
+    io: 120,
+    cache: 130,
+    status: 96,
+    speed: 92,
+    ttft: 68,
+  });
+
+  const baseLogColumns = [
     {
+      key: "time",
+      title: "时间",
+      dataIndex: "time",
+      ellipsis: true,
+      render: (_: any, r: any) =>
+        range === "today" || !r.date
+          ? r.time
+          : `${String(r.date).slice(5).replace("-", "/")} ${r.time}`,
+    },
+    {
+      key: "agent",
       title: "Agent",
       dataIndex: "agent",
-      width: 110,
       ellipsis: true,
       render: (v: string) => agentIndex.get(v?.toLowerCase())?.name ?? v,
     },
-    { title: "订阅", dataIndex: "sub", width: 120, ellipsis: true },
-    { title: "模型", dataIndex: "model", ellipsis: true, render: (v: string) => <Text code>{v}</Text> },
-    { title: "成本", dataIndex: "cost", width: 78, align: "right" as const },
+    { key: "sub", title: "订阅", dataIndex: "sub", ellipsis: true },
+    { key: "model", title: "模型", dataIndex: "model", ellipsis: true },
+    { key: "cost", title: "成本", dataIndex: "cost", align: "right" as const },
     {
+      key: "io",
       title: "输入/输出",
-      width: 120,
       align: "right" as const,
       render: (_: any, r: any) => `${r.input} / ${r.output}`,
     },
     {
+      key: "cache",
       title: "缓存命中",
-      width: 130,
       align: "right" as const,
       render: (_: any, r: any) => <Text type="success">{r.cache} ({r.cachePct})</Text>,
     },
     {
+      key: "status",
       title: "状态",
       dataIndex: "status",
-      width: 96,
       align: "right" as const,
       render: (v: number, r: any) =>
         v >= 400 ? (
@@ -248,9 +328,18 @@ export default function AnalyticsPage() {
           <Text type="success">HTTP {v}</Text>
         ),
     },
-    { title: "速度", dataIndex: "speed", width: 92, align: "right" as const },
-    { title: "首字", dataIndex: "ttft", width: 68, align: "right" as const },
+    { key: "speed", title: "速度", dataIndex: "speed", align: "right" as const },
+    { key: "ttft", title: "首字", dataIndex: "ttft", align: "right" as const },
   ];
+
+  const logColumns = baseLogColumns.map((col) => ({
+    ...col,
+    width: colWidths[col.key],
+    onHeaderCell: () => ({
+      width: colWidths[col.key],
+      onResize: (w: number) => setColWidths((prev) => ({ ...prev, [col.key]: w })),
+    }),
+  }));
 
   const aggColumns = [
     { title: "名称", dataIndex: "name", ellipsis: true },
@@ -395,15 +484,23 @@ export default function AnalyticsPage() {
           items={[
             {
               key: "logs",
-              label: `请求日志 (${filtered.length})`,
+              label: `请求日志 (${logTotal})`,
               children: (
                 <Table
                   size="small"
                   rowKey="id"
-                  dataSource={filtered}
+                  loading={logsLoading}
+                  dataSource={logItems}
                   columns={logColumns}
-                  scroll={{ x: 960 }}
-                  pagination={{ pageSize: 50, showSizeChanger: false }}
+                  components={{ header: { cell: ResizableTitle } }}
+                  scroll={{ x: "max-content" }}
+                  pagination={{
+                    current: page,
+                    pageSize: 20,
+                    total: logTotal,
+                    showSizeChanger: false,
+                    onChange: (p) => setPage(p),
+                  }}
                 />
               ),
             },

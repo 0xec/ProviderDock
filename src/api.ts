@@ -250,6 +250,13 @@ export const api = {
 
   analytics: (agentFilter: string, metricIdx: number, range = "30") =>
     invoke<any>("compute_analytics", { agentFilter, metricIdx, range }),
+  logsPage: (agentFilter: string, range: string, page: number, pageSize = 20) =>
+    invoke<{ items: any[]; total: number }>("get_usage_logs_page", {
+      agentFilter,
+      range,
+      page,
+      pageSize,
+    }),
   clearLogs: () => invoke<string>("clear_usage_logs"),
   refreshAllQuotas: () => invoke<string>("refresh_all_quotas"),
   refreshQuota: (subId: string) =>
