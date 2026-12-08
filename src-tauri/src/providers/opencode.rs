@@ -41,21 +41,6 @@ impl Provider for OpenCodeProvider {
                     &["low", "medium", "high"],
                 ),
             ],
-            remote_catalog: [
-                "deepseek-chat",
-                "deepseek-reasoner",
-                "glm-4.7",
-                "glm-4.7-flash",
-                "claude-sonnet-4",
-                "claude-opus-4",
-                "qwen3-coder-480b",
-                "kimi-k2-thinking",
-                "gpt-5-codex",
-                "gemini-2.5-pro",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
         }
     }
 
