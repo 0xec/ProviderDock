@@ -1,0 +1,170 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { App as AntApp } from "antd";
+import {
+  api,
+  type AgentInfo,
+  type McpServer,
+  type ProviderInfo,
+  type Settings,
+  type Skill,
+  type SkillAgent,
+  type Snapshot,
+  type Subscription,
+  type UsageLog,
+} from "./api";
+
+type AppCtx = {
+  loading: boolean;
+  agents: AgentInfo[];
+  subscriptions: Subscription[];
+  providers: ProviderInfo[];
+  mcpServers: McpServer[];
+  skills: Skill[];
+  skillAgents: SkillAgent[];
+  usageLogs: UsageLog[];
+  settings: Settings;
+  centralSkillsDir: string;
+  selectedAgentId: string;
+  selectedSubId: string;
+  setSelectedAgentId: (id: string) => void;
+  setSelectedSubId: (id: string) => void;
+  reload: () => Promise<void>;
+  toast: (msg: string) => void;
+  run: (fn: () => Promise<string | void>, opts?: { refresh?: boolean }) => Promise<void>;
+};
+
+const Ctx = createContext<AppCtx | null>(null);
+
+const EMPTY_SETTINGS: Settings = {
+  quotaDisplayMode: "used",
+  launchAtLogin: false,
+  gatewayAutoStart: true,
+  gatewayPort: 18080,
+  settingsCategory: 1,
+  winWidgetMode: 0,
+  themeMode: "dark",
+  lightPreset: "default",
+  darkPreset: "default",
+  highContrast: false,
+  customAccent: "",
+  logDir: "",
+  logFile: "",
+  backupDir: "",
+  centralSkillsDir: "",
+  gatewayRunning: false,
+  gatewayActivePort: 18080,
+};
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const { message } = AntApp.useApp();
+  const [loading, setLoading] = useState(true);
+  const [snap, setSnap] = useState<Snapshot>({
+    agents: [],
+    subscriptions: [],
+    providers: [],
+    mcpServers: [],
+    skills: [],
+    skillAgents: [],
+    usageLogs: [],
+    settings: EMPTY_SETTINGS,
+    centralSkillsDir: "",
+  });
+  const [selectedAgentId, setSelectedAgentId] = useState("opencode");
+  const [selectedSubId, setSelectedSubId] = useState("");
+
+  const toast = useCallback(
+    (msg: string) => {
+      if (!msg) return;
+      const clean = msg.replace(/^[✓⟳★↺⚠]\s*/u, "").trim() || msg;
+      if (msg.startsWith("⚠") || msg.includes("失败")) {
+        message.warning(clean);
+      } else {
+        message.success(clean);
+      }
+    },
+    [message]
+  );
+
+  const reload = useCallback(async () => {
+    try {
+      const s = await api.snapshot();
+      setSnap(s);
+      setSelectedSubId((prev) => {
+        if (prev && s.subscriptions.some((x) => x.id === prev)) return prev;
+        return s.subscriptions[0]?.id ?? "";
+      });
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const run = useCallback(
+    async (fn: () => Promise<string | void>, opts?: { refresh?: boolean }) => {
+      try {
+        const msg = await fn();
+        if (typeof msg === "string" && msg) toast(msg);
+        if (opts?.refresh !== false) await reload();
+      } catch (e: any) {
+        message.error(String(e?.message ?? e));
+      }
+    },
+    [reload, toast, message]
+  );
+
+  useEffect(() => {
+    reload();
+    const t = window.setInterval(() => reload(), 15000);
+    return () => window.clearInterval(t);
+  }, [reload]);
+
+  const value = useMemo<AppCtx>(
+    () => ({
+      loading,
+      agents: snap.agents,
+      subscriptions: snap.subscriptions,
+      providers: snap.providers,
+      mcpServers: snap.mcpServers,
+      skills: snap.skills,
+      skillAgents: snap.skillAgents,
+      usageLogs: snap.usageLogs,
+      settings: snap.settings ?? EMPTY_SETTINGS,
+      centralSkillsDir: snap.centralSkillsDir,
+      selectedAgentId,
+      selectedSubId,
+      setSelectedAgentId,
+      setSelectedSubId,
+      reload,
+      toast,
+      run,
+    }),
+    [loading, snap, selectedAgentId, selectedSubId, reload, toast, run]
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useApp() {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error("useApp must be used inside AppProvider");
+  return ctx;
+}
+
+export function useQuotaView() {
+  const { settings } = useApp();
+  const remaining = settings.quotaDisplayMode === "remaining";
+  /** Turn a stored "remaining %" into the number shown, honouring the display mode. */
+  const display = (remainingPercent: number) =>
+    remaining ? remainingPercent : 100 - remainingPercent;
+  const label = remaining ? "余" : "已用";
+  return { remaining, display, label };
+}
