@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::expand_home;
 use serde_json::Value;
@@ -73,6 +73,10 @@ fn replace_yaml_default(text: &str, new_default: &str) -> String {
 impl Agent for OmpAgent {
     fn id(&self) -> &str {
         "omp"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("omp") || config_dir_exists("~/.omp")
     }
 
     fn icon_file(&self) -> &str {

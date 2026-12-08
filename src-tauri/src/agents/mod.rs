@@ -71,7 +71,19 @@ pub fn command_exists(command: &str) -> bool {
             profile.join(".bun/bin"),
             profile.join("AppData/Roaming/npm"),
             profile.join(".cargo/bin"),
+            profile.join("scoop/shims"),
         ]);
+    }
+    if let Some(scoop) = env::var_os("SCOOP") {
+        dirs.push(PathBuf::from(scoop).join("shims"));
+    }
+    if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local_app_data).join("Microsoft/WinGet/Links"));
+    }
+    if let Some(choco) = env::var_os("ChocolateyInstall") {
+        dirs.push(PathBuf::from(choco).join("bin"));
+    } else if let Some(program_data) = env::var_os("ProgramData") {
+        dirs.push(PathBuf::from(program_data).join("chocolatey/bin"));
     }
     dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
     let filename = if cfg!(windows) {
@@ -101,7 +113,11 @@ pub fn application_exists(names: &[&str]) -> bool {
         let mut roots = vec![];
         for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Some(value) = env::var_os(key) {
-                roots.push(PathBuf::from(value));
+                let p = PathBuf::from(value);
+                if key == "LOCALAPPDATA" {
+                    roots.push(p.join("Programs"));
+                }
+                roots.push(p);
             }
         }
         return names.iter().any(|name| {
@@ -140,6 +156,11 @@ pub fn application_exists(names: &[&str]) -> bool {
         let _ = names;
         false
     }
+}
+
+/// 检查用户主目录下的配置目录是否存在（兼容 Scoop / Winget / Store / 便携版等非标准安装）。
+pub fn config_dir_exists(path: &str) -> bool {
+    crate::paths::expand_home(path).is_dir()
 }
 
 /// Core Agent abstraction.
