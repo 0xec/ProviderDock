@@ -14,22 +14,6 @@ body,
   box-sizing: border-box;
 }
 
-/* 全局禁止文本选择，避免拖动界面时误选文字；输入控件内仍可正常选择编辑。 */
-html,
-body,
-#root,
-body * {
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-input,
-textarea,
-[contenteditable="true"] {
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 /* Ant Design does not tokenise native scrollbars; match its subtle look. */
 ::-webkit-scrollbar {
   width: 8px;

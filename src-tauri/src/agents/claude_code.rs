@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{anthropic_endpoint_for_sub, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{anthropic_endpoint_for_sub, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
@@ -47,6 +47,10 @@ pub fn write_custom_env(
 impl Agent for ClaudeCodeAgent {
     fn id(&self) -> &str {
         "claude"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("claude") || config_dir_exists("~/.claude")
     }
 
     fn icon_file(&self) -> &str {
