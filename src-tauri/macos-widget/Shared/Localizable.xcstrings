@@ -141,22 +141,22 @@
         }
       }
     },
-    "AI额度助手" : {
+    "ProviderDock" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AI Quota"
+            "value" : "ProviderDock"
           }
         }
       }
     },
-    "AI额度助手总览" : {
+    "ProviderDock总览" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AI Quota Overview"
+            "value" : "ProviderDock Overview"
           }
         }
       }
@@ -481,12 +481,12 @@
         }
       }
     },
-    "右键点击 macOS 桌面空白处 → 选择「编辑小组件…」→ 搜索「AI额度助手」即可将小号/中号/大号小组件拖到桌面。" : {
+    "右键点击 macOS 桌面空白处 → 选择「编辑小组件…」→ 搜索「ProviderDock」即可将小号/中号/大号小组件拖到桌面。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Right-click on your macOS desktop → choose \"Edit Widgets…\" → search for \"AI Quota\" and drag Small, Medium, or Large widgets to your desktop."
+            "value" : "Right-click on your macOS desktop → choose \"Edit Widgets…\" → search for \"ProviderDock\" and drag Small, Medium, or Large widgets to your desktop."
           }
         }
       }
@@ -691,12 +691,12 @@
         }
       }
     },
-    "打开「AI额度助手」App 添加" : {
+    "打开「ProviderDock」App 添加" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open \"AI Quota\" app to add"
+            "value" : "Open \"ProviderDock\" app to add"
           }
         }
       }

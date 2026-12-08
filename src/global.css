@@ -29,3 +29,9 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.55);
 }
+
+/* Ant Design paints Table with an opaque container fill that has no component
+   token; let the surrounding card surface show through instead. */
+.ant-table-wrapper .ant-table {
+  background: transparent;
+}
