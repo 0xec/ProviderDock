@@ -10,6 +10,20 @@ ProviderDock 是原 Qt 版的 Tauri 重写版，数据目录保持一致（`~/.a
 
 ## 简体中文
 
+### 界面预览
+
+| Agent 配置中心 | 订阅池 |
+| --- | --- |
+| ![Agent 配置中心](docs/screenshots/agents.png) | ![订阅池](docs/screenshots/pool.png) |
+
+| MCP 中心 | Skills 中心 |
+| --- | --- |
+| ![MCP 中心](docs/screenshots/mcp.png) | ![Skills 中心](docs/screenshots/skills.png) |
+
+| 用量分析 |
+| --- |
+| ![用量分析](docs/screenshots/analytics.png) |
+
 ### 功能特性
 
 - **Agent 配置中心** — 一键启用 / 停用各 Agent；把多个订阅账号的模型混合绑定到同一个 Agent，拖拽调整路由优先级；支持「本地路由」与「直写配置」两种接入方式；写入前自动备份原配置，配置内容可预览、可恢复。
@@ -162,6 +176,20 @@ src-tauri/              Rust 后端
 Manage model sources for all your AI coding agents in one place: route requests from OpenCode, Claude Code, Claude Desktop, Codex, omp, and Antigravity to your own model subscriptions and API keys.
 
 ProviderDock is a Tauri rewrite of the original Qt app. It keeps the same data directory (`~/.ai-sub-switch`), so existing data carries over unchanged.
+
+### Screenshots
+
+| Agent Configuration | Subscription Pool |
+| --- | --- |
+| ![Agent Configuration](docs/screenshots/agents.png) | ![Subscription Pool](docs/screenshots/pool.png) |
+
+| MCP Center | Skills Center |
+| --- | --- |
+| ![MCP Center](docs/screenshots/mcp.png) | ![Skills Center](docs/screenshots/skills.png) |
+
+| Usage Analytics |
+| --- |
+| ![Usage Analytics](docs/screenshots/analytics.png) |
 
 ### Features
 
