@@ -516,32 +516,34 @@ pub fn save_subscription(
                 provider_id,
                 &uuid::Uuid::new_v4().simple().to_string()[..6]
             );
-            let mut acc = SubscriptionAccount::default();
-            acc.id = id.clone();
-            acc.provider_id = provider_id.to_string();
-            acc.name = if name.trim().is_empty() {
-                prov_desc
-                    .as_ref()
-                    .map(|d| d.display_name.clone())
-                    .unwrap_or_else(|| provider_id.into())
-            } else {
-                name.trim().to_string()
+            let acc = SubscriptionAccount {
+                id: id.clone(),
+                provider_id: provider_id.to_string(),
+                name: if name.trim().is_empty() {
+                    prov_desc
+                        .as_ref()
+                        .map(|d| d.display_name.clone())
+                        .unwrap_or_else(|| provider_id.into())
+                } else {
+                    name.trim().to_string()
+                },
+                protocol,
+                endpoint: if endpoint.trim().is_empty() {
+                    prov.as_ref()
+                        .map(|p| p.default_endpoint_for_mode(resolved_mode))
+                        .unwrap_or_default()
+                } else {
+                    endpoint.trim().to_string()
+                },
+                quota_endpoint: quota_endpoint.trim().to_string(),
+                api_key: api_key.trim().to_string(),
+                team_id: team_id.trim().to_string(),
+                project_id: project_id.trim().to_string(),
+                quota_mode: resolved_mode,
+                refresh_interval_minutes: refresh_minutes.max(1),
+                show_in_floating,
+                ..Default::default()
             };
-            acc.protocol = protocol;
-            acc.endpoint = if endpoint.trim().is_empty() {
-                prov.as_ref()
-                    .map(|p| p.default_endpoint_for_mode(resolved_mode))
-                    .unwrap_or_default()
-            } else {
-                endpoint.trim().to_string()
-            };
-            acc.quota_endpoint = quota_endpoint.trim().to_string();
-            acc.api_key = api_key.trim().to_string();
-            acc.team_id = team_id.trim().to_string();
-            acc.project_id = project_id.trim().to_string();
-            acc.quota_mode = resolved_mode;
-            acc.refresh_interval_minutes = refresh_minutes.max(1);
-            acc.show_in_floating = show_in_floating;
             let name = acc.name.clone();
             if let Ok(db) = app.db.lock() {
                 let _ = db.save_subscription(&acc);

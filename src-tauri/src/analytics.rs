@@ -188,7 +188,7 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
     let mut labels = vec![];
     let mut formatted = vec![];
     let mut max_val = 0.0f64;
-    for i in 0..bar_count {
+    for (i, raw_slot) in raw.iter_mut().enumerate() {
         let a = if is_hourly {
             labels.push(format!("{:02}:00", i));
             by_hour.get(i).cloned().unwrap_or_default()
@@ -210,7 +210,7 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
                 (p, format!("{:.1}%", p))
             }
         };
-        raw[i] = v;
+        *raw_slot = v;
         formatted.push(fv);
         if v > max_val {
             max_val = v;

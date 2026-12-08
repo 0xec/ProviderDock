@@ -167,7 +167,7 @@ fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
         }
     }
     // Search recursively.
-    fn walk(dir: &Path, skill_id: &str, root: &Path) -> Option<PathBuf> {
+    fn walk(dir: &Path, skill_id: &str) -> Option<PathBuf> {
         let entries = std::fs::read_dir(dir).ok()?;
         for e in entries.flatten() {
             let p = e.path();
@@ -180,14 +180,14 @@ fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
                 {
                     return Some(p);
                 }
-                if let Some(f) = walk(&p, skill_id, root) {
+                if let Some(f) = walk(&p, skill_id) {
                     return Some(f);
                 }
             }
         }
         None
     }
-    if let Some(found) = walk(repo_dir, skill_id, repo_dir) {
+    if let Some(found) = walk(repo_dir, skill_id) {
         if let Ok(rel) = found.strip_prefix(repo_dir) {
             return rel.to_string_lossy().replace('\\', "/");
         }

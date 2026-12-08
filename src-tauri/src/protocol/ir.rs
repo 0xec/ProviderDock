@@ -1,5 +1,7 @@
 use serde_json::{Map, Value};
 
+pub type VendorCostFn<'a> = &'a dyn Fn(&Value) -> Option<f64>;
+
 // ---------- Usage & Cost ----------
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -13,7 +15,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn merge_json(&mut self, u: &Value, vendor_cost: Option<&dyn Fn(&Value) -> Option<f64>>) {
+    pub fn merge_json(&mut self, u: &Value, vendor_cost: Option<VendorCostFn<'_>>) {
         if !u.is_object() {
             return;
         }
@@ -93,10 +95,7 @@ impl Usage {
     }
 }
 
-pub fn extract_usage_with_vendor(
-    payload: &[u8],
-    vendor_cost: Option<&dyn Fn(&Value) -> Option<f64>>,
-) -> Usage {
+pub fn extract_usage_with_vendor(payload: &[u8], vendor_cost: Option<VendorCostFn<'_>>) -> Usage {
     let mut out = Usage::default();
     let text = String::from_utf8_lossy(payload);
     let trimmed = text.trim_start();
