@@ -95,7 +95,8 @@ export default function SkillsPage() {
   };
 
   return (
-    <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: "16px 20px" }}>
+    <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "auto", padding: "16px 20px" }}>
+      <Flex vertical gap={16}>
       <Flex align="center" gap={8}>
         <Flex vertical flex={1} gap={2}>
           <Title level={4} style={{ margin: 0, fontWeight: 600 }}>统一 Skills 技能库</Title>
@@ -447,7 +448,8 @@ export default function SkillsPage() {
           ))}
         </div>
       )}
-    </Flex>
+      </Flex>
+    </div>
   );
 }
 
