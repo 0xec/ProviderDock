@@ -215,6 +215,8 @@ pub struct SubscriptionAccount {
     pub last_quota_refresh_text: String,
     #[serde(default = "default_refresh_minutes")]
     pub refresh_interval_minutes: i32,
+    #[serde(default = "default_true")]
+    pub show_in_floating: bool,
     #[serde(default)]
     pub models: Vec<ModelSpec>,
 }
@@ -224,6 +226,9 @@ fn default_quota_mode() -> QuotaMode {
 }
 fn default_refresh_minutes() -> i32 {
     15
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SubscriptionAccount {
@@ -244,6 +249,7 @@ impl Default for SubscriptionAccount {
             metrics: vec![],
             last_quota_refresh_text: String::new(),
             refresh_interval_minutes: 15,
+            show_in_floating: true,
             models: vec![],
         }
     }

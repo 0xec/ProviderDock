@@ -1,0 +1,97 @@
+use crate::state::{subscriptions_model, AppInner, AppState};
+use serde_json::{json, Value};
+
+#[cfg(target_os = "macos")]
+mod macos_bridge {
+    use std::ffi::CString;
+    use std::os::raw::c_char;
+
+    unsafe extern "C" {
+        fn providerdock_sync_widget_state(json_ptr: *const c_char);
+        fn providerdock_start_widget_refresh_listener(cb: extern "C" fn());
+    }
+
+    pub fn sync_json(json_str: &str) {
+        if let Ok(c_str) = CString::new(json_str) {
+            unsafe {
+                providerdock_sync_widget_state(c_str.as_ptr());
+            }
+        }
+    }
+
+    pub fn start_listener(cb: extern "C" fn()) {
+        unsafe {
+            providerdock_start_widget_refresh_listener(cb);
+        }
+    }
+}
+
+pub fn sync_widget_state(app: &AppInner) {
+    #[cfg(target_os = "macos")]
+    {
+        let subs = subscriptions_model(app);
+        let quota_display_mode = crate::ops::get_setting(app, "quotaDisplayMode")
+            .unwrap_or_else(|| "used".to_string());
+        let mut items: Vec<Value> = Vec::new();
+        for s in subs {
+            let show = s.get("showInFloating").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !show {
+                continue;
+            }
+            items.push(json!({
+                "id": s.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
+                "providerId": s.get("providerId").and_then(|v| v.as_str()).unwrap_or_default(),
+                "name": s.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
+                "quotaMode": s.get("quotaMode").and_then(|v| v.as_str()).unwrap_or("balance"),
+                "refreshIntervalMinutes": s.get("refreshIntervalMinutes").and_then(|v| v.as_i64()).unwrap_or(15),
+                "balanceText": s.get("balanceText").and_then(|v| v.as_str()).unwrap_or_default(),
+                "windows": s.get("windows").cloned().unwrap_or_else(|| json!([])),
+                "cardMetrics": s.get("cardMetrics").cloned().unwrap_or_else(|| json!([])),
+            }));
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let payload = json!({
+            "updatedAtEpochMs": now_ms,
+            "quotaDisplayMode": quota_display_mode,
+            "items": items,
+        });
+        macos_bridge::sync_json(&payload.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}
+
+#[cfg(target_os = "macos")]
+static REFRESH_APP: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_widget_refresh_requested() {
+    if let Some(app) = REFRESH_APP.get() {
+        let hub = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for sub in hub.subs() {
+                if sub.api_key.trim().is_empty() || sub.quota_mode == crate::model::QuotaMode::None {
+                    continue;
+                }
+                let _ = crate::state::fetch_quota_for(&hub, &sub).await;
+            }
+        });
+    }
+}
+
+pub fn init_widget_refresh_listener(app: &AppState) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = REFRESH_APP.set(app.clone());
+        macos_bridge::start_listener(on_widget_refresh_requested);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}

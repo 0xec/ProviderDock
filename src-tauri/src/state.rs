@@ -109,6 +109,13 @@ impl AppInner {
         }
     }
 
+    pub fn emit_subscriptions_updated(&self) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("subscriptions-updated", &json!({}));
+        }
+        crate::widget_sync::sync_widget_state(self);
+    }
+
     pub fn record_usage(&self, mut entry: Value) {
         let inserted_id = if let Ok(db) = self.db.lock() {
             db.insert_usage_log(&entry).ok()
@@ -171,7 +178,7 @@ pub fn resolve_protocol_label(p: &str, prov: Option<&Provider>) -> String {
     }
 }
 
-pub fn subscriptions_model(app: &AppState) -> Vec<Value> {
+pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
     let subs = app.subs();
     let plans = app.plans();
     let mut list = vec![];
@@ -241,6 +248,7 @@ pub fn subscriptions_model(app: &AppState) -> Vec<Value> {
             "refreshIntervalMinutes": s.refresh_interval_minutes,
             "refreshMinutes": s.refresh_interval_minutes,
             "refreshText": format!("每 {} 分钟", s.refresh_interval_minutes),
+            "showInFloating": s.show_in_floating,
             "models": model_list,
             "usedByAgents": used_by,
         }));
@@ -381,6 +389,7 @@ pub async fn fetch_quota_for(app: &AppState, sub: &SubscriptionAccount) -> Resul
             *s = updated.clone();
         }
     }
+    crate::widget_sync::sync_widget_state(app);
     Ok(updated)
 }
 
@@ -446,6 +455,7 @@ pub fn save_subscription(
     refresh_minutes: i32,
     quota_mode_str: &str,
     protocol_str: &str,
+    show_in_floating: bool,
 ) -> (Option<String>, String) {
     let prov = app.provider_for(provider_id);
     let resolved_mode = QuotaMode::from_str(quota_mode_str);
@@ -482,6 +492,7 @@ pub fn save_subscription(
             s.project_id = project_id.trim().to_string();
             s.quota_mode = resolved_mode;
             s.refresh_interval_minutes = refresh_minutes.max(1);
+            s.show_in_floating = show_in_floating;
             let id = s.id.clone();
             let name = s.name.clone();
             if let Ok(db) = app.db.lock() {
@@ -515,6 +526,7 @@ pub fn save_subscription(
             acc.project_id = project_id.trim().to_string();
             acc.quota_mode = resolved_mode;
             acc.refresh_interval_minutes = refresh_minutes.max(1);
+            acc.show_in_floating = show_in_floating;
             let name = acc.name.clone();
             if let Ok(db) = app.db.lock() {
                 let _ = db.save_subscription(&acc);
@@ -524,7 +536,28 @@ pub fn save_subscription(
         }
     };
     app.set_subs(subs);
+    app.emit_subscriptions_updated();
     (Some(saved_id), toast)
+}
+
+pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
+    let mut subs = app.subs();
+    let Some(s) = subs.iter_mut().find(|s| s.id == sub_id) else {
+        return String::new();
+    };
+    s.show_in_floating = !s.show_in_floating;
+    let show = s.show_in_floating;
+    let name = s.name.clone();
+    if let Ok(db) = app.db.lock() {
+        let _ = db.save_subscription(s);
+    }
+    app.set_subs(subs);
+    app.emit_subscriptions_updated();
+    if show {
+        format!("✓ 已将「{}」显示在悬浮窗", name)
+    } else {
+        format!("✓ 已将「{}」从悬浮窗隐藏", name)
+    }
 }
 
 pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
@@ -538,6 +571,7 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
         let _ = db.delete_subscription(sub_id);
     }
     app.set_subs(subs);
+    app.emit_subscriptions_updated();
     let mut plans = app.plans();
     for plan in plans.iter_mut() {
         let mut changed = false;

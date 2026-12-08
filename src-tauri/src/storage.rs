@@ -27,7 +27,8 @@ impl Db {
                 id TEXT PRIMARY KEY, provider_id TEXT, name TEXT, protocol TEXT, endpoint TEXT,
                 quota_endpoint TEXT, api_key_enc TEXT, team_id TEXT, project_id TEXT,
                 quota_mode INTEGER, refresh_minutes INTEGER, models_json TEXT,
-                windows_json TEXT, balance_text TEXT, status_json TEXT, last_quota_refresh_text TEXT
+                windows_json TEXT, balance_text TEXT, status_json TEXT, last_quota_refresh_text TEXT,
+                show_in_floating INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS agent_plans (
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
@@ -37,7 +38,8 @@ impl Db {
                 id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT
             );
             CREATE TABLE IF NOT EXISTS skills (
-                id TEXT PRIMARY KEY, name TEXT, source TEXT, desc TEXT, targets_json TEXT
+                id TEXT PRIMARY KEY, name TEXT, source TEXT, desc TEXT, targets_json TEXT,
+                update_available INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS usage_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, agent TEXT, sub TEXT, model TEXT,
@@ -50,9 +52,11 @@ impl Db {
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN quota_endpoint TEXT", []);
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT", []);
+        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN show_in_floating INTEGER NOT NULL DEFAULT 1", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
+        let _ = c.execute("ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0", []);
         Ok(())
     }
 
@@ -60,7 +64,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc,
                     team_id, project_id, quota_mode, refresh_minutes, models_json, windows_json,
-                    balance_text, status_json, last_quota_refresh_text FROM subscriptions",
+                    balance_text, status_json, last_quota_refresh_text, show_in_floating FROM subscriptions",
         )?;
         let rows = stmt.query_map([], |row| {
             let quota_mode: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or(0);
@@ -84,6 +88,7 @@ impl Db {
                 balance_text: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
                 metrics: parse_metrics(status_json.as_deref()),
                 last_quota_refresh_text: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+                show_in_floating: row.get::<_, Option<i64>>(16)?.unwrap_or(1) != 0,
             })
         })?;
         let mut out = vec![];
@@ -108,8 +113,8 @@ impl Db {
             "INSERT OR REPLACE INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
               project_id, quota_mode, refresh_minutes, models_json, windows_json, balance_text,
-              status_json, last_quota_refresh_text)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+              status_json, last_quota_refresh_text, show_in_floating)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 s.id,
                 s.provider_id,
@@ -127,6 +132,7 @@ impl Db {
                 s.balance_text,
                 metrics,
                 s.last_quota_refresh_text,
+                if s.show_in_floating { 1i64 } else { 0i64 },
             ],
         )?;
         Ok(())
@@ -190,7 +196,7 @@ impl Db {
     pub fn load_mcp_servers(&self) -> rusqlite::Result<Vec<Value>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, transport, desc, targets_json FROM mcp_servers")?;
+            .prepare("SELECT id, name, transport, desc, targets_json FROM mcp_servers ORDER BY LOWER(name), id")?;
         let rows = stmt.query_map([], |row| {
             let targets_json: Option<String> = row.get(4)?;
             let targets: Value = targets_json
@@ -235,7 +241,7 @@ impl Db {
     pub fn load_skills(&self) -> rusqlite::Result<Vec<Value>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, source, desc, targets_json FROM skills")?;
+            .prepare("SELECT id, name, source, desc, targets_json, update_available FROM skills ORDER BY LOWER(name), id")?;
         let rows = stmt.query_map([], |row| {
             let targets_json: Option<String> = row.get(4)?;
             let targets: Value = targets_json
@@ -248,6 +254,7 @@ impl Db {
                 "source": row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 "desc": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 "targets": targets,
+                "updateAvailable": row.get::<_, i64>(5).unwrap_or(0) != 0,
             }))
         })?;
         let mut out = vec![];
@@ -258,14 +265,20 @@ impl Db {
     }
 
     pub fn save_skill(&self, m: &Value) -> rusqlite::Result<()> {
+        let update_available = if m["updateAvailable"].as_bool().unwrap_or(false) {
+            1i64
+        } else {
+            0i64
+        };
         self.conn.execute(
-            "INSERT OR REPLACE INTO skills (id, name, source, desc, targets_json) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT OR REPLACE INTO skills (id, name, source, desc, targets_json, update_available) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 m["id"].as_str().unwrap_or_default(),
                 m["name"].as_str().unwrap_or_default(),
                 m["source"].as_str().unwrap_or_default(),
                 m["desc"].as_str().unwrap_or_default(),
                 serde_json::to_string(m.get("targets").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into()),
+                update_available,
             ],
         )?;
         Ok(())

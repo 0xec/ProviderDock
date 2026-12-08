@@ -253,7 +253,7 @@ export default function App() {
   const { config } = useThemeSettings();
   return (
     <ConfigProvider locale={zhCN} theme={config}>
-      <AntApp>
+      <AntApp message={{ top: 58 }}>
         <AppProvider>
           <Shell />
         </AppProvider>

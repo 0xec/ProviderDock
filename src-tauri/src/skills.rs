@@ -85,7 +85,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> bool {
     true
 }
 
-fn parse_frontmatter(skill_dir: &Path) -> (String, String) {
+fn parse_frontmatter_all(skill_dir: &Path) -> (String, String, String) {
     let mut md = skill_dir.join("SKILL.md");
     if !md.exists() {
         md = skill_dir.join("skill.md");
@@ -96,27 +96,56 @@ fn parse_frontmatter(skill_dir: &Path) -> (String, String) {
         .unwrap_or_default();
     let text = match std::fs::read_to_string(&md) {
         Ok(t) => t,
-        Err(_) => return (default_name, String::new()),
+        Err(_) => return (default_name, String::new(), String::new()),
     };
     if !text.starts_with("---") {
-        return (default_name, String::new());
+        return (default_name, String::new(), String::new());
     }
     let end = match text[3..].find("\n---") {
         Some(i) => i + 3,
-        None => return (default_name, String::new()),
+        None => return (default_name, String::new(), String::new()),
     };
     let fm = &text[3..end];
     let mut name = default_name.clone();
     let mut desc = String::new();
+    let mut version = String::new();
     for line in fm.lines() {
         let line = line.trim();
         if let Some(v) = line.strip_prefix("name:") {
             name = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
         } else if let Some(v) = line.strip_prefix("description:") {
             desc = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+        } else if version.is_empty() {
+            if let Some(v) = line.strip_prefix("version:") {
+                version = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+            }
         }
     }
+    (name, desc, version)
+}
+
+fn parse_frontmatter(skill_dir: &Path) -> (String, String) {
+    let (name, desc, _) = parse_frontmatter_all(skill_dir);
     (name, desc)
+}
+
+pub fn skill_version(skill_id: &str) -> String {
+    let dir = central_skills_dir().join(skill_id);
+    if !dir.exists() {
+        return String::new();
+    }
+    let (_, _, fm_ver) = parse_frontmatter_all(&dir);
+    if !fm_ver.is_empty() {
+        return fm_ver;
+    }
+    let meta = read_meta(&dir);
+    if let Some(sha) = meta.get("commitSha").and_then(|v| v.as_str()) {
+        let s = sha.trim();
+        if !s.is_empty() {
+            return s.chars().take(7).collect();
+        }
+    }
+    String::new()
 }
 
 fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {

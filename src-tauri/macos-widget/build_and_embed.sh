@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+APP_BUNDLE="${1:-$REPO_ROOT/src-tauri/target/release/bundle/macos/ProviderDock.app}"
+
+echo "Building QuotaWidgetExtension..."
+xcodebuild \
+  -project "$SCRIPT_DIR/QuotaWidget.xcodeproj" \
+  -target QuotaWidgetExtension \
+  -configuration Release \
+  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGNING_ALLOWED=YES \
+  build \
+  SYMROOT="$SCRIPT_DIR/build"
+
+APPEX_SRC="$SCRIPT_DIR/build/Release/QuotaWidgetExtension.appex"
+if [ ! -d "$APPEX_SRC" ]; then
+  echo "Error: $APPEX_SRC not found" >&2
+  exit 1
+fi
+
+if [ -d "$APP_BUNDLE" ]; then
+  PLUGINS_DIR="$APP_BUNDLE/Contents/PlugIns"
+  mkdir -p "$PLUGINS_DIR"
+  rm -rf "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  cp -R "$APPEX_SRC" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  codesign --force --sign - --deep "$APP_BUNDLE"
+  pluginkit -a "$PLUGINS_DIR/QuotaWidgetExtension.appex" || true
+  echo "Embedded QuotaWidgetExtension.appex into $APP_BUNDLE"
+else
+  echo "Built $APPEX_SRC (app bundle not found at $APP_BUNDLE, skipping embed)"
+fi
