@@ -31,6 +31,7 @@ export default function McpPage() {
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
   const { settings, mcpServers, agents, run, reload, toast } = useApp();
+  const enabledAgents = agents.filter((a) => a.enabled);
   const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [editing, setEditing] = useState<McpServer | null>(null);
   const [open, setOpen] = useState(false);
@@ -195,45 +196,47 @@ export default function McpPage() {
                     </div>
                   </Tooltip>
 
-                  <Flex align="center" gap={6} wrap style={{ marginTop: 4 }}>
-                    {agents.map((a) => {
-                      const on = !!m.targets?.[a.id];
-                      return (
-                        <Tooltip
-                          key={a.id}
-                          title={`${a.name}${on ? "（已同步）" : "（未同步）"}`}
-                          mouseEnterDelay={0.15}
-                        >
-                          <button
-                            type="button"
-                            aria-label={a.name}
-                            onClick={() => run(() => api.toggleMcpTarget(m.id, a.id))}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: 30,
-                              height: 30,
-                              padding: 0,
-                              borderRadius: 7,
-                              border: "none",
-                              cursor: "pointer",
-                              transition: "background 0.15s ease, opacity 0.15s ease",
-                              background: on ? token.colorPrimary : token.colorFillTertiary,
-                              opacity: on ? 1 : 0.7,
-                            }}
+                  {enabledAgents.length > 0 && (
+                    <Flex align="center" gap={6} wrap style={{ marginTop: 4 }}>
+                      {enabledAgents.map((a) => {
+                        const on = !!m.targets?.[a.id];
+                        return (
+                          <Tooltip
+                            key={a.id}
+                            title={`${a.name}${on ? "（已同步）" : "（未同步）"}`}
+                            mouseEnterDelay={0.15}
                           >
-                            <Icon
-                              name={a.id}
-                              glyph={a.glyph}
-                              color={on ? "#ffffff" : offIconColor}
-                              size={16}
-                            />
-                          </button>
-                        </Tooltip>
-                      );
-                    })}
-                  </Flex>
+                            <button
+                              type="button"
+                              aria-label={a.name}
+                              onClick={() => run(() => api.toggleMcpTarget(m.id, a.id))}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: 30,
+                                height: 30,
+                                padding: 0,
+                                borderRadius: 7,
+                                border: "none",
+                                cursor: "pointer",
+                                transition: "background 0.15s ease, opacity 0.15s ease",
+                                background: on ? token.colorPrimary : token.colorFillTertiary,
+                                opacity: on ? 1 : 0.7,
+                              }}
+                            >
+                              <Icon
+                                name={a.id}
+                                glyph={a.glyph}
+                                color={on ? "#ffffff" : offIconColor}
+                                size={16}
+                              />
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </Flex>
+                  )}
                 </Flex>
               </div>
             );

@@ -42,6 +42,7 @@ impl AppInner {
                     gateway_port: 18080,
                     bindings: vec![],
                     default_binding: AgentBinding::default(),
+                    env: Default::default(),
                 };
                 let _ = db.save_agent_plan(&plan);
                 plans.push(plan);
@@ -293,6 +294,9 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
         let Some(agent) = crate::agents::registry().get(&plan.agent_id) else {
             continue;
         };
+        if !agent.is_installed() {
+            continue;
+        }
         let ag = agent.descriptor();
         let mut bindings = vec![];
         for b in &plan.bindings {
@@ -318,6 +322,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "supportsMultiProvider": ag.supports_multi_provider,
             "enabled": plan.enabled,
             "routeMode": plan.route_mode,
+            "env": plan.env,
             "bindings": bindings,
             "bindingCount": plan.bindings.len(),
         }));
@@ -451,17 +456,15 @@ pub fn save_subscription(
     let prov = app.provider_for(provider_id);
     let prov_desc = prov.as_ref().map(|p| p.descriptor());
     let resolved_mode = QuotaMode::from_str(quota_mode_str);
-    let resolved_mode = if quota_mode_str == "window"
-        || quota_mode_str == "balance"
-        || quota_mode_str == "none"
-    {
-        resolved_mode
-    } else {
-        prov_desc
-            .as_ref()
-            .map(|d| QuotaMode::from_str(&d.quota_mode))
-            .unwrap_or(QuotaMode::Balance)
-    };
+    let resolved_mode =
+        if quota_mode_str == "window" || quota_mode_str == "balance" || quota_mode_str == "none" {
+            resolved_mode
+        } else {
+            prov_desc
+                .as_ref()
+                .map(|d| QuotaMode::from_str(&d.quota_mode))
+                .unwrap_or(QuotaMode::Balance)
+        };
     let protocol = resolve_protocol_label(protocol_str, prov.as_deref());
 
     let mut subs = app.subs();
@@ -487,7 +490,9 @@ pub fn save_subscription(
                 let old_default = p.default_endpoint_for_mode(prev_mode);
                 let new_default = p.default_endpoint_for_mode(resolved_mode);
                 if trimmed_ep.is_empty()
-                    || (prev_mode != resolved_mode && trimmed_ep == old_default && !new_default.is_empty())
+                    || (prev_mode != resolved_mode
+                        && trimmed_ep == old_default
+                        && !new_default.is_empty())
                 {
                     new_default
                 } else {
