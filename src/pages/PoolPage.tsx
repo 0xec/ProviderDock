@@ -166,16 +166,15 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                         >
                           {s.name}
                         </Text>
-                        <Text
-                          ellipsis
+                        <div
                           style={{
                             fontSize: 11,
                             lineHeight: "15px",
                             color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
                           }}
                         >
-                          <SubSummary sub={s} />
-                        </Text>
+                          <SubSummary sub={s} selected={selected} />
+                        </div>
                       </Flex>
                     </Flex>
                   );
@@ -439,16 +438,53 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   );
 }
 
-function SubSummary({ sub }: { sub: Subscription }) {
-  const { display, label } = useQuotaView();
-  if (sub.cardMetrics?.length) {
-    const m = sub.cardMetrics[0];
-    if (m.kind === "percent" && m.remainingPercent >= 0) return <>{m.label} {label} {display(m.remainingPercent)}%</>;
-    if (m.value) return <>{m.value}</>;
+function quotaColor(percent: number, remaining: boolean) {
+  return remaining
+    ? percent >= 60 ? "#30D158" : percent >= 25 ? "#FF9F0A" : "#FF453A"
+    : percent <= 60 ? "#30D158" : percent <= 75 ? "#FF9F0A" : "#FF453A";
+}
+
+function SubSummary({ sub, selected }: { sub: Subscription; selected: boolean }) {
+  const { display, label, remaining } = useQuotaView();
+  const validWindows = sub.windows.filter((w) => w.remainingPercent >= 0);
+  const isFiveHour = (w: (typeof validWindows)[number]) =>
+    w.period === "5h" || /5\s*(?:小时|h)/i.test(w.label);
+  const isMonthly = (w: (typeof validWindows)[number]) =>
+    w.period === "monthly" || /月/.test(w.label);
+  const isWeekly = (w: (typeof validWindows)[number]) =>
+    w.period === "weekly" || /周/.test(w.label);
+  // 默认按 5 小时、月度、周度回退；归零项仍是有效额度数据。
+  const primaryWindow =
+    validWindows.find(isFiveHour) ??
+    validWindows.find(isMonthly) ??
+    validWindows.find(isWeekly) ??
+    validWindows[0];
+  const percentMetric = sub.cardMetrics.find((m) => m.kind === "percent" && m.remainingPercent >= 0);
+  const percent = primaryWindow?.remainingPercent ?? percentMetric?.remainingPercent;
+
+  if (percent !== undefined) {
+    const shownPercent = display(percent);
+    const metricLabel = primaryWindow?.label ?? percentMetric?.label ?? "额度";
+    const percentColor = selected ? "#FFFFFF" : quotaColor(shownPercent, remaining);
+    return (
+      <Flex align="center" gap={6} style={{ minWidth: 0 }}>
+        <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{metricLabel} {label}</span>
+        <Progress
+          percent={shownPercent}
+          showInfo={false}
+          size="small"
+          strokeColor={percentColor}
+          railColor={selected ? "rgba(255,255,255,0.28)" : "rgba(127,127,127,0.2)"}
+          style={{ flex: 1, minWidth: 24, margin: 0 }}
+        />
+        <span style={{ flexShrink: 0, minWidth: 32, textAlign: "right", color: percentColor, fontVariantNumeric: "tabular-nums" }}>
+          {shownPercent}%
+        </span>
+      </Flex>
+    );
   }
-  if (sub.windows?.length && sub.windows[0].remainingPercent >= 0) {
-    return <>{sub.windows[0].label} {label} {display(sub.windows[0].remainingPercent)}%</>;
-  }
+
+  if (sub.cardMetrics?.[0]?.value) return <>{sub.cardMetrics[0].value}</>;
   return <>{sub.balanceText || "待查询"}</>;
 }
 
@@ -479,9 +515,6 @@ function QuotaSection({ sub }: { sub: Subscription }) {
 
   const showBalance = hasBalanceData && (!sub.isWindowMode || sub.windows.length === 0);
   const mergeBalanceWithMetrics = windows.length === 0 && showBalance;
-
-  const color = (p: number) =>
-    remaining ? (p >= 60 ? "#30D158" : p >= 25 ? "#FF9F0A" : "#FF453A") : p <= 60 ? "#30D158" : p <= 75 ? "#FF9F0A" : "#FF453A";
 
   return (
     <>
@@ -530,7 +563,7 @@ function QuotaSection({ sub }: { sub: Subscription }) {
                   <div key={i} style={{ ...groupStyle, padding: "12px 16px" }}>
                     <Flex justify="space-between" align="center">
                       <Text type="secondary" style={{ fontSize: 12 }}>{w.label}</Text>
-                      <Text strong style={{ fontSize: 13, color: has ? color(p) : token.colorTextTertiary }}>
+                      <Text strong style={{ fontSize: 13, color: has ? quotaColor(p, remaining) : token.colorTextTertiary }}>
                         {has ? `${label} ${p}%` : "待刷新"}
                       </Text>
                     </Flex>
@@ -538,7 +571,7 @@ function QuotaSection({ sub }: { sub: Subscription }) {
                       percent={has ? p : 0}
                       showInfo={false}
                       size={["100%", 6]}
-                      strokeColor={has ? color(p) : undefined}
+                      strokeColor={has ? quotaColor(p, remaining) : undefined}
                       railColor={pillBg}
                       status={has ? "normal" : "exception"}
                       style={{ margin: "8px 0 6px" }}
@@ -814,6 +847,12 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     setRemote([]);
   }, [open, sub.id]);
 
+  useEffect(() => {
+    // 远端目录刷新后，旧目录中已不存在的模型不再保留选中状态。
+    const remoteSet = new Set(remote);
+    setSelected((prev) => prev.filter((id) => remoteSet.has(id)));
+  }, [remote]);
+
   const fetchRemote = async () => {
     setLoading(true);
     setErr("");
@@ -846,6 +885,9 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     : remote;
   const filteredAvailable = filteredRemote.filter((id) => !existing.has(id));
   const selectedSet = new Set(selected);
+  const remoteSet = new Set(remote);
+  // 提交前再次按最新远端目录过滤，避免目录切换与点击添加之间出现竞态。
+  const validSelected = selected.filter((id) => remoteSet.has(id) && !existing.has(id));
   const allFilteredSelected =
     filteredAvailable.length > 0 &&
     filteredAvailable.every((id) => selectedSet.has(id));
@@ -853,8 +895,8 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     filteredAvailable.some((id) => selectedSet.has(id)) && !allFilteredSelected;
 
   const add = async () => {
-    if (selected.length === 0) return onClose();
-    onDone((await api.addModels(sub.id, selected)) || "已添加模型");
+    if (validSelected.length === 0) return onClose();
+    onDone((await api.addModels(sub.id, validSelected)) || "已添加模型");
   };
 
   const addCustom = async () => {
@@ -888,8 +930,8 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
       title={`向「${sub.name}」添加模型`}
       onCancel={onClose}
       onOk={add}
-      okText={selected.length > 0 ? `添加 (${selected.length})` : "添加"}
-      okButtonProps={{ disabled: selected.length === 0 }}
+      okText={validSelected.length > 0 ? `添加 (${validSelected.length})` : "添加"}
+      okButtonProps={{ disabled: validSelected.length === 0 }}
       cancelText="取消"
       width={600}
     >
@@ -899,7 +941,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
         </Button>
         <Text type="secondary" style={{ fontSize: 12 }}>
           {remote.length > 0
-            ? `共 ${remote.length} 个远端模型${selected.length > 0 ? ` · 已选 ${selected.length}` : ""}`
+            ? `共 ${remote.length} 个远端模型${validSelected.length > 0 ? ` · 已选 ${validSelected.length}` : ""}`
             : loading
               ? "正在拉取 /models…"
               : "点击左侧按钮拉取远端模型"}
