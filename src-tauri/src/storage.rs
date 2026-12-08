@@ -20,6 +20,14 @@ impl Db {
         Ok(db)
     }
 
+    #[cfg(test)]
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn };
+        db.init()?;
+        Ok(db)
+    }
+
     fn init(&self) -> rusqlite::Result<()> {
         let c = &self.conn;
         c.execute_batch(
@@ -28,7 +36,8 @@ impl Db {
                 quota_endpoint TEXT, api_key_enc TEXT, team_id TEXT, project_id TEXT,
                 quota_mode INTEGER, refresh_minutes INTEGER, models_json TEXT,
                 windows_json TEXT, balance_text TEXT, status_json TEXT, last_quota_refresh_text TEXT,
-                show_in_floating INTEGER NOT NULL DEFAULT 1
+                show_in_floating INTEGER NOT NULL DEFAULT 1,
+                quota_snapshot_json TEXT
             );
             CREATE TABLE IF NOT EXISTS agent_plans (
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
@@ -53,6 +62,7 @@ impl Db {
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT", []);
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN show_in_floating INTEGER NOT NULL DEFAULT 1", []);
+        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
@@ -64,13 +74,15 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc,
                     team_id, project_id, quota_mode, refresh_minutes, models_json, windows_json,
-                    balance_text, status_json, last_quota_refresh_text, show_in_floating FROM subscriptions",
+                    balance_text, status_json, last_quota_refresh_text, show_in_floating,
+                    quota_snapshot_json FROM subscriptions",
         )?;
         let rows = stmt.query_map([], |row| {
             let quota_mode: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or(0);
             let models_json: Option<String> = row.get(11)?;
             let windows_json: Option<String> = row.get(12)?;
             let status_json: Option<String> = row.get(14)?;
+            let snapshot_json: Option<String> = row.get(17)?;
             Ok(SubscriptionAccount {
                 id: row.get(0)?,
                 provider_id: row.get(1)?,
@@ -87,6 +99,9 @@ impl Db {
                 windows: parse_windows(windows_json.as_deref()),
                 balance_text: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
                 metrics: parse_metrics(status_json.as_deref()),
+                quota_snapshot: snapshot_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok()),
                 last_quota_refresh_text: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
                 show_in_floating: row.get::<_, Option<i64>>(16)?.unwrap_or(1) != 0,
             })
@@ -109,12 +124,17 @@ impl Db {
             &s.metrics.iter().map(|m| m.to_json_value()).collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".into());
+        let snapshot_json = s
+            .quota_snapshot
+            .as_ref()
+            .and_then(|snap| serde_json::to_string(snap).ok())
+            .unwrap_or_default();
         self.conn.execute(
             "INSERT OR REPLACE INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
               project_id, quota_mode, refresh_minutes, models_json, windows_json, balance_text,
-              status_json, last_quota_refresh_text, show_in_floating)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+              status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 s.id,
                 s.provider_id,
@@ -133,6 +153,7 @@ impl Db {
                 metrics,
                 s.last_quota_refresh_text,
                 if s.show_in_floating { 1i64 } else { 0i64 },
+                snapshot_json,
             ],
         )?;
         Ok(())
@@ -488,6 +509,12 @@ fn parse_windows(json: Option<&str>) -> Vec<QuotaWindow> {
             label: v["label"].as_str().unwrap_or_default().to_string(),
             remaining_percent: v["remainingPercent"].as_i64().unwrap_or(100) as i32,
             reset_text: v["resetText"].as_str().unwrap_or_default().to_string(),
+            period_key: v
+                .get("period")
+                .or_else(|| v.get("periodKey"))
+                .and_then(|x| x.as_str())
+                .map(String::from),
+            reset_at_ms: v.get("resetAtMs").and_then(|x| x.as_i64()),
         })
         .collect()
 }
