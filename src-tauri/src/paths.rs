@@ -67,10 +67,8 @@ fn expand_env_vars(path: &str) -> PathBuf {
                 name.push(chars[j]);
                 j += 1;
             }
-            if braced {
-                if j < chars.len() && chars[j] == '}' {
-                    j += 1;
-                }
+            if braced && j < chars.len() && chars[j] == '}' {
+                j += 1;
             }
             if !name.is_empty() {
                 if let Ok(val) = std::env::var(&name) {
@@ -98,8 +96,4 @@ fn expand_env_vars(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(out)
-}
-
-pub fn path_display(path: &PathBuf) -> String {
-    path.to_string_lossy().to_string()
 }
