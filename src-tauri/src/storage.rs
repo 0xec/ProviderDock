@@ -309,6 +309,83 @@ impl Db {
         Ok(out)
     }
 
+    pub fn load_usage_logs_page(
+        &self,
+        agent_names: &[String],
+        cutoff_date: Option<&str>,
+        today_str: &str,
+        limit: i64,
+        offset: i64,
+    ) -> rusqlite::Result<(Vec<Value>, i64)> {
+        let mut clauses: Vec<String> = vec![];
+        let mut bind_vals: Vec<String> = vec![];
+
+        if let Some(cutoff) = cutoff_date {
+            clauses.push("COALESCE(NULLIF(date, ''), ?) >= ?".to_string());
+            bind_vals.push(today_str.to_string());
+            bind_vals.push(cutoff.to_string());
+        }
+        if !agent_names.is_empty() {
+            let placeholders = vec!["?"; agent_names.len()].join(", ");
+            clauses.push(format!("LOWER(COALESCE(agent, '')) IN ({})", placeholders));
+            for name in agent_names {
+                bind_vals.push(name.to_lowercase());
+            }
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM usage_logs {}", where_sql);
+        let total: i64 = self.conn.query_row(
+            &count_sql,
+            rusqlite::params_from_iter(bind_vals.iter()),
+            |r| r.get(0),
+        )?;
+
+        let data_sql = format!(
+            "SELECT id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body
+             FROM usage_logs {} ORDER BY id DESC LIMIT ? OFFSET ?",
+            where_sql
+        );
+        let mut stmt = self.conn.prepare(&data_sql)?;
+        let mut all_params: Vec<rusqlite::types::Value> = bind_vals
+            .into_iter()
+            .map(rusqlite::types::Value::Text)
+            .collect();
+        all_params.push(rusqlite::types::Value::Integer(limit));
+        all_params.push(rusqlite::types::Value::Integer(offset));
+
+        let rows = stmt.query_map(rusqlite::params_from_iter(all_params), |row| {
+            let http_status: Option<i64> = row.get(13)?;
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "time": row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                "agent": row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                "sub": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                "model": row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                "cost": row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                "input": row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                "output": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                "cache": row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                "cachePct": row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                "speed": row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                "ttft": row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                "date": row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                "status": http_status.unwrap_or(200),
+                "errorBody": row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+            }))
+        })?;
+        let mut out = vec![];
+        for r in rows {
+            out.push(r?);
+        }
+        Ok((out, total))
+    }
+
     pub fn insert_usage_log(&self, e: &Value) -> rusqlite::Result<i64> {
         self.conn.execute(
             "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body)

@@ -286,6 +286,17 @@ fn compute_analytics(
 }
 
 #[tauri::command]
+fn get_usage_logs_page(
+    app: tauri::State<'_, App>,
+    agent_filter: String,
+    range: String,
+    page: i64,
+    page_size: i64,
+) -> Value {
+    ops::logs_page(&app.inner().clone(), &agent_filter, &range, page, page_size)
+}
+
+#[tauri::command]
 fn clear_usage_logs(app: tauri::State<'_, App>) -> String {
     ops::clear_logs(&app.inner().clone())
 }
@@ -533,6 +544,7 @@ pub fn run() {
             update_skill,
             update_all_skills,
             compute_analytics,
+            get_usage_logs_page,
             clear_usage_logs,
             refresh_all_quotas,
             refresh_quota_for_sub,
