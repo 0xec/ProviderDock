@@ -1,0 +1,452 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		100000000000000000000101 /* ProviderModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000101 /* ProviderModels.swift */; };
+		100000000000000000000102 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000102 /* SharedStore.swift */; };
+		100000000000000000000103 /* QuotaAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000103 /* QuotaAPIClient.swift */; };
+		100000000000000000000104 /* QuotaWidgetApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000104 /* QuotaWidgetApp.swift */; };
+		100000000000000000000105 /* QuotaViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000105 /* QuotaViewModel.swift */; };
+		100000000000000000000106 /* AccountEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000106 /* AccountEditorSheet.swift */; };
+		100000000000000000000107 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000107 /* ContentView.swift */; };
+		100000000000000000000108 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000110 /* Assets.xcassets */; };
+		100000000000000000000109 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000111 /* Localizable.xcstrings */; };
+		100000000000000000000110 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000112 /* InfoPlist.xcstrings */; };
+		100000000000000000000201 /* ProviderModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000101 /* ProviderModels.swift */; };
+		100000000000000000000202 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000102 /* SharedStore.swift */; };
+		100000000000000000000203 /* QuotaAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000103 /* QuotaAPIClient.swift */; };
+		100000000000000000000204 /* QuotaWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000201 /* QuotaWidgetBundle.swift */; };
+		100000000000000000000205 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000110 /* Assets.xcassets */; };
+		100000000000000000000206 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000111 /* Localizable.xcstrings */; };
+		100000000000000000000207 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000112 /* InfoPlist.xcstrings */; };
+		100000000000000000000301 /* QuotaWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000902 /* QuotaWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		100000000000000000000302 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 200000000000000000000801 /* WidgetKit.framework */; };
+		100000000000000000000303 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 200000000000000000000802 /* SwiftUI.framework */; };
+		100000000000000000000304 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 200000000000000000000803 /* AppIntents.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		300000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 900000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 500000000000000000000002;
+			remoteInfo = QuotaWidgetExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		400000000000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				100000000000000000000301 /* QuotaWidgetExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		200000000000000000000101 /* ProviderModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderModels.swift; sourceTree = "<group>"; };
+		200000000000000000000102 /* SharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedStore.swift; sourceTree = "<group>"; };
+		200000000000000000000103 /* QuotaAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaAPIClient.swift; sourceTree = "<group>"; };
+		200000000000000000000104 /* QuotaWidgetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaWidgetApp.swift; sourceTree = "<group>"; };
+		200000000000000000000105 /* QuotaViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaViewModel.swift; sourceTree = "<group>"; };
+		200000000000000000000106 /* AccountEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountEditorSheet.swift; sourceTree = "<group>"; };
+		200000000000000000000107 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		200000000000000000000108 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000000000000000000109 /* QuotaWidgetApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuotaWidgetApp.entitlements; sourceTree = "<group>"; };
+		200000000000000000000110 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		200000000000000000000111 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		200000000000000000000112 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
+		200000000000000000000201 /* QuotaWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaWidgetBundle.swift; sourceTree = "<group>"; };
+		200000000000000000000202 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000000000000000000203 /* QuotaWidgetExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuotaWidgetExtension.entitlements; sourceTree = "<group>"; };
+		200000000000000000000801 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		200000000000000000000802 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		200000000000000000000803 /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
+		200000000000000000000901 /* AI额度助手.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "AI额度助手.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000902 /* QuotaWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QuotaWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		410000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		410000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000302 /* WidgetKit.framework in Frameworks */,
+				100000000000000000000303 /* SwiftUI.framework in Frameworks */,
+				100000000000000000000304 /* AppIntents.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		600000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				600000000000000000000002 /* Shared */,
+				600000000000000000000003 /* QuotaWidgetApp */,
+				600000000000000000000004 /* QuotaWidgetExtension */,
+				600000000000000000000005 /* Frameworks */,
+				600000000000000000000006 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		600000000000000000000002 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000101 /* ProviderModels.swift */,
+				200000000000000000000102 /* SharedStore.swift */,
+				200000000000000000000103 /* QuotaAPIClient.swift */,
+				200000000000000000000111 /* Localizable.xcstrings */,
+				200000000000000000000112 /* InfoPlist.xcstrings */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		600000000000000000000003 /* QuotaWidgetApp */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000104 /* QuotaWidgetApp.swift */,
+				200000000000000000000105 /* QuotaViewModel.swift */,
+				200000000000000000000106 /* AccountEditorSheet.swift */,
+				200000000000000000000107 /* ContentView.swift */,
+				200000000000000000000108 /* Info.plist */,
+				200000000000000000000109 /* QuotaWidgetApp.entitlements */,
+				200000000000000000000110 /* Assets.xcassets */,
+			);
+			path = QuotaWidgetApp;
+			sourceTree = "<group>";
+		};
+		600000000000000000000004 /* QuotaWidgetExtension */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000201 /* QuotaWidgetBundle.swift */,
+				200000000000000000000202 /* Info.plist */,
+				200000000000000000000203 /* QuotaWidgetExtension.entitlements */,
+			);
+			path = QuotaWidgetExtension;
+			sourceTree = "<group>";
+		};
+		600000000000000000000005 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000801 /* WidgetKit.framework */,
+				200000000000000000000802 /* SwiftUI.framework */,
+				200000000000000000000803 /* AppIntents.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		600000000000000000000006 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000901 /* AI额度助手.app */,
+				200000000000000000000902 /* QuotaWidgetExtension.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		500000000000000000000001 /* QuotaWidgetApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000002 /* Build configuration list for PBXNativeTarget "QuotaWidgetApp" */;
+			buildPhases = (
+				420000000000000000000001 /* Sources */,
+				410000000000000000000001 /* Frameworks */,
+				430000000000000000000001 /* Resources */,
+				400000000000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				800000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = QuotaWidgetApp;
+			productName = "AI额度助手";
+			productReference = 200000000000000000000901 /* AI额度助手.app */;
+			productType = "com.apple.product-type.application";
+		};
+		500000000000000000000002 /* QuotaWidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000003 /* Build configuration list for PBXNativeTarget "QuotaWidgetExtension" */;
+			buildPhases = (
+				420000000000000000000002 /* Sources */,
+				410000000000000000000002 /* Frameworks */,
+				430000000000000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = QuotaWidgetExtension;
+			productName = QuotaWidgetExtension;
+			productReference = 200000000000000000000902 /* QuotaWidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		900000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 700000000000000000000001 /* Build configuration list for PBXProject "QuotaWidget" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				zh_CN,
+				Base,
+			);
+			mainGroup = 600000000000000000000001;
+			productRefGroup = 600000000000000000000006 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				500000000000000000000001 /* QuotaWidgetApp */,
+				500000000000000000000002 /* QuotaWidgetExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		430000000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000108 /* Assets.xcassets in Resources */,
+				100000000000000000000109 /* Localizable.xcstrings in Resources */,
+				100000000000000000000110 /* InfoPlist.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		430000000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000205 /* Assets.xcassets in Resources */,
+				100000000000000000000206 /* Localizable.xcstrings in Resources */,
+				100000000000000000000207 /* InfoPlist.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		420000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000101 /* ProviderModels.swift in Sources */,
+				100000000000000000000102 /* SharedStore.swift in Sources */,
+				100000000000000000000103 /* QuotaAPIClient.swift in Sources */,
+				100000000000000000000104 /* QuotaWidgetApp.swift in Sources */,
+				100000000000000000000105 /* QuotaViewModel.swift in Sources */,
+				100000000000000000000106 /* AccountEditorSheet.swift in Sources */,
+				100000000000000000000107 /* ContentView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		420000000000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000201 /* ProviderModels.swift in Sources */,
+				100000000000000000000202 /* SharedStore.swift in Sources */,
+				100000000000000000000203 /* QuotaAPIClient.swift in Sources */,
+				100000000000000000000204 /* QuotaWidgetBundle.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		800000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 500000000000000000000002 /* QuotaWidgetExtension */;
+			targetProxy = 300000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		710000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-ffile-prefix-map=$(SRCROOT)=.",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-file-prefix-map",
+					"$(SRCROOT)=.",
+				);
+				SDKROOT = macosx;
+				STRIP_INSTALLED_PRODUCT = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		710000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-ffile-prefix-map=$(SRCROOT)=.",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-file-prefix-map",
+					"$(SRCROOT)=.",
+				);
+				SDKROOT = macosx;
+				STRIP_INSTALLED_PRODUCT = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		710000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QuotaWidgetApp/QuotaWidgetApp.entitlements;
+				INFOPLIST_FILE = QuotaWidgetApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.quota.strawberry.bear;
+				PRODUCT_NAME = "AI额度助手";
+			};
+			name = Debug;
+		};
+		710000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QuotaWidgetApp/QuotaWidgetApp.entitlements;
+				INFOPLIST_FILE = QuotaWidgetApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.quota.strawberry.bear;
+				PRODUCT_NAME = "AI额度助手";
+			};
+			name = Release;
+		};
+		710000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QuotaWidgetExtension/QuotaWidgetExtension.entitlements;
+				INFOPLIST_FILE = QuotaWidgetExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agent.provider.dock.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		710000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = QuotaWidgetExtension/QuotaWidgetExtension.entitlements;
+				INFOPLIST_FILE = QuotaWidgetExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agent.provider.dock.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		700000000000000000000001 /* Build configuration list for PBXProject "QuotaWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				710000000000000000000001 /* Debug */,
+				710000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		700000000000000000000002 /* Build configuration list for PBXNativeTarget "QuotaWidgetApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				710000000000000000000003 /* Debug */,
+				710000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		700000000000000000000003 /* Build configuration list for PBXNativeTarget "QuotaWidgetExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				710000000000000000000005 /* Debug */,
+				710000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 900000000000000000000001 /* Project object */;
+}

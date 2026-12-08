@@ -15,6 +15,7 @@ mod quota;
 mod skills;
 mod state;
 mod storage;
+mod widget_sync;
 
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -98,6 +99,7 @@ async fn save_subscription_account(
     refresh_minutes: i32,
     quota_mode: String,
     protocol: String,
+    show_in_floating: Option<bool>,
 ) -> Result<Value, String> {
     let hub = app.inner().clone();
     let (id, toast) = ops::save_subscription(
@@ -113,6 +115,7 @@ async fn save_subscription_account(
         refresh_minutes,
         &quota_mode,
         &protocol,
+        show_in_floating.unwrap_or(true),
     );
     // Save & Query: an account with a key queries its quota immediately.
     if let Some(new_id) = id.as_ref() {
@@ -128,6 +131,11 @@ async fn save_subscription_account(
 #[tauri::command]
 fn delete_subscription_account(app: tauri::State<'_, App>, sub_id: String) -> String {
     ops::delete_subscription(&app.inner().clone(), &sub_id)
+}
+
+#[tauri::command]
+fn toggle_subscription_floating(app: tauri::State<'_, App>, sub_id: String) -> String {
+    ops::toggle_subscription_floating(&app.inner().clone(), &sub_id)
 }
 
 #[tauri::command]
@@ -417,7 +425,10 @@ async fn toggle_floating_widget(
         let pill = crate::ops::get_setting(&state.inner().clone(), "winWidgetMode")
             .map(|v| v == "1")
             .unwrap_or(false);
-        let (w, h) = if pill { (230.0, 52.0) } else { (340.0, 470.0) };
+        let always_on_top = crate::ops::get_setting(&state.inner().clone(), "floatAlwaysOnTop")
+            .map(|v| v != "0" && v != "false")
+            .unwrap_or(true);
+        let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
         let mut builder =
             WebviewWindowBuilder::new(&app, "float", WebviewUrl::App("index.html?float=1".into()))
                 .title("AI 额度总览")
@@ -425,7 +436,7 @@ async fn toggle_floating_widget(
                 .decorations(false)
                 .transparent(true)
                 .resizable(true)
-                .always_on_top(true)
+                .always_on_top(always_on_top)
                 .skip_taskbar(true)
                 .shadow(false);
         #[cfg(target_os = "macos")]
@@ -436,6 +447,24 @@ async fn toggle_floating_widget(
         let _ = win.show();
         Ok(true)
     }
+}
+
+#[tauri::command]
+fn set_floating_always_on_top(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, App>,
+    always_on_top: bool,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    crate::ops::set_setting(
+        &state.inner().clone(),
+        "floatAlwaysOnTop",
+        if always_on_top { "1" } else { "0" },
+    );
+    if let Some(w) = app.get_webview_window("float") {
+        w.set_always_on_top(always_on_top).map_err(|e| e.to_string())?;
+    }
+    Ok(always_on_top)
 }
 
 fn open_path(path: &str) {
@@ -462,6 +491,8 @@ pub fn run() {
         .setup(|app| {
             let state = state::AppInner::new();
             state.set_app_handle(app.handle().clone());
+            widget_sync::init_widget_refresh_listener(&state);
+            widget_sync::sync_widget_state(&state);
 
             // Seed gateway port from settings.
             if let Ok(db) = state.db.lock() {
@@ -521,6 +552,7 @@ pub fn run() {
             sync_agent_config,
             save_subscription_account,
             delete_subscription_account,
+            toggle_subscription_floating,
             update_model_limits,
             toggle_model_modality,
             toggle_model_reasoning,
@@ -559,6 +591,7 @@ pub fn run() {
             open_backup_directory,
             gateway_running,
             toggle_floating_widget,
+            set_floating_always_on_top,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

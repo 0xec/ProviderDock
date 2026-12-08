@@ -1,40 +1,91 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Button,
-  Card,
   Checkbox,
   Col,
-  Divider,
   Empty,
   Flex,
   Form,
   Input,
   InputNumber,
-  List,
   Modal,
   Popconfirm,
   Progress,
   Row,
+  Segmented,
   Select,
   Space,
-  Statistic,
+  Switch,
   Tag,
   Tooltip,
   Typography,
-  Descriptions,
   Alert,
   theme as antdTheme,
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
+import { isDarkMode } from "../theme";
 import { BrandAvatar } from "../ui";
 import { api, type ModelSpec, type Subscription } from "../api";
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
+
+function useMacSurface() {
+  const { settings } = useApp();
+  const { token } = antdTheme.useToken();
+  const dark = isDarkMode(settings);
+  const borderColor = settings.highContrast
+    ? token.colorBorderSecondary
+    : dark
+    ? "rgba(255, 255, 255, 0.07)"
+    : "rgba(0, 0, 0, 0.06)";
+
+  return {
+    dark,
+    token,
+    borderColor,
+    groupStyle: {
+      background: dark ? "rgba(255, 255, 255, 0.045)" : token.colorBgElevated,
+      border: `1px solid ${borderColor}`,
+      borderRadius: 10,
+      boxShadow: "none",
+    },
+    pillBg: dark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.05)",
+    sidebarBg: dark ? "rgba(255, 255, 255, 0.02)" : "#EBEBF0",
+  };
+}
+
+function MacSection({
+  title,
+  extra,
+  children,
+}: {
+  title?: string;
+  extra?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Flex vertical gap={6}>
+      {(title || extra) && (
+        <Flex align="center" justify="space-between" style={{ padding: "0 4px", minHeight: 24 }}>
+          {title ? (
+            <Text type="secondary" style={{ fontSize: 12, fontWeight: 500 }}>
+              {title}
+            </Text>
+          ) : (
+            <span />
+          )}
+          {extra}
+        </Flex>
+      )}
+      {children}
+    </Flex>
+  );
+}
 
 export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { subscriptions, agents, selectedSubId, setSelectedSubId, run, reload, toast } = useApp();
-  const { token } = antdTheme.useToken();
+  const { dark, token, borderColor, groupStyle, pillBg, sidebarBg } = useMacSurface();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editSub, setEditSub] = useState<Subscription | null>(null);
   const [addModelOpen, setAddModelOpen] = useState(false);
@@ -45,42 +96,58 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
       {sidebarOpen && (
-        <Card
-          size="small"
-          variant="borderless"
+        <Flex
+          vertical
           style={{
             width: 236,
             height: "100%",
-            borderRadius: 0,
-            overflow: "auto",
             flex: "0 0 auto",
+            background: sidebarBg,
             borderRight: `1px solid ${token.colorBorderSecondary}`,
           }}
-          styles={{ body: { padding: 6 } }}
-          title={`已添加的 Plan (${subscriptions.length})`}
-          extra={<Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditSub(null); setEditorOpen(true); }}>添加</Button>}
         >
-          {subscriptions.length === 0 ? (
-            <Empty description="尚未添加任何模型订阅或 API Key" />
-          ) : (
-            <List
+          <Flex
+            align="center"
+            justify="space-between"
+            style={{ padding: "10px 12px 8px", flexShrink: 0 }}
+          >
+            <Text strong style={{ fontSize: 12, color: token.colorTextSecondary }}>
+              已添加的 Plan ({subscriptions.length})
+            </Text>
+            <Button
               size="small"
-              dataSource={subscriptions}
-              split={false}
-              renderItem={(s) => {
-                const selected = s.id === sub?.id;
-                return (
-                  <List.Item
-                    onClick={() => setSelectedSubId(s.id)}
-                    style={{
-                      cursor: "pointer",
-                      padding: "6px 8px",
-                      marginBottom: 2,
-                      borderRadius: 6,
-                      background: selected ? token.colorPrimary : undefined,
-                    }}
-                  >
-                    <Flex align="center" gap={10} style={{ width: "100%", minWidth: 0 }}>
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setEditSub(null);
+                setEditorOpen(true);
+              }}
+            >
+              添加
+            </Button>
+          </Flex>
+
+          <div style={{ flex: 1, overflow: "auto", padding: "0 8px 8px" }}>
+            {subscriptions.length === 0 ? (
+              <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32 }} />
+            ) : (
+              <Flex vertical gap={2}>
+                {subscriptions.map((s) => {
+                  const selected = s.id === sub?.id;
+                  return (
+                    <Flex
+                      key={s.id}
+                      align="center"
+                      gap={10}
+                      onClick={() => setSelectedSubId(s.id)}
+                      style={{
+                        cursor: "pointer",
+                        padding: "7px 9px",
+                        borderRadius: 8,
+                        background: selected ? token.colorPrimary : "transparent",
+                        transition: "background 0.15s ease",
+                      }}
+                    >
                       <BrandAvatar
                         name={s.providerId}
                         glyph={s.glyph}
@@ -111,46 +178,80 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                         </Text>
                       </Flex>
                     </Flex>
-                  </List.Item>
-                );
-              }}
-            />
-          )}
-        </Card>
+                  );
+                })}
+              </Flex>
+            )}
+          </div>
+        </Flex>
       )}
 
-      <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
+      <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 20, minWidth: 0 }}>
         {!sub ? (
-          <Card>
+          <div style={{ ...groupStyle, padding: "40px 24px" }}>
             <Empty description="尚未添加任何模型订阅或 API Key">
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditSub(null); setEditorOpen(true); }}>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  setEditSub(null);
+                  setEditorOpen(true);
+                }}
+              >
                 添加模型 Plan Token
               </Button>
             </Empty>
-          </Card>
+          </div>
         ) : (
           <>
-            <Card>
+            <div style={{ ...groupStyle, padding: "14px 16px" }}>
               <Flex align="center" gap={12} wrap>
-                <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={44} />
-                <Flex vertical flex={1} style={{ minWidth: 200 }}>
-                  <Space>
-                    <Title level={5} style={{ margin: 0 }}>{sub.name}</Title>
-                    <Tag>{sub.protocol || "OpenAI Chat"}</Tag>
-                  </Space>
+                <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={40} />
+                <Flex vertical flex={1} gap={2} style={{ minWidth: 200 }}>
+                  <Flex align="center" gap={8} wrap>
+                    <Text strong style={{ fontSize: 16, lineHeight: "22px" }}>
+                      {sub.name}
+                    </Text>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        lineHeight: "18px",
+                        padding: "0 7px",
+                        borderRadius: 5,
+                        background: pillBg,
+                        color: token.colorTextSecondary,
+                      }}
+                    >
+                      {sub.protocol || "OpenAI Chat"}
+                    </span>
+                  </Flex>
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     最后刷新 {sub.lastQuotaRefreshText || "—"} · 每 {sub.refreshIntervalMinutes} 分钟
                   </Text>
                 </Flex>
-                <Space>
-                  <Button icon={<EditOutlined />} onClick={() => { setEditSub(sub); setEditorOpen(true); }}>编辑</Button>
+                <Space size={8}>
                   <Button
+                    variant="filled"
+                    color="default"
+                    icon={<EditOutlined />}
+                    onClick={() => {
+                      setEditSub(sub);
+                      setEditorOpen(true);
+                    }}
+                  >
+                    编辑
+                  </Button>
+                  <Button
+                    variant="filled"
+                    color="default"
                     icon={<ReloadOutlined />}
-                    onClick={() => run(async () => {
-                      const r = await api.refreshQuota(sub.id);
-                      toast(r.toast);
-                      return "";
-                    })}
+                    onClick={() =>
+                      run(async () => {
+                        const r = await api.refreshQuota(sub.id);
+                        toast(r.toast);
+                        return "";
+                      })
+                    }
                   >
                     刷新
                   </Button>
@@ -161,81 +262,169 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                     okButtonProps={{ danger: true }}
                     onConfirm={() => run(() => api.deleteSubscription(sub.id))}
                   >
-                    <Button danger icon={<DeleteOutlined />}>删除</Button>
+                    <Button variant="filled" color="danger" icon={<DeleteOutlined />}>
+                      删除
+                    </Button>
                   </Popconfirm>
                 </Space>
               </Flex>
-            </Card>
+            </div>
 
             <QuotaSection sub={sub} />
 
-            <Card title={`正在使用此订阅的 Agent (${sub.usedByAgents.length})`}>
-              {sub.usedByAgents.length === 0 ? (
-                <Text type="secondary">可在「Agent」页选择此订阅的模型</Text>
-              ) : (
-                <Space size={8}>
-                  {sub.usedByAgents.map((u, i) => {
-                    const ag = agents.find((a) => a.name === u.agentName);
-                    return (
-                      <Tooltip key={i} title={`${u.agentName}: ${u.models}`}>
-                        <BrandAvatar name={ag?.id ?? ""} glyph={ag?.glyph} color="currentColor" size={36} />
-                      </Tooltip>
-                    );
-                  })}
-                </Space>
-              )}
-            </Card>
+            <MacSection title={`正在使用此订阅的 Agent (${sub.usedByAgents.length})`}>
+              <div style={{ ...groupStyle, padding: "12px 16px" }}>
+                {sub.usedByAgents.length === 0 ? (
+                  <Text type="secondary" style={{ fontSize: 13 }}>
+                    可在「Agent」页选择此订阅的模型
+                  </Text>
+                ) : (
+                  <Flex gap={10} wrap align="center">
+                    {sub.usedByAgents.map((u, i) => {
+                      const ag = agents.find((a) => a.name === u.agentName);
+                      return (
+                        <Tooltip key={i} title={`${u.agentName}: ${u.models}`}>
+                          <span style={{ display: "inline-flex", cursor: "default" }}>
+                            <BrandAvatar name={ag?.id ?? ""} glyph={ag?.glyph} color="currentColor" size={24} />
+                          </span>
+                        </Tooltip>
+                      );
+                    })}
+                  </Flex>
+                )}
+              </div>
+            </MacSection>
 
-            <Card
+            <MacSection
               title="模型能力与参数配置"
-              extra={<Button icon={<PlusOutlined />} onClick={() => setAddModelOpen(true)}>添加模型</Button>}
+              extra={
+                <Button
+                  size="small"
+                  variant="filled"
+                  color="default"
+                  icon={<PlusOutlined />}
+                  onClick={() => setAddModelOpen(true)}
+                >
+                  添加模型
+                </Button>
+              }
             >
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                支持自定义上下文长度、最大输出 Token、多模态输入（图片/PDF/视频）与思考强度，一次配置所有 Agent 继承。
-              </Text>
-              <Divider style={{ margin: "12px 0" }} />
-              {sub.models.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无模型" />
-              ) : (
-                <List
-                  dataSource={sub.models}
-                  renderItem={(m) => (
-                    <List.Item
-                      actions={[
-                        <Button key="param" size="small" onClick={() => setParamModel(m)}>参数</Button>,
-                        <Tooltip key="enrich" title="从 models.dev 重新匹配该模型的上下文与价格">
+              <div style={{ ...groupStyle, overflow: "hidden" }}>
+                <div
+                  style={{
+                    padding: "10px 16px",
+                    borderBottom: `1px solid ${borderColor}`,
+                  }}
+                >
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    支持自定义上下文长度、最大输出 Token、多模态输入（图片/PDF/视频）与思考强度，一次配置所有 Agent 继承。
+                  </Text>
+                </div>
+
+                {sub.models.length === 0 ? (
+                  <div style={{ padding: "20px 16px" }}>
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无模型" />
+                  </div>
+                ) : (
+                  <div>
+                    {sub.models.map((m, idx) => (
+                      <Flex
+                        key={m.id}
+                        align="center"
+                        justify="space-between"
+                        gap={12}
+                        wrap
+                        style={{
+                          padding: "11px 16px",
+                          borderBottom:
+                            idx < sub.models.length - 1 ? `1px solid ${borderColor}` : "none",
+                        }}
+                      >
+                        <Flex vertical gap={5} style={{ flex: 1, minWidth: 200 }}>
+                          <span
+                            style={{
+                              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                              fontSize: 12,
+                              fontWeight: 600,
+                              padding: "1px 6px",
+                              borderRadius: 5,
+                              background: pillBg,
+                              width: "fit-content",
+                            }}
+                          >
+                            {m.id}
+                          </span>
+                          <Flex align="center" gap={8} wrap>
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              上下文 {m.contextLimitK >= 1000 ? "1M" : `${m.contextLimitK}K`}
+                            </Text>
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              输出 {m.maxOutputTokensK}K
+                            </Text>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                lineHeight: "18px",
+                                padding: "0 7px",
+                                borderRadius: 5,
+                                background: dark ? "rgba(48, 209, 88, 0.14)" : "rgba(52, 199, 89, 0.12)",
+                                color: dark ? "#4ADE80" : "#15803D",
+                              }}
+                            >
+                              输入 {m.inputModalities.join(", ")}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                lineHeight: "18px",
+                                padding: "0 7px",
+                                borderRadius: 5,
+                                background: dark ? "rgba(10, 132, 255, 0.14)" : "rgba(0, 122, 255, 0.10)",
+                                color: dark ? "#60A5FA" : "#1D4ED8",
+                              }}
+                            >
+                              思考 {m.reasoningLevels.length ? m.reasoningLevels.join(", ") : "不支持"}
+                            </span>
+                          </Flex>
+                        </Flex>
+                        <Space size={6}>
                           <Button
                             size="small"
-                            icon={<ThunderboltOutlined />}
-                            onClick={() => run(async () => (await api.enrichModel(sub.id, m.id)) || "已重新匹配 models.dev")}
-                          />
-                        </Tooltip>,
-                        <Popconfirm
-                          key="del"
-                          title={`删除模型 ${m.id}？`}
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => run(() => api.removeModels(sub.id, [m.id]))}
-                        >
-                          <Button size="small" danger>删除</Button>
-                        </Popconfirm>,
-                      ]}
-                    >
-                      <Flex vertical style={{ flex: 1 }}>
-                        <Text code strong>{m.id}</Text>
-                        <Space size={12} style={{ fontSize: 12 }} wrap>
-                          <Text type="secondary">上下文 {m.contextLimitK >= 1000 ? "1M" : `${m.contextLimitK}K`}</Text>
-                          <Text type="secondary">输出 {m.maxOutputTokensK}K</Text>
-                          <Tag color="green">输入 {m.inputModalities.join(", ")}</Tag>
-                          <Tag color="blue">思考 {m.reasoningLevels.length ? m.reasoningLevels.join(", ") : "不支持"}</Tag>
+                            variant="filled"
+                            color="default"
+                            onClick={() => setParamModel(m)}
+                          >
+                            参数
+                          </Button>
+                          <Tooltip title="从 models.dev 重新匹配该模型的上下文与价格">
+                            <Button
+                              size="small"
+                              variant="filled"
+                              color="default"
+                              icon={<ThunderboltOutlined />}
+                              onClick={() =>
+                                run(async () => (await api.enrichModel(sub.id, m.id)) || "已重新匹配 models.dev")
+                              }
+                            />
+                          </Tooltip>
+                          <Popconfirm
+                            title={`删除模型 ${m.id}？`}
+                            okText="删除"
+                            cancelText="取消"
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => run(() => api.removeModels(sub.id, [m.id]))}
+                          >
+                            <Button size="small" variant="filled" color="danger">
+                              删除
+                            </Button>
+                          </Popconfirm>
                         </Space>
                       </Flex>
-                    </List.Item>
-                  )}
-                />
-              )}
-            </Card>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </MacSection>
           </>
         )}
       </Flex>
@@ -266,73 +455,162 @@ function SubSummary({ sub }: { sub: Subscription }) {
 
 function QuotaSection({ sub }: { sub: Subscription }) {
   const { display, label, remaining } = useQuotaView();
+  const { token, borderColor, groupStyle, pillBg } = useMacSurface();
+
   if (sub.isNoQuota) {
     return (
-      <Card>
-        <Descriptions column={1} size="small">
-          <Descriptions.Item label="计费模式">自定义接口（不查询额度）</Descriptions.Item>
-        </Descriptions>
-      </Card>
+      <div style={{ ...groupStyle, padding: "12px 16px" }}>
+        <Flex align="center" justify="space-between">
+          <Text type="secondary" style={{ fontSize: 13 }}>计费模式</Text>
+          <Text style={{ fontSize: 13 }}>自定义接口（不查询额度）</Text>
+        </Flex>
+      </div>
     );
   }
 
+  const hasBalanceData = Boolean(sub.balanceText);
   const windows = sub.windows.length
     ? sub.windows
-    : [
+    : sub.isWindowMode && !hasBalanceData
+    ? [
         { label: "5小时窗口", remainingPercent: -1, resetText: "配置 API Key 后点击「刷新」获取" },
         { label: "本周 / 月窗口", remainingPercent: -1, resetText: "配置 API Key 后点击「刷新」获取" },
-      ];
+      ]
+    : [];
+
+  const showBalance = hasBalanceData && (!sub.isWindowMode || sub.windows.length === 0);
+  const mergeBalanceWithMetrics = windows.length === 0 && showBalance;
 
   const color = (p: number) =>
-    remaining ? (p >= 60 ? "#52c41a" : p >= 25 ? "#faad14" : "#ff4d4f") : p <= 60 ? "#52c41a" : p <= 75 ? "#faad14" : "#ff4d4f";
+    remaining ? (p >= 60 ? "#30D158" : p >= 25 ? "#FF9F0A" : "#FF453A") : p <= 60 ? "#30D158" : p <= 75 ? "#FF9F0A" : "#FF453A";
 
   return (
-    <Row gutter={12}>
-      {windows.map((w, i) => {
-        const has = w.remainingPercent >= 0;
-        const p = has ? display(w.remainingPercent) : 0;
-        return (
-          <Col key={i} span={8}>
-            <Card size="small">
-              <Flex justify="space-between">
-                <Text type="secondary">{w.label}</Text>
-                <Text strong style={{ color: has ? color(p) : undefined }}>
-                  {has ? `${label} ${p}%` : "待刷新"}
-                </Text>
-              </Flex>
-              <Progress percent={has ? p : 0} showInfo={false} strokeColor={has ? color(p) : undefined} status={has ? "normal" : "exception"} />
-              <Text type="secondary" style={{ fontSize: 12 }}>{w.resetText || "—"}</Text>
-            </Card>
-          </Col>
-        );
-      })}
-      {!sub.isWindowMode && sub.balanceText && (
-        <Col span={8}>
-          <Card size="small">
-            <Statistic title="当前可用余额" value={sub.balanceText} />
-          </Card>
-        </Col>
-      )}
-      {sub.statusMetrics.length > 0 && (
-        <Col span={24}>
-          <Card size="small">
-            <Flex gap={24} wrap>
-              {sub.statusMetrics.map((m, i) => (
-                <Flex key={i} vertical>
-                  <Text type="secondary" style={{ fontSize: 12 }}>{m.label}</Text>
-                  <Text strong>{m.value}</Text>
-                </Flex>
-              ))}
+    <>
+      {mergeBalanceWithMetrics ? (
+        <div style={{ ...groupStyle, overflow: "hidden" }}>
+          <div
+            style={{
+              padding: "12px 16px",
+              borderBottom: sub.statusMetrics.length > 0 ? `1px solid ${borderColor}` : "none",
+            }}
+          >
+            <Flex vertical gap={2}>
+              <Text type="secondary" style={{ fontSize: 12 }}>当前可用余额</Text>
+              <Text strong style={{ fontSize: 20, lineHeight: "28px" }}>
+                {sub.balanceText}
+              </Text>
             </Flex>
-          </Card>
-        </Col>
+          </div>
+          {sub.statusMetrics.length > 0 && (
+            <div style={{ padding: "12px 16px" }}>
+              <Flex gap={28} wrap>
+                {sub.statusMetrics.map((m, i) => (
+                  <Flex key={i} vertical gap={2}>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
+                    <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
+                  </Flex>
+                ))}
+              </Flex>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {(windows.length > 0 || showBalance) && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gap: 12,
+              }}
+            >
+              {windows.map((w, i) => {
+                const has = w.remainingPercent >= 0;
+                const p = has ? display(w.remainingPercent) : 0;
+                return (
+                  <div key={i} style={{ ...groupStyle, padding: "12px 16px" }}>
+                    <Flex justify="space-between" align="center">
+                      <Text type="secondary" style={{ fontSize: 12 }}>{w.label}</Text>
+                      <Text strong style={{ fontSize: 13, color: has ? color(p) : token.colorTextTertiary }}>
+                        {has ? `${label} ${p}%` : "待刷新"}
+                      </Text>
+                    </Flex>
+                    <Progress
+                      percent={has ? p : 0}
+                      showInfo={false}
+                      size={["100%", 6]}
+                      strokeColor={has ? color(p) : undefined}
+                      railColor={pillBg}
+                      status={has ? "normal" : "exception"}
+                      style={{ margin: "8px 0 6px" }}
+                    />
+                    <Text type="secondary" style={{ fontSize: 11 }}>{w.resetText || "—"}</Text>
+                  </div>
+                );
+              })}
+              {showBalance && (
+                <div style={{ ...groupStyle, padding: "12px 16px" }}>
+                  <Flex vertical justify="space-between" style={{ height: "100%" }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>当前可用余额</Text>
+                    <Text strong style={{ fontSize: 20, lineHeight: "28px", marginTop: 4 }}>
+                      {sub.balanceText}
+                    </Text>
+                  </Flex>
+                </div>
+              )}
+            </div>
+          )}
+
+          {sub.statusMetrics.length > 0 && (
+            <div style={{ ...groupStyle, padding: "12px 16px" }}>
+              <Flex gap={28} wrap>
+                {sub.statusMetrics.map((m, i) => (
+                  <Flex key={i} vertical gap={2}>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
+                    <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
+                  </Flex>
+                ))}
+              </Flex>
+            </div>
+          )}
+        </>
       )}
-    </Row>
+    </>
+  );
+}
+
+function MacFormRow({
+  label,
+  last = false,
+  children,
+}: {
+  label: string;
+  last?: boolean;
+  children: ReactNode;
+}) {
+  const { borderColor } = useMacSurface();
+  return (
+    <Flex
+      align="center"
+      justify="space-between"
+      gap={16}
+      style={{
+        padding: "7px 14px",
+        minHeight: 38,
+        borderBottom: last ? "none" : `1px solid ${borderColor}`,
+      }}
+    >
+      <Text style={{ fontSize: 13, flexShrink: 0 }}>{label}</Text>
+      <div style={{ flex: 1, display: "flex", justifyContent: "flex-end", minWidth: 0 }}>
+        {children}
+      </div>
+    </Flex>
   );
 }
 
 function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscription | null; onClose: () => void; onSaved: (msg: string) => void }) {
   const { providers } = useApp();
+  const { groupStyle } = useMacSurface();
   const [form] = Form.useForm();
   const subIdKey = sub?.id ?? "";
 
@@ -349,7 +627,8 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         projectId: sub.projectId,
         refreshMinutes: sub.refreshIntervalMinutes,
         quotaMode: sub.quotaMode,
-        protocol: undefined,
+        protocol: "",
+        showInFloating: sub.showInFloating,
       });
     } else {
       form.resetFields();
@@ -359,6 +638,8 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         endpoint: prov?.endpoint ?? "",
         refreshMinutes: 15,
         quotaMode: prov?.defaultQuotaMode ?? "balance",
+        protocol: "",
+        showInFloating: true,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -381,69 +662,114 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
       refreshMinutes: v.refreshMinutes ?? 15,
       quotaMode: v.quotaMode ?? "balance",
       protocol: v.protocol ?? "",
+      showInFloating: v.showInFloating ?? true,
     });
     onSaved(res.toast);
   };
 
   return (
-    <Modal open={open} title={sub ? "编辑订阅" : "添加模型 Plan Token"} onCancel={onClose} onOk={submit} okText="保存" cancelText="取消" width={560}>
-      <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
-        <Form.Item name="providerId" label="模型 / 平台" rules={[{ required: true }]}>
-          <Select
-            options={providers.map((p) => ({ label: p.name, value: p.id }))}
-            onChange={(id) => {
-              const np = providers.find((p) => p.id === id);
-              if (np && !sub) form.setFieldsValue({ endpoint: np.endpoint, quotaMode: np.defaultQuotaMode });
-            }}
-          />
-        </Form.Item>
-        <Form.Item name="name" label="显示名称">
-          <Input placeholder={prov?.name} />
-        </Form.Item>
-        <Row gutter={12}>
-          <Col span={12}>
-            <Form.Item name="quotaMode" label="额度统计维度">
-              <Select options={[
-                { label: "窗口（5小时/周/月）", value: "window" },
-                { label: "余额", value: "balance" },
-                { label: "不查询", value: "none" },
-              ]} />
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item name="refreshMinutes" label="刷新频率（分钟）">
-              <InputNumber min={1} style={{ width: "100%" }} />
-            </Form.Item>
-          </Col>
-        </Row>
-        <Form.Item name="protocol" label="接口协议（留空使用默认）">
-          <Select allowClear placeholder={prov?.protocols} options={[
-            { label: "OpenAI Chat", value: "openai-completions" },
-            { label: "OpenAI Responses", value: "openai-responses" },
-            { label: "Anthropic", value: "anthropic-messages" },
-          ]} />
-        </Form.Item>
-        <Form.Item name="apiKey" label="Token / Key">
-          <Input.Password placeholder="sk-..." autoComplete="off" />
-        </Form.Item>
-        <Row gutter={12}>
-          <Col span={12}>
-            <Form.Item name="projectId" label="Project ID">
-              <Input placeholder="可选，个人版留空" />
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item name="teamId" label="Team ID">
-              <Input placeholder="可选，团队版填写" />
-            </Form.Item>
-          </Col>
-        </Row>
-        <Form.Item name="endpoint" label="API Base URL">
-          <Input placeholder={prov?.endpoint} />
-        </Form.Item>
-        <Form.Item name="quotaEndpoint" label="额度查询 URL">
-          <Input placeholder="留空使用默认额度端点" />
-        </Form.Item>
+    <Modal
+      open={open}
+      title={sub ? "编辑订阅" : "添加模型 Plan Token"}
+      onCancel={onClose}
+      onOk={submit}
+      okText="保存"
+      cancelText="取消"
+      width={520}
+      centered
+    >
+      <Form form={form} style={{ marginTop: 12 }}>
+        <Flex vertical gap={12}>
+          <div style={{ ...groupStyle, overflow: "hidden" }}>
+            <MacFormRow label="模型 / 平台">
+              <Form.Item name="providerId" rules={[{ required: true }]} style={{ marginBottom: 0 }}>
+                <Select
+                  size="small"
+                  style={{ width: 220 }}
+                  options={providers.map((p) => ({ label: p.name, value: p.id }))}
+                  onChange={(id) => {
+                    const np = providers.find((p) => p.id === id);
+                    if (np && !sub) form.setFieldsValue({ endpoint: np.endpoint, quotaMode: np.defaultQuotaMode });
+                  }}
+                />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="显示名称">
+              <Form.Item name="name" style={{ marginBottom: 0 }}>
+                <Input size="small" style={{ width: 220 }} placeholder={prov?.name} />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="Token / Key" last>
+              <Form.Item name="apiKey" style={{ marginBottom: 0 }}>
+                <Input.Password size="small" style={{ width: 280 }} placeholder="sk-..." autoComplete="off" />
+              </Form.Item>
+            </MacFormRow>
+          </div>
+
+          <div style={{ ...groupStyle, overflow: "hidden" }}>
+            <MacFormRow label="额度模式">
+              <Form.Item name="quotaMode" style={{ marginBottom: 0 }}>
+                <Segmented
+                  size="small"
+                  options={[
+                    { label: "窗口", value: "window" },
+                    { label: "余额", value: "balance" },
+                    { label: "不查询", value: "none" },
+                  ]}
+                />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="接口协议">
+              <Form.Item name="protocol" style={{ marginBottom: 0 }}>
+                <Segmented
+                  size="small"
+                  options={[
+                    { label: "默认", value: "" },
+                    { label: "Chat", value: "openai-completions" },
+                    { label: "Responses", value: "openai-responses" },
+                    { label: "Anthropic", value: "anthropic-messages" },
+                  ]}
+                />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="刷新频率">
+              <Flex align="center" gap={6}>
+                <Form.Item name="refreshMinutes" style={{ marginBottom: 0 }}>
+                  <InputNumber size="small" min={1} style={{ width: 72 }} />
+                </Form.Item>
+                <Text type="secondary" style={{ fontSize: 12 }}>分钟</Text>
+              </Flex>
+            </MacFormRow>
+            <MacFormRow label="悬浮窗显示" last>
+              <Form.Item name="showInFloating" valuePropName="checked" style={{ marginBottom: 0 }}>
+                <Switch size="small" />
+              </Form.Item>
+            </MacFormRow>
+          </div>
+
+          <div style={{ ...groupStyle, overflow: "hidden" }}>
+            <MacFormRow label="API Base URL">
+              <Form.Item name="endpoint" style={{ marginBottom: 0 }}>
+                <Input size="small" style={{ width: 280 }} placeholder={prov?.endpoint} />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="额度查询 URL">
+              <Form.Item name="quotaEndpoint" style={{ marginBottom: 0 }}>
+                <Input size="small" style={{ width: 280 }} placeholder="留空使用默认额度端点" />
+              </Form.Item>
+            </MacFormRow>
+            <MacFormRow label="Project / Team ID" last>
+              <Flex gap={8} style={{ width: 280 }}>
+                <Form.Item name="projectId" style={{ marginBottom: 0, flex: 1 }}>
+                  <Input size="small" placeholder="Project ID (可选)" />
+                </Form.Item>
+                <Form.Item name="teamId" style={{ marginBottom: 0, flex: 1 }}>
+                  <Input size="small" placeholder="Team ID (可选)" />
+                </Form.Item>
+              </Flex>
+            </MacFormRow>
+          </div>
+        </Flex>
       </Form>
     </Modal>
   );

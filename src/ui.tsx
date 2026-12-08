@@ -3,7 +3,7 @@ import { useIcon } from "./Icon";
 
 // Ant Design's semantic text tokens are rgba() strings, which cannot be
 // embedded in an SVG data URI as a paint value — flatten to #rrggbb.
-function toHex(color: string, backdrop: string): string {
+export function toHex(color: string, backdrop: string): string {
   const m = /^rgba?\(([^)]+)\)$/.exec(color.trim());
   if (!m) return color;
   const parts = m[1].split(",").map((p) => parseFloat(p.trim()));

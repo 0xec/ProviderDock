@@ -39,6 +39,18 @@ type Analytics = {
 
 const METRICS = ["成本", "请求数", "Tokens", "缓存命中率"];
 
+function formatCompactNumber(val: unknown): string {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return String(val ?? 0);
+  if (Math.abs(n) >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
+  }
+  if (Math.abs(n) >= 1_000) {
+    return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(Math.round(n));
+}
+
 function parseStatValue(raw: string | undefined, fallback: string) {
   const m = /^([^0-9.-]*)(-?\d+(?:\.\d+)?)(.*)$/.exec((raw ?? fallback).trim());
   if (!m) return { prefix: "", value: 0, decimals: 0, suffix: "" };
@@ -83,9 +95,10 @@ function ResizableTitle(
   props: React.ThHTMLAttributes<HTMLTableCellElement> & {
     width?: number;
     onResize?: (width: number) => void;
+    isLast?: boolean;
   },
 ) {
-  const { onResize, width, children, style, ...restProps } = props;
+  const { onResize, width, isLast, children, style, ...restProps } = props;
   if (!width || !onResize) {
     return (
       <th {...restProps} style={style}>
@@ -120,10 +133,10 @@ function ResizableTitle(
         onClick={(e) => e.stopPropagation()}
         style={{
           position: "absolute",
-          right: -4,
+          right: isLast ? 0 : -4,
           top: 0,
           bottom: 0,
-          width: 8,
+          width: isLast ? 6 : 8,
           cursor: "col-resize",
           userSelect: "none",
           zIndex: 1,
@@ -146,7 +159,7 @@ export default function AnalyticsPage() {
     const b = parseInt(hex.slice(4, 6), 16);
     return (r * 299 + g * 587 + b * 114) / 1000 < 128;
   }, [token.colorBgContainer]);
-  const [range, setRange] = useState("30");
+  const [range, setRange] = useState("today");
   const [agentFilter, setAgentFilter] = useState("all");
   const [metricIdx, setMetricIdx] = useState(0);
   const [chartState, setChartState] = useState<{ data: Analytics | null; key: string }>({
@@ -269,16 +282,16 @@ export default function AnalyticsPage() {
   const cacheStat = parseStatValue(data?.avgCachePct, "0.0%");
 
   const [colWidths, setColWidths] = useState<Record<string, number>>({
-    time: 124,
-    agent: 110,
-    sub: 120,
-    model: 160,
-    cost: 78,
-    io: 120,
-    cache: 130,
-    status: 96,
-    speed: 92,
-    ttft: 68,
+    time: 112,
+    agent: 104,
+    sub: 92,
+    model: 140,
+    cost: 70,
+    io: 110,
+    cache: 118,
+    status: 80,
+    speed: 84,
+    ttft: 58,
   });
 
   const baseLogColumns = [
@@ -306,13 +319,15 @@ export default function AnalyticsPage() {
       key: "io",
       title: "输入/输出",
       align: "right" as const,
-      render: (_: any, r: any) => `${r.input} / ${r.output}`,
+      ellipsis: true,
+      render: (_: any, r: any) => `${formatCompactNumber(r.input)} / ${formatCompactNumber(r.output)}`,
     },
     {
       key: "cache",
       title: "缓存命中",
       align: "right" as const,
-      render: (_: any, r: any) => <Text type="success">{r.cache} ({r.cachePct})</Text>,
+      ellipsis: true,
+      render: (_: any, r: any) => <Text type="success">{formatCompactNumber(r.cache)} ({r.cachePct})</Text>,
     },
     {
       key: "status",
@@ -332,14 +347,20 @@ export default function AnalyticsPage() {
     { key: "ttft", title: "首字", dataIndex: "ttft", align: "right" as const },
   ];
 
-  const logColumns = baseLogColumns.map((col) => ({
+  const logColumns = baseLogColumns.map((col, idx) => ({
     ...col,
     width: colWidths[col.key],
     onHeaderCell: () => ({
       width: colWidths[col.key],
+      isLast: idx === baseLogColumns.length - 1,
       onResize: (w: number) => setColWidths((prev) => ({ ...prev, [col.key]: w })),
     }),
   }));
+
+  const logTableWidth = useMemo(
+    () => Object.values(colWidths).reduce((sum, w) => sum + w, 0),
+    [colWidths],
+  );
 
   const aggColumns = [
     { title: "名称", dataIndex: "name", ellipsis: true },
@@ -493,7 +514,7 @@ export default function AnalyticsPage() {
                   dataSource={logItems}
                   columns={logColumns}
                   components={{ header: { cell: ResizableTitle } }}
-                  scroll={{ x: "max-content" }}
+                  scroll={{ x: logTableWidth }}
                   pagination={{
                     current: page,
                     pageSize: 20,

@@ -1,0 +1,306 @@
+import Foundation
+import CryptoKit
+import WidgetKit
+
+public final class SharedStore: @unchecked Sendable {
+    public static let shared = SharedStore()
+    public static let appGroupID = "group.com.agent.provider.dock"
+
+    private let accountsKey = "quota_widget_accounts_v1"
+    private let snapshotsKey = "quota_widget_snapshots_v1"
+    private let providerDockStateKey = "providerdock_widget_state_v1"
+    private let refreshIntervalKey = "quota_widget_refresh_interval_v1"
+    private let tokensDataKey = "quota_widget_tokens_enc_v1"
+    private let masterKeyDefaultsKey = "quota_widget_vault_key_v1"
+
+    private let lock = NSLock()
+
+    private var defaults: UserDefaults {
+        UserDefaults(suiteName: Self.appGroupID) ?? .standard
+    }
+
+    private init() {}
+
+    // MARK: - Accounts
+
+    public func loadAccounts() -> [AccountConfig] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = defaults.data(forKey: accountsKey) else { return [] }
+        return (try? JSONDecoder().decode([AccountConfig].self, from: data)) ?? []
+    }
+
+    public func saveAccounts(_ accounts: [AccountConfig]) {
+        lock.lock()
+        if let data = try? JSONEncoder().encode(accounts) {
+            defaults.set(data, forKey: accountsKey)
+        }
+        lock.unlock()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    // MARK: - Snapshots
+
+    public func loadSnapshots() -> [UUID: QuotaSnapshot] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = defaults.data(forKey: snapshotsKey) else { return [:] }
+        return (try? JSONDecoder().decode([UUID: QuotaSnapshot].self, from: data)) ?? [:]
+    }
+
+    public func saveSnapshots(_ snapshots: [UUID: QuotaSnapshot]) {
+        lock.lock()
+        if let data = try? JSONEncoder().encode(snapshots) {
+            defaults.set(data, forKey: snapshotsKey)
+        }
+        lock.unlock()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    public func saveSnapshot(_ snapshot: QuotaSnapshot) {
+        var all = loadSnapshots()
+        all[snapshot.accountId] = snapshot
+        saveSnapshots(all)
+    }
+
+    // MARK: - Refresh Interval
+
+    public var refreshIntervalMinutes: Int {
+        get {
+            let val = defaults.integer(forKey: refreshIntervalKey)
+            return val > 0 ? val : 15
+        }
+        set {
+            defaults.set(max(5, newValue), forKey: refreshIntervalKey)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    // MARK: - Encrypted Token Storage (Shared App Group Vault)
+
+    private func getOrCreateSymmetricKey() -> SymmetricKey {
+        if let b64 = defaults.string(forKey: masterKeyDefaultsKey),
+           let keyData = Data(base64Encoded: b64),
+           keyData.count == 32 {
+            return SymmetricKey(data: keyData)
+        }
+        let key = SymmetricKey(size: .bits256)
+        let b64 = key.withUnsafeBytes { Data($0).base64EncodedString() }
+        defaults.set(b64, forKey: masterKeyDefaultsKey)
+        return key
+    }
+
+    private func loadTokenMap() -> [String: String] {
+        guard let sealedData = defaults.data(forKey: tokensDataKey) else { return [:] }
+        let key = getOrCreateSymmetricKey()
+        guard let box = try? AES.GCM.SealedBox(combined: sealedData),
+              let plaintext = try? AES.GCM.open(box, using: key),
+              let dict = try? JSONDecoder().decode([String: String].self, from: plaintext) else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func saveTokenMap(_ map: [String: String]) {
+        let key = getOrCreateSymmetricKey()
+        guard let plaintext = try? JSONEncoder().encode(map),
+              let box = try? AES.GCM.seal(plaintext, using: key),
+              let combined = box.combined else {
+            return
+        }
+        defaults.set(combined, forKey: tokensDataKey)
+    }
+
+    public func token(for accountId: UUID) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadTokenMap()[accountId.uuidString] ?? ""
+    }
+
+    public func setToken(_ token: String, for accountId: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        var map = loadTokenMap()
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            map.removeValue(forKey: accountId.uuidString)
+        } else {
+            map[accountId.uuidString] = trimmed
+        }
+        saveTokenMap(map)
+    }
+
+    public func deleteToken(for accountId: UUID) {
+        setToken("", for: accountId)
+    }
+
+    // MARK: - ProviderDock Synced State
+
+    public func loadProviderDockState() -> (accounts: [AccountConfig], snapshots: [UUID: QuotaSnapshot], updatedAt: Date)? {
+        lock.lock()
+        let raw = defaults.string(forKey: providerDockStateKey)
+        lock.unlock()
+        guard let raw, let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(ProviderDockWidgetPayload.self, from: data) else {
+            return nil
+        }
+
+        let updatedAt = Date(timeIntervalSince1970: TimeInterval(payload.updatedAtEpochMs) / 1000.0)
+        let useRemaining = payload.quotaDisplayMode == "remaining"
+        var accounts: [AccountConfig] = []
+        var snapshots: [UUID: QuotaSnapshot] = [:]
+
+        for (index, item) in payload.items.enumerated() {
+            let uuid = deterministicUUID(for: item.id)
+            let provider = mapProvider(item.providerId)
+            let quotaMode: QuotaMode = {
+                if item.quotaMode == "balance" { return .balance }
+                if item.windows.count >= 3 { return .fiveHourWeeklyMonthly }
+                if item.windows.count == 2 { return .weeklyMonthly }
+                if item.windows.count == 1 { return .monthly }
+                return item.quotaMode == "window" ? .fiveHourWeeklyMonthly : .balance
+            }()
+
+            let account = AccountConfig(
+                id: uuid,
+                name: item.name,
+                provider: provider,
+                quotaMode: quotaMode,
+                isEnabled: true,
+                sortOrder: index,
+                refreshIntervalMinutes: max(1, item.refreshIntervalMinutes)
+            )
+            accounts.append(account)
+
+            var windows: [QuotaWindow] = []
+            if !item.windows.isEmpty {
+                for w in item.windows {
+                    let hasPct = w.remainingPercent >= 0
+                    let rem = max(0, min(100, w.remainingPercent))
+                    let used = 100 - rem
+                    let pctText = hasPct ? "\(useRemaining ? rem : used)%" : "--"
+                    windows.append(QuotaWindow(
+                        label: w.label,
+                        usedPercent: hasPct ? Double(used) : nil,
+                        remainingText: pctText,
+                        detailText: w.resetText.isEmpty ? nil : w.resetText,
+                        resetDate: parseResetDate(w.resetText)
+                    ))
+                }
+            } else if !item.cardMetrics.isEmpty {
+                for m in item.cardMetrics {
+                    let isPct = m.kind == "percent" && m.remainingPercent >= 0
+                    let used = isPct ? Double(max(0, min(100, 100 - m.remainingPercent))) : nil
+                    windows.append(QuotaWindow(
+                        label: m.label,
+                        usedPercent: used,
+                        remainingText: m.value,
+                        detailText: m.label
+                    ))
+                }
+            }
+
+            let headline = windows.first?.remainingText ?? (item.balanceText.isEmpty ? String(localized: "待查询") : item.balanceText)
+            snapshots[uuid] = QuotaSnapshot(
+                accountId: uuid,
+                status: .ok,
+                primaryHeadline: headline,
+                windows: windows,
+                updatedAt: updatedAt
+            )
+        }
+
+        return (accounts, snapshots, updatedAt)
+    }
+
+    private func parseResetDate(_ raw: String) -> Date? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let cal = Calendar.current
+        let now = Date()
+        if text.contains("月底") {
+            let comps = cal.dateComponents([.year, .month], from: now)
+            if let start = cal.date(from: comps) {
+                return cal.date(byAdding: .month, value: 1, to: start)
+            }
+        }
+        let cleaned = text.replacingOccurrences(of: "重置", with: "").trimmingCharacters(in: .whitespaces)
+        let dfFull = DateFormatter()
+        dfFull.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in ["yyyy-MM-dd HH:mm", "yyyy年MM月dd日 HH:mm"] {
+            dfFull.dateFormat = fmt
+            if let d = dfFull.date(from: cleaned) { return d }
+        }
+        let year = cal.component(.year, from: now)
+        for fmt in ["MM-dd HH:mm", "M-d HH:mm", "MM月dd日 HH:mm", "M月d日 HH:mm"] {
+            dfFull.dateFormat = fmt
+            if let partial = dfFull.date(from: cleaned) {
+                var c = cal.dateComponents([.month, .day, .hour, .minute], from: partial)
+                c.year = year
+                if var d = cal.date(from: c) {
+                    if d.timeIntervalSince(now) < -30 * 86400 {
+                        c.year = year + 1
+                        d = cal.date(from: c) ?? d
+                    }
+                    return d
+                }
+            }
+        }
+        return nil
+    }
+
+    private func deterministicUUID(for raw: String) -> UUID {
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        let bytes = Array(digest.prefix(16))
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    private func mapProvider(_ id: String) -> ProviderType {
+        switch id.lowercased() {
+        case "opencode": return .opencode
+        case "stepfun": return .stepfun
+        case "deepseek": return .deepseek
+        case "command", "commandcode": return .commandCode
+        case "grok": return .grok
+        case "glm": return .glm
+        case "minimax": return .minimax
+        case "mimo": return .mimo
+        default: return .opencode
+        }
+    }
+}
+
+private struct ProviderDockWidgetPayload: Codable {
+    let updatedAtEpochMs: Int64
+    let quotaDisplayMode: String
+    let items: [ProviderDockWidgetItem]
+}
+
+private struct ProviderDockWidgetItem: Codable {
+    let id: String
+    let providerId: String
+    let name: String
+    let quotaMode: String
+    let refreshIntervalMinutes: Int
+    let balanceText: String
+    let windows: [ProviderDockWidgetWindow]
+    let cardMetrics: [ProviderDockWidgetMetric]
+}
+
+private struct ProviderDockWidgetWindow: Codable {
+    let label: String
+    let remainingPercent: Int
+    let resetText: String
+}
+
+private struct ProviderDockWidgetMetric: Codable {
+    let label: String
+    let value: String
+    let kind: String
+    let remainingPercent: Int
+}

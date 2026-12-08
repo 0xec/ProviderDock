@@ -43,6 +43,7 @@ export type Subscription = {
   refreshIntervalMinutes: number;
   refreshMinutes: number;
   refreshText: string;
+  showInFloating: boolean;
   models: ModelSpec[];
   usedByAgents: { agentName: string; models: string }[];
 };
@@ -86,6 +87,7 @@ export type McpServer = {
 export type Skill = {
   id: string;
   name: string;
+  version?: string;
   source: string;
   desc: string;
   targets: Record<string, boolean>;
@@ -120,6 +122,7 @@ export type Settings = {
   gatewayPort: number;
   settingsCategory: number;
   winWidgetMode: number;
+  floatAlwaysOnTop?: string;
   themeMode: "system" | "light" | "dark";
   lightPreset: string;
   darkPreset: string;
@@ -187,6 +190,7 @@ export const api = {
     refreshMinutes: number;
     quotaMode: string;
     protocol: string;
+    showInFloating?: boolean;
   }) =>
     invoke<{ id: string | null; toast: string }>("save_subscription_account", {
       subId: p.subId,
@@ -200,9 +204,12 @@ export const api = {
       refreshMinutes: p.refreshMinutes,
       quotaMode: p.quotaMode,
       protocol: p.protocol,
+      showInFloating: p.showInFloating,
     }),
   deleteSubscription: (subId: string) =>
     invoke<string>("delete_subscription_account", { subId }),
+  toggleSubscriptionFloating: (subId: string) =>
+    invoke<string>("toggle_subscription_floating", { subId }),
 
   updateModelLimits: (subId: string, modelId: string, ctxK: number, outK: number) =>
     invoke<string>("update_model_limits", { subId, modelId, ctxK, outK }),
@@ -273,6 +280,8 @@ export const api = {
   gatewayStop: () => invoke<string>("gateway_stop"),
   gatewayRunning: () => invoke<boolean>("gateway_running"),
   toggleFloatingWidget: () => invoke<boolean>("toggle_floating_widget"),
+  setFloatingAlwaysOnTop: (alwaysOnTop: boolean) =>
+    invoke<boolean>("set_floating_always_on_top", { alwaysOnTop }),
   openLogDir: () => invoke<string>("open_log_directory"),
   openBackupDir: () => invoke<string>("open_backup_directory"),
 };

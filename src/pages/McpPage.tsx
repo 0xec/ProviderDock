@@ -2,21 +2,22 @@ import { useState } from "react";
 import {
   Alert,
   Button,
-  Card,
   Flex,
   Form,
   Input,
-  List,
   Modal,
   Popconfirm,
   Segmented,
   Space,
-  Tag,
+  Tooltip,
   Typography,
+  theme,
 } from "antd";
-import { PlusOutlined } from "@ant-design/icons";
+import { DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api, type McpServer } from "../api";
+import { Icon } from "../Icon";
+import { toHex } from "../ui";
 
 const { Text, Title } = Typography;
 
@@ -26,6 +27,8 @@ function isRemoteTransport(t: string) {
 }
 
 export default function McpPage() {
+  const { token } = theme.useToken();
+  const offIconColor = toHex(token.colorTextSecondary, token.colorBgContainer);
   const { mcpServers, agents, run, reload, toast } = useApp();
   const [editing, setEditing] = useState<McpServer | null>(null);
   const [open, setOpen] = useState(false);
@@ -71,68 +74,173 @@ export default function McpPage() {
   };
 
   return (
-    <Flex vertical style={{ flex: 1, overflow: "auto", padding: 16 }} gap={16}>
-      <Flex align="flex-start" gap={12}>
-        <Flex vertical flex={1}>
-          <Title level={4} style={{ margin: 0 }}>统一 MCP 服务器池</Title>
-          <Text type="secondary">集中维护本地命令或远程 MCP 服务器，可编辑、删除并同步至对应 Agent</Text>
+    <Flex vertical style={{ flex: 1, overflow: "auto", padding: "16px 20px" }} gap={16}>
+      <Flex align="center" gap={12}>
+        <Flex vertical flex={1} gap={2}>
+          <Title level={4} style={{ margin: 0, fontWeight: 600 }}>统一 MCP 服务器池</Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            集中维护本地命令或远程 MCP 服务器，可编辑、删除并同步至对应 Agent
+          </Text>
         </Flex>
         <Button onClick={() => run(() => api.scanMcp())}>扫描本地</Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openNew}>添加 MCP</Button>
       </Flex>
 
       {mcpServers.length === 0 ? (
-        <Card>
-          <Flex vertical align="center" gap={12}>
+        <div
+          style={{
+            background: token.colorBgContainer,
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: 10,
+            padding: "32px 16px",
+          }}
+        >
+          <Flex vertical align="center" gap={10}>
             <Text strong>暂无 MCP 服务器</Text>
-            <Text type="secondary">点击「添加 MCP」配置本地命令（stdio）或远程服务器（HTTP / SSE）</Text>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openNew}>添加 MCP</Button>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              点击「添加 MCP」配置本地命令（stdio）或远程服务器（HTTP / SSE）
+            </Text>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openNew} style={{ marginTop: 4 }}>
+              添加 MCP
+            </Button>
           </Flex>
-        </Card>
+        </div>
       ) : (
-        <List
-          dataSource={mcpServers}
-          renderItem={(m) => {
-            const isRemote = isRemoteTransport(m.transport);
+        <div
+          style={{
+            background: token.colorBgContainer,
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: 10,
+            overflow: "hidden",
+          }}
+        >
+          {mcpServers.map((m, idx) => {
+            const remote = isRemoteTransport(m.transport);
             return (
-              <Card size="small" style={{ marginBottom: 8 }}>
-                <Flex align="center" gap={16} wrap>
-                  <Flex vertical flex={1} style={{ minWidth: 220 }}>
-                    <Space>
-                      <Text strong>{m.name}</Text>
-                      <Tag color={isRemote ? "purple" : "default"}>{isRemote ? "远程服务器" : "本地命令"}</Tag>
+              <div
+                key={m.id}
+                style={{
+                  padding: "14px 16px",
+                  borderTop: idx > 0 ? `1px solid ${token.colorSplit}` : undefined,
+                }}
+              >
+                <Flex vertical gap={6}>
+                  <Flex align="center" justify="space-between" gap={12}>
+                    <Flex align="center" gap={8} style={{ minWidth: 0, flex: 1 }}>
+                      <Text strong ellipsis style={{ fontSize: 14, lineHeight: "20px" }}>{m.name}</Text>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          padding: "1px 8px",
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 500,
+                          lineHeight: "18px",
+                          flexShrink: 0,
+                          background: remote ? "rgba(175, 82, 222, 0.12)" : token.colorFillSecondary,
+                          color: remote ? "#AF52DE" : token.colorTextSecondary,
+                        }}
+                      >
+                        {remote ? "远程服务器" : "本地命令"}
+                      </span>
+                    </Flex>
+
+                    <Space size={2} style={{ flexShrink: 0 }}>
+                      <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(m)}>
+                        编辑
+                      </Button>
+                      <Popconfirm
+                        title={`删除 MCP「${m.name}」？`}
+                        okText="删除"
+                        cancelText="取消"
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => run(() => api.deleteMcp(m.id))}
+                      >
+                        <Button type="text" size="small" danger icon={<DeleteOutlined />}>
+                          删除
+                        </Button>
+                      </Popconfirm>
                     </Space>
-                    <Text code type="secondary" ellipsis style={{ maxWidth: 560 }}>{m.transport}</Text>
-                    {m.desc && <Text type="secondary" style={{ fontSize: 12 }}>{m.desc}</Text>}
                   </Flex>
 
-                  <Space size={4} wrap>
+                  {m.desc && (
+                    <Tooltip title={m.desc} placement="topLeft" mouseEnterDelay={0.4}>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          lineHeight: "18px",
+                          color: token.colorTextSecondary,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {m.desc}
+                      </div>
+                    </Tooltip>
+                  )}
+
+                  <Tooltip title={m.transport} placement="topLeft" mouseEnterDelay={0.4}>
+                    <div
+                      style={{
+                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                        fontSize: 12,
+                        lineHeight: "18px",
+                        color: token.colorTextTertiary,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {m.transport}
+                    </div>
+                  </Tooltip>
+
+                  <Flex align="center" gap={6} wrap style={{ marginTop: 4 }}>
                     {agents.map((a) => {
                       const on = !!m.targets?.[a.id];
                       return (
-                        <Tag.CheckableTag
+                        <Tooltip
                           key={a.id}
-                          checked={on}
-                          onChange={() => run(() => api.toggleMcpTarget(m.id, a.id))}
-                          style={on ? { background: "#1677ff", color: "#fff" } : undefined}
+                          title={`${a.name}${on ? "（已同步）" : "（未同步）"}`}
+                          mouseEnterDelay={0.15}
                         >
-                          {on ? "✓ " : ""}{a.name}
-                        </Tag.CheckableTag>
+                          <button
+                            type="button"
+                            aria-label={a.name}
+                            onClick={() => run(() => api.toggleMcpTarget(m.id, a.id))}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: 30,
+                              height: 30,
+                              padding: 0,
+                              borderRadius: 7,
+                              border: "none",
+                              cursor: "pointer",
+                              transition: "background 0.15s ease, opacity 0.15s ease",
+                              background: on ? token.colorPrimary : token.colorFillTertiary,
+                              opacity: on ? 1 : 0.7,
+                            }}
+                          >
+                            <Icon
+                              name={a.id}
+                              glyph={a.glyph}
+                              color={on ? "#ffffff" : offIconColor}
+                              size={16}
+                            />
+                          </button>
+                        </Tooltip>
                       );
                     })}
-                  </Space>
-
-                  <Space>
-                    <Button size="small" onClick={() => openEdit(m)}>编辑</Button>
-                    <Popconfirm title={`删除 MCP「${m.name}」？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => run(() => api.deleteMcp(m.id))}>
-                      <Button size="small" danger>删除</Button>
-                    </Popconfirm>
-                  </Space>
+                  </Flex>
                 </Flex>
-              </Card>
+              </div>
             );
-          }}
-        />
+          })}
+        </div>
       )}
 
       <Modal open={open} title={editing ? "编辑 MCP" : "添加 MCP"} onCancel={() => setOpen(false)} onOk={save} okText="保存" cancelText="取消" width={520}>

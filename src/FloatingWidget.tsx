@@ -1,17 +1,72 @@
 import { useEffect, useMemo, useState } from "react";
-import { App as AntApp, Button, Card, ConfigProvider, Flex, Progress, Space, Tooltip, Typography } from "antd";
-import { ReloadOutlined, CloseOutlined, ExpandOutlined, CompressOutlined } from "@ant-design/icons";
+import { App as AntApp, Button, ConfigProvider, Flex, Space, Tooltip, Typography } from "antd";
+import {
+  ReloadOutlined,
+  CloseOutlined,
+  ExpandOutlined,
+  CompressOutlined,
+  PushpinOutlined,
+  PushpinFilled,
+} from "@ant-design/icons";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
 import { api, type Snapshot, type Subscription } from "./api";
-import { useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
+import { isDarkMode, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
 import { BrandAvatar } from "./ui";
 
 const { Text } = Typography;
 
-const CARD_SIZE = { width: 340, height: 470 };
-const PILL_SIZE = { width: 230, height: 52 };
+const CARD_SIZE = { width: 380, height: 330 };
+const PILL_SIZE = { width: 210, height: 46 };
+
+function shortWindowTag(label: string): string {
+  const s = label.trim().toLowerCase();
+  if (s === "5h" || s.includes("5小时") || s.includes("5 hour")) return "5h";
+  if (s === "week" || s === "weekly" || s === "7d" || s.includes("周")) return "W";
+  if (s === "month" || s === "monthly" || s === "30d" || s.includes("月")) return "M";
+  return label;
+}
+
+function parseResetDate(raw: string): Date | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const now = new Date();
+  if (text.includes("月底")) {
+    return new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0);
+  }
+  const full = text.match(/(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?\s+(\d{1,2}):(\d{2})/);
+  if (full) {
+    return new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), Number(full[4]), Number(full[5]), 0);
+  }
+  const short = text.match(/(\d{1,2})[-月](\d{1,2})日?\s+(\d{1,2}):(\d{2})/);
+  if (short) {
+    let d = new Date(now.getFullYear(), Number(short[1]) - 1, Number(short[2]), Number(short[3]), Number(short[4]), 0);
+    if (d.getTime() < now.getTime() - 30 * 86400 * 1000) {
+      d = new Date(now.getFullYear() + 1, Number(short[1]) - 1, Number(short[2]), Number(short[3]), Number(short[4]), 0);
+    }
+    return d;
+  }
+  return null;
+}
+
+function formatResetCountdown(raw: string): string {
+  const target = parseResetDate(raw);
+  if (!target) return raw;
+  const diff = Math.floor((target.getTime() - Date.now()) / 1000);
+  if (diff <= 0) return "即将重置";
+  const hours = Math.floor(diff / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? `${days}天${remHours}h重置` : `${days}天重置`;
+  }
+  if (hours > 0) {
+    return `${hours}h${mins}m重置`;
+  }
+  return `${Math.max(1, mins)}m重置`;
+}
 
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -26,29 +81,45 @@ function useSnapshot() {
     load();
     const t = window.setInterval(load, 15000);
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenUsage: (() => void) | undefined;
+    let unlistenSubs: (() => void) | undefined;
     listen("usage-updated", () => {
       load();
     })
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlistenUsage = fn;
+      })
+      .catch(() => {});
+    listen("subscriptions-updated", () => {
+      load();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSubs = fn;
       })
       .catch(() => {});
     return () => {
       disposed = true;
       window.clearInterval(t);
-      unlisten?.();
+      unlistenUsage?.();
+      unlistenSubs?.();
     };
   }, []);
   return { snap, reload: load };
 }
 
-function WidgetBody() {
+function WidgetBody({ dark }: { dark: boolean }) {
   const { snap, reload } = useSnapshot();
   const [mini, setMini] = useState(false);
   const [ready, setReady] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const win = getCurrentWindow();
+
+  useEffect(() => {
+    if (!snap) return;
+    setAlwaysOnTop(snap.settings.floatAlwaysOnTop !== "0" && snap.settings.floatAlwaysOnTop !== "false");
+  }, [snap?.settings.floatAlwaysOnTop]);
 
   // Adopt the configured default shape (0 = expanded card, 1 = edge pill).
   useEffect(() => {
@@ -62,14 +133,20 @@ function WidgetBody() {
     return () => window.removeEventListener(WIDGET_MODE_EVENT, apply);
   }, [snap?.settings.winWidgetMode]);
 
+  const allSubs = snap?.subscriptions ?? [];
+  const visibleSubs = useMemo(() => allSubs.filter((s) => s.showInFloating !== false), [allSubs]);
+  const subs = useMemo(() => visibleSubs.slice(0, 6), [visibleSubs]);
+
   // Keep the frameless window sized to whichever shape is showing.
   useEffect(() => {
     if (!ready) return;
-    const size = mini ? PILL_SIZE : CARD_SIZE;
-    win.setSize(new LogicalSize(size.width, size.height)).catch(() => {});
-  }, [mini, ready, win]);
-
-  const subs = snap?.subscriptions ?? [];
+    if (mini) {
+      win.setSize(new LogicalSize(PILL_SIZE.width, PILL_SIZE.height)).catch(() => {});
+    } else {
+      const h = Math.max(150, 80 + subs.length * 48);
+      win.setSize(new LogicalSize(CARD_SIZE.width, h)).catch(() => {});
+    }
+  }, [mini, ready, subs.length, win]);
   const mode = snap?.settings.quotaDisplayMode ?? "used";
   const remaining = mode === "remaining";
   const show = (p: number) => (remaining ? p : 100 - p);
@@ -86,143 +163,299 @@ function WidgetBody() {
     await reload();
   };
 
+  const toggleAlwaysOnTop = async () => {
+    const next = !alwaysOnTop;
+    setAlwaysOnTop(next);
+    try {
+      await api.setFloatingAlwaysOnTop(next);
+    } catch {
+      setAlwaysOnTop(!next);
+    }
+  };
+
+  const surfaceBg = dark ? "rgba(24, 24, 26, 0.56)" : "rgba(248, 248, 250, 0.72)";
+  const surfaceBorder = dark ? "1px solid rgba(255, 255, 255, 0.14)" : "1px solid rgba(0, 0, 0, 0.08)";
+  const textPrimary = dark ? "rgba(255, 255, 255, 0.92)" : "rgba(0, 0, 0, 0.88)";
+  const textMuted = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.52)";
+  const trackBg = dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.10)";
+  const fillBg = dark ? "rgba(255, 255, 255, 0.88)" : "rgba(0, 0, 0, 0.78)";
+  const rowDivider = dark ? "1px solid rgba(255, 255, 255, 0.07)" : "1px solid rgba(0, 0, 0, 0.06)";
+
   if (mini) {
     return (
-      <Card
-        size="small"
-        styles={{ body: { padding: "10px 14px", height: "100%" } }}
-        style={{ borderRadius: 999, cursor: "move", height: "100%" }}
+      <div
+        style={{
+          height: "100%",
+          borderRadius: 999,
+          background: surfaceBg,
+          backdropFilter: "blur(24px)",
+          WebkitBackdropFilter: "blur(24px)",
+          border: surfaceBorder,
+          padding: "0 14px",
+          cursor: "move",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          userSelect: "none",
+          WebkitUserSelect: "none",
+        }}
         onMouseDown={(e) => {
           if (e.button === 0 && !(e.target as HTMLElement).closest("button")) win.startDragging();
         }}
       >
-        <Flex align="center" gap={8} style={{ height: "100%" }}>
-          <Text type="success">●</Text>
-          <Text strong>AI 额度</Text>
-          <div style={{ flex: 1 }} />
-          <Tooltip title="展开">
-            <Button type="text" size="small" icon={<ExpandOutlined />} onClick={() => setMini(false)} />
-          </Tooltip>
-        </Flex>
-      </Card>
+        <Text type="success">●</Text>
+        <Text strong style={{ color: textPrimary }}>AI 额度</Text>
+        <div style={{ flex: 1 }} />
+        <Tooltip title="展开">
+          <Button type="text" size="small" icon={<ExpandOutlined />} onClick={() => setMini(false)} />
+        </Tooltip>
+      </div>
     );
   }
 
   return (
-    <Card
-      size="small"
-      title={
-        <div
-          style={{ cursor: "move" }}
-          onMouseDown={(e) => {
-            if (e.button === 0) win.startDragging();
-          }}
-        >
-          <Text strong style={{ fontSize: 15 }}>AI 额度助手总览</Text>
-        </div>
-      }
-      extra={
-        <Space size={4}>
-          <Tooltip title="刷新全部">
-            <Button type="text" size="small" icon={<ReloadOutlined />} onClick={refreshAll} />
-          </Tooltip>
-          <Tooltip title="收起">
-            <Button type="text" size="small" icon={<CompressOutlined />} onClick={() => setMini(true)} />
-          </Tooltip>
-          <Tooltip title="关闭">
-            <Button type="text" size="small" icon={<CloseOutlined />} onClick={() => win.hide()} />
-          </Tooltip>
-        </Space>
-      }
+    <div
       style={{
-        borderRadius: 14,
-        boxShadow: "0 8px 28px rgba(0,0,0,0.28)",
         height: "100%",
+        borderRadius: 18,
+        background: surfaceBg,
+        backdropFilter: "blur(28px) saturate(160%)",
+        WebkitBackdropFilter: "blur(28px) saturate(160%)",
+        border: surfaceBorder,
+        boxShadow: "0 10px 28px rgba(0, 0, 0, 0.28)",
         display: "flex",
         flexDirection: "column",
+        padding: "10px 12px 8px",
+        color: textPrimary,
+        overflow: "hidden",
+        userSelect: "none",
+        WebkitUserSelect: "none",
+        cursor: "move",
       }}
-      styles={{
-        body: {
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "auto",
-          paddingTop: 8,
-        },
+      onMouseDown={(e) => {
+        if (e.button === 0 && !(e.target as HTMLElement).closest("button")) win.startDragging();
       }}
     >
-      <Flex vertical gap={6} style={{ flex: 1, minHeight: 0 }}>
-        {subs.length === 0 && <Text type="secondary">暂无订阅</Text>}
-        {subs.map((s) => (
-          <SubRow key={s.id} sub={s} show={show} remaining={remaining} />
+      {/* Header */}
+      <Flex
+        align="center"
+        justify="space-between"
+        style={{ marginBottom: 4, flexShrink: 0 }}
+      >
+        <Text style={{ fontSize: 12, fontWeight: 500, color: textMuted }}>AI 额度总览</Text>
+        <Space size={2}>
+          <Tooltip title={alwaysOnTop ? "已置顶（点击取消总在最前）" : "未置顶（点击设为总在最前）"}>
+            <Button
+              type="text"
+              size="small"
+              icon={
+                alwaysOnTop ? (
+                  <PushpinFilled style={{ color: textPrimary }} />
+                ) : (
+                  <PushpinOutlined style={{ color: textMuted, transform: "rotate(-45deg)" }} />
+                )
+              }
+              onClick={toggleAlwaysOnTop}
+            />
+          </Tooltip>
+          <Tooltip title="刷新全部">
+            <Button
+              type="text"
+              size="small"
+              icon={<ReloadOutlined style={{ color: textMuted }} />}
+              onClick={refreshAll}
+            />
+          </Tooltip>
+          <Tooltip title="收起">
+            <Button
+              type="text"
+              size="small"
+              icon={<CompressOutlined style={{ color: textMuted }} />}
+              onClick={() => setMini(true)}
+            />
+          </Tooltip>
+          <Tooltip title="关闭">
+            <Button
+              type="text"
+              size="small"
+              icon={<CloseOutlined style={{ color: textMuted }} />}
+              onClick={() => win.hide()}
+            />
+          </Tooltip>
+        </Space>
+      </Flex>
+
+      {/* Subscription list */}
+      <Flex vertical style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {subs.length === 0 && (
+          <Flex align="center" justify="center" style={{ flex: 1 }}>
+            <Text style={{ color: textMuted, fontSize: 12 }}>
+              {allSubs.length > 0 ? "暂无悬浮窗显示的订阅" : "暂无订阅"}
+            </Text>
+          </Flex>
+        )}
+        {subs.map((s, idx) => (
+          <SubRow
+            key={s.id}
+            sub={s}
+            show={show}
+            remaining={remaining}
+            isLast={idx === subs.length - 1}
+            textPrimary={textPrimary}
+            textMuted={textMuted}
+            trackBg={trackBg}
+            fillBg={fillBg}
+            rowDivider={rowDivider}
+          />
         ))}
       </Flex>
-      <Flex justify="space-between" style={{ marginTop: 10 }}>
-        <Text type="secondary" style={{ fontSize: 12 }}>更新于 {latestRefresh}</Text>
-        <Text type="secondary" style={{ fontSize: 12 }}>{subs.length} 个订阅</Text>
-      </Flex>
-    </Card>
-  );
-}
 
-function SubRow({ sub, show, remaining }: { sub: Subscription; show: (p: number) => number; remaining: boolean }) {
-  const windows = sub.windows ?? [];
-  const metrics = sub.cardMetrics ?? [];
-  return (
-    <div style={{ paddingBottom: 8, borderBottom: "1px solid rgba(128,128,128,0.18)" }}>
-      <Flex align="center" gap={10}>
-        <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={22} />
-        <Flex vertical style={{ minWidth: 0, flex: 1 }}>
-          <Text strong ellipsis>{sub.name}</Text>
-          <Text type="secondary" style={{ fontSize: 11 }} ellipsis>
-            {windows.length > 0
-              ? `${windows.map((w) => w.label).join(" · ")} · 每${sub.refreshIntervalMinutes}m`
-              : `余额 · 每${sub.refreshIntervalMinutes}m`}
-          </Text>
-        </Flex>
+      {/* Footer */}
+      <Flex justify="space-between" align="center" style={{ marginTop: 6, flexShrink: 0 }}>
+        <Text style={{ fontSize: 10.5, color: textMuted }}>更新于 {latestRefresh}</Text>
+        <Text style={{ fontSize: 10.5, color: textMuted }}>共 {allSubs.length} 个订阅</Text>
       </Flex>
-
-      {windows.length > 0 ? (
-        <Flex vertical gap={4} style={{ marginTop: 6 }}>
-          {windows.map((w, i) => {
-            const has = w.remainingPercent >= 0;
-            const p = has ? show(w.remainingPercent) : 0;
-            return (
-              <Flex key={i} align="center" gap={8}>
-                <Text style={{ fontSize: 11, width: 92 }} ellipsis>
-                  {w.label} {has ? `${remaining ? "余 " : "已用 "}${p}%` : "--"}
-                </Text>
-                <Progress percent={has ? p : 0} showInfo={false} size="small" style={{ flex: 1, margin: 0 }} />
-                <Text type="secondary" style={{ fontSize: 10, width: 66, textAlign: "right" }} ellipsis>
-                  {w.resetText}
-                </Text>
-              </Flex>
-            );
-          })}
-        </Flex>
-      ) : (
-        <Flex gap={12} style={{ marginTop: 6 }} justify="flex-end">
-          {metrics.map((m, i) => (
-            <Flex key={i} vertical align="flex-end">
-              <Text strong style={{ fontSize: 14 }}>{m.value}</Text>
-              <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
-            </Flex>
-          ))}
-          {metrics.length === 0 && <Text type="secondary" style={{ fontSize: 12 }}>{sub.balanceText || "待查询"}</Text>}
-        </Flex>
-      )}
     </div>
   );
 }
 
+function SubRow({
+  sub,
+  show,
+  remaining,
+  isLast,
+  textPrimary,
+  textMuted,
+  trackBg,
+  fillBg,
+  rowDivider,
+}: {
+  sub: Subscription;
+  show: (p: number) => number;
+  remaining: boolean;
+  isLast: boolean;
+  textPrimary: string;
+  textMuted: string;
+  trackBg: string;
+  fillBg: string;
+  rowDivider: string;
+}) {
+  const windows = sub.windows ?? [];
+  const metrics = sub.cardMetrics ?? [];
+
+  const subtitle =
+    windows.length > 0
+      ? `${windows.map((w) => shortWindowTag(w.label)).join("·")} · 每${sub.refreshIntervalMinutes}m`
+      : `余额 · 每${sub.refreshIntervalMinutes}m`;
+
+  return (
+    <Flex
+      align="center"
+      gap={8}
+      style={{
+        padding: "6px 0",
+        borderBottom: isLast ? "none" : rowDivider,
+      }}
+    >
+      {/* Left: Icon + Name + Subtitle */}
+      <Flex align="center" gap={8} style={{ flex: "0 0 116px", minWidth: 0 }}>
+        <BrandAvatar name={sub.providerId} glyph={sub.glyph} color={textPrimary} size={18} />
+        <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+          <Text strong ellipsis style={{ fontSize: 12.5, lineHeight: "16px", color: textPrimary }}>
+            {sub.name}
+          </Text>
+          <Text ellipsis style={{ fontSize: 10, lineHeight: "13px", color: textMuted }}>
+            {subtitle}
+          </Text>
+        </Flex>
+      </Flex>
+
+      {/* Right: Horizontal windows or balance metrics */}
+      {windows.length > 0 ? (
+        <Flex align="center" justify="flex-end" gap={8} style={{ flex: 1, minWidth: 0 }}>
+          {windows.map((w, i) => {
+            const has = w.remainingPercent >= 0;
+            const p = has ? Math.max(0, Math.min(100, show(w.remainingPercent))) : 0;
+            return (
+              <Tooltip
+                key={i}
+                title={`${w.label}: ${has ? `${remaining ? "剩余" : "已用"} ${p}%` : "未知"}${w.resetText ? ` (${w.resetText})` : ""}`}
+              >
+                <Flex
+                  vertical
+                  gap={2}
+                  style={{
+                    flex: windows.length === 1 ? "0 0 76px" : "1 1 0",
+                    minWidth: 0,
+                  }}
+                >
+                  <Flex align="baseline" gap={3} style={{ minWidth: 0 }}>
+                    <Text ellipsis style={{ fontSize: 10, color: textMuted }}>
+                      {w.label}
+                    </Text>
+                    <Text strong style={{ fontSize: 11, color: textPrimary, flexShrink: 0 }}>
+                      {has ? `${p}%` : "--"}
+                    </Text>
+                  </Flex>
+                  <div
+                    style={{
+                      width: "100%",
+                      height: 3,
+                      borderRadius: 999,
+                      background: trackBg,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${has ? p : 0}%`,
+                        height: "100%",
+                        borderRadius: 999,
+                        background: fillBg,
+                        transition: "width 0.25s ease",
+                      }}
+                    />
+                  </div>
+                  {w.resetText ? (
+                    <Text ellipsis style={{ fontSize: 9.5, lineHeight: "12px", color: textMuted }}>
+                      {formatResetCountdown(w.resetText)}
+                    </Text>
+                  ) : null}
+                </Flex>
+              </Tooltip>
+            );
+          })}
+        </Flex>
+      ) : (
+        <Flex align="center" justify="flex-end" gap={12} style={{ flex: 1, minWidth: 0 }}>
+          {metrics.length > 0 ? (
+            metrics.map((m, i) => (
+              <Flex key={i} vertical align="flex-end" style={{ minWidth: 0 }}>
+                <Text strong ellipsis style={{ fontSize: 13.5, lineHeight: "17px", color: textPrimary }}>
+                  {m.value}
+                </Text>
+                <Text ellipsis style={{ fontSize: 10, lineHeight: "13px", color: textMuted }}>
+                  {m.label}
+                </Text>
+              </Flex>
+            ))
+          ) : (
+            <Text style={{ fontSize: 11, color: textMuted }}>{sub.balanceText || "待查询"}</Text>
+          )}
+        </Flex>
+      )}
+    </Flex>
+  );
+}
+
 export default function FloatingWidget() {
-  const { config } = useThemeSettings();
+  const { config, settings } = useThemeSettings();
+  const dark = isDarkMode(settings);
   return (
     <ConfigProvider locale={zhCN} theme={config}>
-      <AntApp>
-        <div style={{ padding: 2, height: "100%" }}>
-          <WidgetBody />
+      <AntApp style={{ height: "100%" }}>
+        <div style={{ padding: 2, height: "100%", background: "transparent" }}>
+          <WidgetBody dark={dark} />
         </div>
       </AntApp>
     </ConfigProvider>

@@ -245,15 +245,20 @@ pub fn save_subscription(
     refresh_minutes: i32,
     quota_mode_str: &str,
     protocol_str: &str,
+    show_in_floating: bool,
 ) -> (Option<String>, String) {
     state::save_subscription(
         app, sub_id, provider_id, name, endpoint, quota_endpoint, api_key, team_id, project_id,
-        refresh_minutes, quota_mode_str, protocol_str,
+        refresh_minutes, quota_mode_str, protocol_str, show_in_floating,
     )
 }
 
 pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
     state::delete_subscription(app, sub_id)
+}
+
+pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
+    state::toggle_subscription_floating(app, sub_id)
 }
 
 pub fn update_model_limits(app: &AppState, sub_id: &str, model_id: &str, ctx_k: i32, out_k: i32) -> String {
@@ -660,11 +665,21 @@ pub fn sync_all_mcp(app: &AppState) -> String {
 // ---------- Skills ----------
 
 fn skills_list(app: &AppState) -> Vec<Value> {
-    app.db
+    let mut list = app
+        .db
         .lock()
         .ok()
         .and_then(|db| db.load_skills().ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for item in &mut list {
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+            let ver = skills::skill_version(&id);
+            if !ver.is_empty() {
+                item["version"] = json!(ver);
+            }
+        }
+    }
+    list
 }
 
 pub fn skills_model(app: &AppState) -> Vec<Value> {
@@ -795,6 +810,27 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
     }
     let (updated, errors) = skills::update_skills(ids);
     let _ = scan_skills(app);
+    let failed_ids: std::collections::HashSet<&str> = errors
+        .iter()
+        .filter_map(|e| e.split(':').next())
+        .collect();
+    let updated_set: std::collections::HashSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !failed_ids.contains(*id))
+        .collect();
+    if !updated_set.is_empty() {
+        let list = skills_list(app);
+        for mut map in list {
+            let id = map.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if updated_set.contains(id) {
+                map["updateAvailable"] = json!(false);
+                if let Ok(db) = app.db.lock() {
+                    let _ = db.save_skill(&map);
+                }
+            }
+        }
+    }
     if let Some(first) = errors.first() {
         format!("⚠ 已更新 {} 个，失败: {}", updated, first)
     } else {
@@ -889,7 +925,7 @@ pub fn clear_logs(app: &AppState) -> String {
 
 // ---------- settings ----------
 
-pub fn get_setting(app: &AppState, key: &str) -> Option<String> {
+pub fn get_setting(app: &crate::state::AppInner, key: &str) -> Option<String> {
     app.db
         .lock()
         .ok()
@@ -905,9 +941,12 @@ fn setting(app: &AppState, key: &str, default_val: &str) -> String {
         .unwrap_or_else(|| default_val.to_string())
 }
 
-fn set_setting(app: &AppState, key: &str, value: &str) {
+pub fn set_setting(app: &AppState, key: &str, value: &str) {
     if let Ok(db) = app.db.lock() {
         let _ = db.set_setting(key, value);
+    }
+    if key == "quotaDisplayMode" {
+        crate::widget_sync::sync_widget_state(app);
     }
 }
 
@@ -919,6 +958,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "gatewayPort": setting(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),
         "settingsCategory": setting(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),
         "winWidgetMode": setting(app, "winWidgetMode", "0").parse::<i32>().unwrap_or(0),
+        "floatAlwaysOnTop": setting(app, "floatAlwaysOnTop", "1"),
         "themeMode": setting(app, "themeMode", "dark"),
         "lightPreset": setting(app, "lightPreset", "default"),
         "darkPreset": setting(app, "darkPreset", "default"),
