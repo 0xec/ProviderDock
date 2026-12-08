@@ -144,18 +144,15 @@ impl Agent for OmpAgent {
                 if !grouped.contains_key(&b.sub_id) {
                     order.push(b.sub_id.clone());
                 }
-                grouped
-                    .entry(b.sub_id.clone())
-                    .or_default()
-                    .push(b.clone());
+                grouped.entry(b.sub_id.clone()).or_default().push(b.clone());
             }
             for sid in order {
                 let sub = match ctx.find_sub(&sid) {
                     Some(s) => s,
                     None => continue,
                 };
-                let sub_proto = WireProtocol::from_label(&sub.protocol)
-                    .unwrap_or(WireProtocol::OpenAiChat);
+                let sub_proto =
+                    WireProtocol::from_label(&sub.protocol).unwrap_or(WireProtocol::OpenAiChat);
                 lines.push(format!("  {}:", sub.id));
                 lines.push(format!("    api: {}", resolve_api(Some(sub))));
                 lines.push(format!(

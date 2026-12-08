@@ -65,8 +65,7 @@ pub fn restore_backup(agent_id: &str, path_template: &str) -> Result<(), String>
     if !bak.exists() {
         return Ok(());
     }
-    let bytes =
-        fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
+    let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
     write_atomic(&real, &bytes).map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))
 }
 
@@ -186,10 +185,7 @@ pub fn mcp_json_map(servers: &[Value], opencode_format: bool) -> Value {
                 None => transport.trim().to_string(),
             };
             if opencode_format {
-                out.insert(
-                    name,
-                    json!({"type": "remote", "url": url, "enabled": true}),
-                );
+                out.insert(name, json!({"type": "remote", "url": url, "enabled": true}));
             } else {
                 out.insert(name, json!({"type": "http", "url": url, "enabled": true}));
             }
