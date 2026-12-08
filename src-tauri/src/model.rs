@@ -174,7 +174,11 @@ pub struct QuotaWindow {
 }
 
 impl QuotaWindow {
-    pub fn new(label: impl Into<String>, remaining_percent: i32, reset_text: impl Into<String>) -> Self {
+    pub fn new(
+        label: impl Into<String>,
+        remaining_percent: i32,
+        reset_text: impl Into<String>,
+    ) -> Self {
         Self {
             label: label.into(),
             remaining_percent,
@@ -184,7 +188,11 @@ impl QuotaWindow {
         }
     }
 
-    pub fn with_metadata(mut self, period_key: impl Into<String>, reset_at_ms: Option<i64>) -> Self {
+    pub fn with_metadata(
+        mut self,
+        period_key: impl Into<String>,
+        reset_at_ms: Option<i64>,
+    ) -> Self {
         self.period_key = Some(period_key.into());
         self.reset_at_ms = reset_at_ms;
         self
@@ -338,6 +346,8 @@ pub struct AgentConfigPlan {
     pub bindings: Vec<AgentBinding>,
     #[serde(default)]
     pub default_binding: AgentBinding,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 fn default_route_mode() -> String {

@@ -61,9 +61,7 @@ fn expand_env_vars(path: &str) -> PathBuf {
             if braced {
                 j += 1;
             }
-            while j < chars.len()
-                && (chars[j].is_ascii_alphanumeric() || chars[j] == '_')
-            {
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
                 name.push(chars[j]);
                 j += 1;
             }

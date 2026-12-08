@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{anthropic_endpoint_for_sub, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{anthropic_endpoint_for_sub, application_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use serde_json::{json, Value};
 use std::fs;
@@ -60,6 +60,10 @@ impl Agent for ClaudeDesktopAgent {
 
     fn icon_file(&self) -> &str {
         "claude-color.svg"
+    }
+
+    fn is_installed(&self) -> bool {
+        application_exists(&["Claude"])
     }
 
     fn descriptor(&self) -> AgentDescriptor {
