@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Card,
@@ -15,6 +15,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme as antdTheme,
 } from "antd";
 import {
   StarFilled,
@@ -22,8 +23,6 @@ import {
   CloseOutlined,
   CheckOutlined,
   HolderOutlined,
-  ArrowUpOutlined,
-  ArrowDownOutlined,
 } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
 import { BrandAvatar } from "../ui";
@@ -32,19 +31,28 @@ import { api, type Subscription } from "../api";
 const { Text, Title } = Typography;
 
 export default function AgentsPage({
+  sidebarOpen,
   onOpenPool,
   onOpenMcp,
 }: {
+  sidebarOpen: boolean;
   onOpenPool: () => void;
   onOpenMcp: () => void;
 }) {
   const { agents, subscriptions, mcpServers, selectedAgentId, setSelectedAgentId, run } = useApp();
+  const { token } = antdTheme.useToken();
   const [preview, setPreview] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   // Enabled-model ordering is the gateway's routing priority, so the list is
   // reorderable by drag; indices are tracked here to avoid a DnD dependency.
   const dragFrom = useRef(-1);
   const dragOver = useRef(-1);
+  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  const [draggingIdx, setDraggingIdx] = useState(-1);
+  const [dragOverIdx, setDragOverIdx] = useState(-1);
+
+  useEffect(() => () => dragCleanup.current?.(), []);
 
   const sorted = useMemo(
     () => [...agents].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
@@ -64,34 +72,76 @@ export default function AgentsPage({
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
-      <Card
-        variant="borderless"
-        style={{ width: 260, height: "100%", borderRadius: 0, overflow: "auto" }}
-        styles={{ body: { padding: 8 } }}
-        title={`已安装 Agent (${agents.length})`}
-        extra={<Text type="secondary" style={{ fontSize: 12 }}>多模型模式</Text>}
-      >
-        <List
-          dataSource={sorted}
-          renderItem={(a) => (
-            <List.Item
-              onClick={() => setSelectedAgentId(a.id)}
-              style={{
-                cursor: "pointer",
-                padding: "8px 10px",
-                borderRadius: 8,
-                background: a.id === agent?.id ? "rgba(22,119,255,0.12)" : undefined,
-              }}
-            >
-              <List.Item.Meta
-                avatar={<BrandAvatar name={a.id} glyph={a.glyph} color="currentColor" size={32} />}
-                title={a.name}
-                description={a.enabled ? `已启用 ${a.bindingCount} 个模型` : "未启用 · 默认配置"}
-              />
-            </List.Item>
-          )}
-        />
-      </Card>
+      {sidebarOpen && (
+        <Card
+          size="small"
+          variant="borderless"
+          style={{
+            width: 236,
+            height: "100%",
+            borderRadius: 0,
+            overflow: "auto",
+            flex: "0 0 auto",
+            borderRight: `1px solid ${token.colorBorderSecondary}`,
+          }}
+          styles={{ body: { padding: 6 } }}
+          title={`已安装 Agent (${agents.length})`}
+          extra={<Text type="secondary" style={{ fontSize: 12 }}>多模型模式</Text>}
+        >
+          <List
+            size="small"
+            dataSource={sorted}
+            split={false}
+            renderItem={(a) => {
+              const selected = a.id === agent?.id;
+              return (
+                <List.Item
+                  onClick={() => setSelectedAgentId(a.id)}
+                  style={{
+                    cursor: "pointer",
+                    padding: "6px 8px",
+                    marginBottom: 2,
+                    borderRadius: 6,
+                    background: selected ? token.colorPrimary : undefined,
+                  }}
+                >
+                  <Flex align="center" gap={10} style={{ width: "100%", minWidth: 0 }}>
+                    <BrandAvatar
+                      name={a.id}
+                      glyph={a.glyph}
+                      color={selected ? "#FFFFFF" : "currentColor"}
+                      size={26}
+                    />
+                    <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                      <Text
+                        strong
+                        ellipsis
+                        style={{
+                          fontSize: 13,
+                          lineHeight: "18px",
+                          color: selected ? "#FFFFFF" : undefined,
+                        }}
+                      >
+                        {a.name}
+                      </Text>
+                      <Text
+                        ellipsis
+                        style={{
+                          fontSize: 11,
+                          lineHeight: "15px",
+                          color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
+                        }}
+                      >
+                        {a.enabled ? `已启用 ${a.bindingCount} 个模型` : "未启用 · 默认配置"}
+                      </Text>
+                    </Flex>
+                  </Flex>
+                </List.Item>
+              );
+            }}
+          />
+        </Card>
+      )}
 
       <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
         {!agent ? (
@@ -147,85 +197,128 @@ export default function AgentsPage({
               title="已启用模型"
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  点击 ★ 设为默认，点 × 移除，修改实时写入配置
+                  拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置
                 </Text>
               }
+              styles={agent.bindings.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
             >
               {agent.bindings.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未启用任何模型" />
               ) : (
                 <List
+                  size="small"
                   dataSource={agent.bindings}
-                  renderItem={(b, index) => (
-                    <List.Item
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.effectAllowed = "move";
-                        dragFrom.current = index;
-                        dragOver.current = index;
-                        (e.currentTarget as HTMLElement).style.opacity = "0.4";
-                      }}
-                      onDragEnd={(e) => {
-                        (e.currentTarget as HTMLElement).style.opacity = "1";
-                      }}
-                      onDragEnter={() => {
-                        dragOver.current = index;
-                      }}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const from = dragFrom.current;
-                        const to = dragOver.current;
-                        if (from >= 0 && to >= 0 && from !== to) {
-                          run(() => api.moveModelBinding(agent.id, from, to));
-                        }
-                        dragFrom.current = -1;
-                        dragOver.current = -1;
-                      }}
-                      style={{ cursor: "grab" }}
-                      actions={[
-                        <Tooltip title="上移（提高路由优先级）" key="up">
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<ArrowUpOutlined />}
-                            disabled={index === 0}
-                            onClick={() => run(() => api.moveModelBinding(agent.id, index, index - 1))}
-                          />
-                        </Tooltip>,
-                        <Tooltip title="下移" key="down">
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<ArrowDownOutlined />}
-                            disabled={index === agent.bindings.length - 1}
-                            onClick={() => run(() => api.moveModelBinding(agent.id, index, index + 1))}
-                          />
-                        </Tooltip>,
-                        <Tooltip title={b.isDefault ? "默认模型" : "设为默认"} key="star">
-                          <Button
-                            type="text"
-                            icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
-                            onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
-                          />
-                        </Tooltip>,
-                        <Button
-                          key="rm"
-                          type="text"
-                          danger
-                          icon={<CloseOutlined />}
-                          onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
-                        />,
-                      ]}
-                    >
-                      <Space>
-                        <HolderOutlined style={{ color: "rgba(128,128,128,0.7)" }} />
-                        <Tag>{b.subName}</Tag>
-                        <Text code>{b.modelId}</Text>
-                        {b.isDefault && <Tag color="gold">默认</Tag>}
-                      </Space>
-                    </List.Item>
-                  )}
+                  renderItem={(b, index) => {
+                    const isDragging = draggingIdx === index;
+                    const showTopLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx > index;
+                    const showBottomLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx < index;
+                    return (
+                      <div
+                        ref={(el) => {
+                          rowRefs.current[index] = el;
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0 || agent.bindings.length < 2) return;
+                          if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
+                          e.preventDefault();
+                          const startY = e.clientY;
+                          let active = false;
+                          dragCleanup.current?.();
+
+                          const findTargetIndex = (clientY: number) => {
+                            const count = agent.bindings.length;
+                            for (let i = 0; i < count; i++) {
+                              const el = rowRefs.current[i];
+                              if (!el) continue;
+                              const rect = el.getBoundingClientRect();
+                              if (clientY <= rect.bottom) {
+                                return i;
+                              }
+                            }
+                            return count - 1;
+                          };
+
+                          const onMove = (ev: MouseEvent) => {
+                            if (!active) {
+                              if (Math.abs(ev.clientY - startY) <= 4) return;
+                              active = true;
+                              dragFrom.current = index;
+                              dragOver.current = index;
+                              setDraggingIdx(index);
+                              setDragOverIdx(index);
+                            }
+                            const nextIdx = findTargetIndex(ev.clientY);
+                            if (dragOver.current !== nextIdx) {
+                              dragOver.current = nextIdx;
+                              setDragOverIdx(nextIdx);
+                            }
+                          };
+
+                          const finish = () => {
+                            window.removeEventListener("mousemove", onMove);
+                            window.removeEventListener("mouseup", finish);
+                            dragCleanup.current = null;
+                            if (active) {
+                              const from = dragFrom.current;
+                              const to = dragOver.current;
+                              setDraggingIdx(-1);
+                              setDragOverIdx(-1);
+                              dragFrom.current = -1;
+                              dragOver.current = -1;
+                              if (from >= 0 && to >= 0 && from !== to) {
+                                run(() => api.moveModelBinding(agent.id, from, to));
+                              }
+                            }
+                          };
+
+                          dragCleanup.current = finish;
+                          window.addEventListener("mousemove", onMove);
+                          window.addEventListener("mouseup", finish);
+                        }}
+                        style={{
+                          cursor: draggingIdx >= 0 ? "grabbing" : "grab",
+                          userSelect: "none",
+                          WebkitUserSelect: "none",
+                          opacity: isDragging ? 0.45 : 1,
+                          boxShadow: showTopLine
+                            ? `inset 0 2px 0 0 ${token.colorPrimary}`
+                            : showBottomLine
+                            ? `inset 0 -2px 0 0 ${token.colorPrimary}`
+                            : undefined,
+                          transition: "opacity 0.12s ease",
+                        }}
+                      >
+                        <List.Item
+                          style={{ padding: "4px 0" }}
+                          actions={[
+                            <Tooltip title={b.isDefault ? "默认模型" : "设为默认"} key="star">
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
+                                onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
+                              />
+                            </Tooltip>,
+                            <Button
+                              key="rm"
+                              type="text"
+                              size="small"
+                              danger
+                              icon={<CloseOutlined />}
+                              onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
+                            />,
+                          ]}
+                        >
+                          <Space size={6}>
+                            <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
+                            <Tag style={{ marginInlineEnd: 0 }}>{b.subName}</Tag>
+                            <Text code style={{ fontSize: 12 }}>{b.modelId}</Text>
+                            {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
+                          </Space>
+                        </List.Item>
+                      </div>
+                    );
+                  }}
                 />
               )}
             </Card>
@@ -233,6 +326,7 @@ export default function AgentsPage({
             <Card
               title="从订阅池多选模型"
               extra={<Button type="link" onClick={onOpenPool}>管理订阅池</Button>}
+              styles={subscriptions.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
             >
               {subscriptions.length === 0 ? (
                 <Flex align="center" justify="space-between">
@@ -240,8 +334,10 @@ export default function AgentsPage({
                   <Button type="primary" onClick={onOpenPool}>前往订阅池</Button>
                 </Flex>
               ) : (
-                <Flex vertical gap={8}>
-                  {subscriptions.map((s) => (
+                <List
+                  size="small"
+                  dataSource={subscriptions}
+                  renderItem={(s) => (
                     <SubRow
                       key={s.id}
                       sub={s}
@@ -250,14 +346,15 @@ export default function AgentsPage({
                       onToggle={(mid) => run(() => api.toggleModelBinding(agent.id, s.id, mid))}
                       onToggleAll={() => run(() => api.toggleAllModelsForSub(agent.id, s.id))}
                     />
-                  ))}
-                </Flex>
+                  )}
+                />
               )}
             </Card>
 
             <Card
               title="MCP 服务器"
               extra={<Button type="link" onClick={onOpenMcp}>管理 MCP</Button>}
+              styles={mcpServers.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
             >
               {mcpServers.length === 0 ? (
                 <Flex align="center" justify="space-between">
@@ -265,29 +362,37 @@ export default function AgentsPage({
                   <Button type="primary" onClick={onOpenMcp}>前往 MCP</Button>
                 </Flex>
               ) : (
-                <Flex vertical gap={8}>
-                  {mcpServers.map((m) => {
+                <List
+                  size="small"
+                  dataSource={mcpServers}
+                  renderItem={(m) => {
                     const on = !!m.targets?.[agent.id];
                     return (
-                      <Card key={m.id} size="small" styles={{ body: { padding: 10 } }}>
-                        <Flex align="center" gap={12}>
+                      <List.Item key={m.id} style={{ padding: "6px 0" }}>
+                        <Flex align="center" gap={12} style={{ width: "100%" }}>
                           <Checkbox
                             checked={on}
                             disabled={!enabled}
                             onChange={() => run(() => api.toggleMcpTarget(m.id, agent.id))}
+                            style={{ width: 156, flexShrink: 0 }}
                           >
-                            <Space direction="vertical" size={0}>
-                              <Text strong>{m.name}</Text>
-                              <Text type="secondary" code style={{ fontSize: 12 }}>{m.transport}</Text>
-                            </Space>
+                            <Text strong ellipsis style={{ whiteSpace: "nowrap", maxWidth: 128, display: "inline-block", verticalAlign: "bottom" }}>
+                              {m.name}
+                            </Text>
                           </Checkbox>
-                          <div style={{ flex: 1 }} />
-                          {on && <Tag icon={<CheckOutlined />} color="success">已同步</Tag>}
+                          <Text type="secondary" code ellipsis style={{ flex: 1, minWidth: 0, fontSize: 12 }}>
+                            {m.transport}
+                          </Text>
+                          {on && (
+                            <Tag icon={<CheckOutlined />} color="success" style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+                              已同步
+                            </Tag>
+                          )}
                         </Flex>
-                      </Card>
+                      </List.Item>
                     );
-                  })}
-                </Flex>
+                  }}
+                />
               )}
             </Card>
           </>
@@ -339,13 +444,13 @@ function SubRow({
   }));
 
   return (
-    <Card size="small" style={{ opacity: disabled ? 0.5 : 1 }}>
-      <Flex align="center" gap={12} wrap>
-        <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={32} />
+    <List.Item style={{ padding: "8px 0", opacity: disabled ? 0.5 : 1 }}>
+      <Flex align="center" gap={12} wrap style={{ width: "100%" }}>
+        <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={28} />
         <Flex vertical style={{ minWidth: 160 }}>
-          <Space>
+          <Space size={6}>
             <Text strong>{sub.name}</Text>
-            <Tag color={bound.length > 0 ? "processing" : "default"}>
+            <Tag color={bound.length > 0 ? "processing" : "default"} style={{ marginInlineEnd: 0 }}>
               {bound.length > 0 ? `${bound.length}/${total}` : `${total}`} 个模型
             </Tag>
           </Space>
@@ -412,12 +517,12 @@ function SubRow({
             </Card>
           )}
         >
-          <Button disabled={disabled || total === 0} type={bound.length > 0 ? "primary" : "default"} ghost={bound.length > 0}>
+          <Button size="small" disabled={disabled || total === 0} type={bound.length > 0 ? "primary" : "default"} ghost={bound.length > 0}>
             {total === 0 ? "无可用模型" : bound.length > 0 ? `已选 ${bound.length} 个模型` : "选择模型"}
           </Button>
         </Dropdown>
       </Flex>
-    </Card>
+    </List.Item>
   );
 }
 

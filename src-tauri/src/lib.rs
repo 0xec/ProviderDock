@@ -271,8 +271,18 @@ async fn update_all_skills(app: tauri::State<'_, App>) -> Result<String, String>
 }
 
 #[tauri::command]
-fn compute_analytics(app: tauri::State<'_, App>, agent_filter: String, metric_idx: i32) -> Value {
-    ops::analytics(&app.inner().clone(), &agent_filter, metric_idx)
+fn compute_analytics(
+    app: tauri::State<'_, App>,
+    agent_filter: String,
+    metric_idx: i32,
+    range: Option<String>,
+) -> Value {
+    ops::analytics(
+        &app.inner().clone(),
+        &agent_filter,
+        metric_idx,
+        range.as_deref().unwrap_or("30"),
+    )
 }
 
 #[tauri::command]
@@ -440,6 +450,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let state = state::AppInner::new();
+            state.set_app_handle(app.handle().clone());
 
             // Seed gateway port from settings.
             if let Ok(db) = state.db.lock() {

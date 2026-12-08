@@ -812,14 +812,17 @@ pub fn logs(app: &AppState, limit: i64) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub fn analytics(app: &AppState, agent_filter: &str, metric_idx: i32) -> Value {
+pub fn analytics(app: &AppState, agent_filter: &str, metric_idx: i32, range: &str) -> Value {
     let all = logs(app, 100000);
-    compute_analytics(&all, agent_filter, metric_idx)
+    compute_analytics(&all, agent_filter, metric_idx, range)
 }
 
 pub fn clear_logs(app: &AppState) -> String {
     match app.db.lock().map(|db| db.clear_usage_logs()) {
-        Ok(Ok(_)) => "✓ 已清空统计与请求日志".into(),
+        Ok(Ok(_)) => {
+            app.emit_usage_updated(Value::Null);
+            "✓ 已清空统计与请求日志".into()
+        }
         _ => "清空统计失败，请检查日志".into(),
     }
 }

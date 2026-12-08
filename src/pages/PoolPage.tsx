@@ -23,6 +23,7 @@ import {
   Typography,
   Descriptions,
   Alert,
+  theme as antdTheme,
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
@@ -31,8 +32,9 @@ import { api, type ModelSpec, type Subscription } from "../api";
 
 const { Text, Title } = Typography;
 
-export default function PoolPage() {
+export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { subscriptions, agents, selectedSubId, setSelectedSubId, run, reload, toast } = useApp();
+  const { token } = antdTheme.useToken();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editSub, setEditSub] = useState<Subscription | null>(null);
   const [addModelOpen, setAddModelOpen] = useState(false);
@@ -42,38 +44,80 @@ export default function PoolPage() {
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
-      <Card
-        variant="borderless"
-        style={{ width: 280, height: "100%", borderRadius: 0, overflow: "auto" }}
-        styles={{ body: { padding: 8 } }}
-        title={`已添加的 Plan (${subscriptions.length})`}
-        extra={<Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditSub(null); setEditorOpen(true); }}>添加</Button>}
-      >
-        {subscriptions.length === 0 ? (
-          <Empty description="尚未添加任何模型订阅或 API Key" />
-        ) : (
-          <List
-            dataSource={subscriptions}
-            renderItem={(s) => (
-              <List.Item
-                onClick={() => setSelectedSubId(s.id)}
-                style={{
-                  cursor: "pointer",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: s.id === sub?.id ? "rgba(22,119,255,0.12)" : undefined,
-                }}
-              >
-                <List.Item.Meta
-                  avatar={<BrandAvatar name={s.providerId} glyph={s.glyph} color="currentColor" size={32} />}
-                  title={s.name}
-                  description={<SubSummary sub={s} />}
-                />
-              </List.Item>
-            )}
-          />
-        )}
-      </Card>
+      {sidebarOpen && (
+        <Card
+          size="small"
+          variant="borderless"
+          style={{
+            width: 236,
+            height: "100%",
+            borderRadius: 0,
+            overflow: "auto",
+            flex: "0 0 auto",
+            borderRight: `1px solid ${token.colorBorderSecondary}`,
+          }}
+          styles={{ body: { padding: 6 } }}
+          title={`已添加的 Plan (${subscriptions.length})`}
+          extra={<Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditSub(null); setEditorOpen(true); }}>添加</Button>}
+        >
+          {subscriptions.length === 0 ? (
+            <Empty description="尚未添加任何模型订阅或 API Key" />
+          ) : (
+            <List
+              size="small"
+              dataSource={subscriptions}
+              split={false}
+              renderItem={(s) => {
+                const selected = s.id === sub?.id;
+                return (
+                  <List.Item
+                    onClick={() => setSelectedSubId(s.id)}
+                    style={{
+                      cursor: "pointer",
+                      padding: "6px 8px",
+                      marginBottom: 2,
+                      borderRadius: 6,
+                      background: selected ? token.colorPrimary : undefined,
+                    }}
+                  >
+                    <Flex align="center" gap={10} style={{ width: "100%", minWidth: 0 }}>
+                      <BrandAvatar
+                        name={s.providerId}
+                        glyph={s.glyph}
+                        color={selected ? "#FFFFFF" : "currentColor"}
+                        size={26}
+                      />
+                      <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                        <Text
+                          strong
+                          ellipsis
+                          style={{
+                            fontSize: 13,
+                            lineHeight: "18px",
+                            color: selected ? "#FFFFFF" : undefined,
+                          }}
+                        >
+                          {s.name}
+                        </Text>
+                        <Text
+                          ellipsis
+                          style={{
+                            fontSize: 11,
+                            lineHeight: "15px",
+                            color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
+                          }}
+                        >
+                          <SubSummary sub={s} />
+                        </Text>
+                      </Flex>
+                    </Flex>
+                  </List.Item>
+                );
+              }}
+            />
+          )}
+        </Card>
+      )}
 
       <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
         {!sub ? (

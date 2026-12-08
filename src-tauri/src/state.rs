@@ -7,7 +7,8 @@ use crate::providers::{builtin_providers, Provider};
 use crate::storage::Db;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tauri::Emitter;
 
 pub struct RouterState {
     pub subs: Vec<SubscriptionAccount>,
@@ -21,6 +22,7 @@ pub struct AppInner {
     pub router: RwLock<RouterState>,
     pub fetched_models: Mutex<HashMap<String, Vec<String>>>,
     pub busy: Mutex<HashMap<String, bool>>,
+    pub app_handle: OnceLock<tauri::AppHandle>,
 }
 
 pub type AppState = Arc<AppInner>;
@@ -54,7 +56,12 @@ impl AppInner {
             router: RwLock::new(RouterState { subs, plans }),
             fetched_models: Mutex::new(HashMap::new()),
             busy: Mutex::new(HashMap::new()),
+            app_handle: OnceLock::new(),
         })
+    }
+
+    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+        let _ = self.app_handle.set(handle);
     }
 
     pub fn subs(&self) -> Vec<SubscriptionAccount> {
@@ -96,10 +103,24 @@ impl AppInner {
         // gateway reads router directly; nothing else to push.
     }
 
-    pub fn record_usage(&self, entry: Value) {
-        if let Ok(db) = self.db.lock() {
-            let _ = db.insert_usage_log(&entry);
+    pub fn emit_usage_updated(&self, payload: Value) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("usage-updated", &payload);
         }
+    }
+
+    pub fn record_usage(&self, mut entry: Value) {
+        let inserted_id = if let Ok(db) = self.db.lock() {
+            db.insert_usage_log(&entry).ok()
+        } else {
+            None
+        };
+        if let Some(id) = inserted_id {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("id".to_string(), json!(id));
+            }
+        }
+        self.emit_usage_updated(entry);
     }
 
     pub fn provider_for(&self, provider_id: &str) -> Option<Provider> {
