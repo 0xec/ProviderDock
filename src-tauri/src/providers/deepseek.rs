@@ -27,7 +27,6 @@ impl Provider for DeepSeekProvider {
                 ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[]),
                 ModelSpec::new("deepseek-reasoner", 128, 16, &["text"], &["medium", "high"]),
             ],
-            remote_catalog: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
         }
     }
 

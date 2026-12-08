@@ -28,10 +28,6 @@ impl Provider for MiniMaxProvider {
                 ModelSpec::new("MiniMax-M2.5", 200, 16, &["text", "image"], &["low", "high"]),
                 ModelSpec::new("MiniMax-M2.1", 200, 8, &["text"], &[]),
             ],
-            remote_catalog: ["MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-Text-01"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
         }
     }
 

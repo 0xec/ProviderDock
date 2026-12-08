@@ -27,15 +27,6 @@ impl Provider for GrokProvider {
                 ModelSpec::new("grok-3", 131, 16, &["text", "image"], &["low", "high"]),
                 ModelSpec::new("grok-3-mini", 131, 16, &["text"], &["low", "high"]),
             ],
-            remote_catalog: [
-                "grok-3",
-                "grok-3-fast",
-                "grok-3-mini",
-                "grok-2-vision-1212",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
         }
     }
 

@@ -35,10 +35,6 @@ impl Provider for GlmProvider {
                 ),
                 ModelSpec::new("glm-4-plus", 128, 8, &["text", "image"], &[]),
             ],
-            remote_catalog: ["glm-4.7", "glm-4-plus", "glm-4-air", "glm-4-flash"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
         }
     }
 

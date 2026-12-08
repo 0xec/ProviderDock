@@ -25,7 +25,6 @@ impl Provider for CustomProvider {
             quota_mode: "none".into(),
             default_endpoint: String::new(),
             default_models: vec![],
-            remote_catalog: vec![],
         }
     }
 

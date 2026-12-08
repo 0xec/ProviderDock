@@ -526,13 +526,33 @@ fn record_usage(
         cache_write: route.model_spec.cache_write_cost_per_m,
     };
     if !pricing.has_pricing {
-        let looked = models_dev.lookup(model_id).or_else(|| {
-            if incoming_model.is_empty() {
-                None
-            } else {
-                models_dev.lookup(incoming_model)
-            }
-        });
+        if models_dev.cached_count() > 0 && models_dev.is_stale() {
+            let md = models_dev.clone();
+            tokio::spawn(async move {
+                let _ = md.ensure_fresh().await;
+            });
+        }
+        let sub_prov = route.sub.as_ref().map(|s| s.provider_id.as_str()).unwrap_or("");
+        let looked = if !sub_prov.is_empty() {
+            models_dev
+                .lookup_for_provider(sub_prov, model_id)
+                .map(|(_, m)| m)
+                .or_else(|| {
+                    if incoming_model.is_empty() {
+                        None
+                    } else {
+                        models_dev.lookup_for_provider(sub_prov, incoming_model).map(|(_, m)| m)
+                    }
+                })
+        } else {
+            models_dev.lookup(model_id).or_else(|| {
+                if incoming_model.is_empty() {
+                    None
+                } else {
+                    models_dev.lookup(incoming_model)
+                }
+            })
+        };
         if let Some(found) = looked {
             pricing = Pricing {
                 has_pricing: found.has_pricing,

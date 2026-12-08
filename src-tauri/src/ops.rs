@@ -335,17 +335,14 @@ pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, leve
 }
 
 pub fn remote_catalog_for_sub(app: &AppState, sub_id: &str) -> Vec<String> {
-    if let Ok(cache) = app.fetched_models.lock() {
-        if let Some(list) = cache.get(sub_id) {
-            return list.clone();
-        }
-    }
-    let prov_id = app
-        .find_sub(sub_id)
-        .map(|s| s.provider_id)
-        .unwrap_or_else(|| sub_id.to_string());
-    app.provider_for(&prov_id)
-        .map(|p| p.descriptor().remote_catalog)
+    app.fetched_models
+        .lock()
+        .ok()
+        .and_then(|cache| {
+            cache
+                .get(sub_id)
+                .map(|list| list.iter().map(|m| m.id.clone()).collect())
+        })
         .unwrap_or_default()
 }
 
@@ -354,13 +351,22 @@ pub fn add_models_to_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> 
         Some(s) => s,
         None => return String::new(),
     };
+    let cached_specs: Vec<ModelSpec> = app
+        .fetched_models
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(sub_id).cloned())
+        .unwrap_or_default();
     let mut added = 0;
     for mid in model_ids {
         if sub.models.iter().any(|m| m.id == *mid) {
             continue;
         }
-        let mut spec = ModelSpec::new(mid, 200, 16, &["text", "image"], &[]);
-        app.models_dev.enrich(&mut spec);
+        let spec = cached_specs
+            .iter()
+            .find(|m| m.id == *mid)
+            .cloned()
+            .unwrap_or_else(|| ModelSpec::new(mid, 200, 16, &["text", "image"], &[]));
         sub.models.push(spec);
         added += 1;
     }
@@ -435,17 +441,33 @@ pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String,
     Ok(format!("✓ 已从 /models 获取 {} 个模型", count))
 }
 
-pub fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
+pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
+    if let Err(err) = app.models_dev.ensure_fresh().await {
+        if app.models_dev.cached_count() == 0 {
+            return format!("models.dev 拉取失败: {}", err);
+        }
+    }
     let mut sub = match app.find_sub(sub_id) {
         Some(s) => s,
         None => return String::new(),
     };
     if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
-        if app.models_dev.enrich(m) {
+        if let Some((matched_prov, matched_id)) = app.models_dev.enrich_for_provider(&sub.provider_id, m) {
             update_sub(app, &sub);
-            return with_refreshed_agents(app, format!("✓ 已从 models.dev 同步 {} 参数", model_id));
+            let matched_label = if matched_prov.is_empty() {
+                matched_id
+            } else {
+                format!("{} / {}", matched_prov, matched_id)
+            };
+            return with_refreshed_agents(
+                app,
+                format!(
+                    "✓ 已从 models.dev 同步 {} 参数（匹配：{}）",
+                    model_id, matched_label
+                ),
+            );
         }
-        return "正在从 models.dev 更新索引，请稍后再试".into();
+        return format!("未在 models.dev 中找到 {} 的匹配项", model_id);
     }
     String::new()
 }
