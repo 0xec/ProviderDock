@@ -62,6 +62,7 @@ export type AgentInfo = {
   glyph: string;
   configPath: string;
   supportsMultiProvider: boolean;
+  installed: boolean;
   enabled: boolean;
   routeMode: string;
   env: Record<string, string>;
