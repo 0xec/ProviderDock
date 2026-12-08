@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { App as AntApp } from "antd";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   type AgentInfo,
@@ -124,7 +125,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     reload();
     const t = window.setInterval(() => reload(), 15000);
-    return () => window.clearInterval(t);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let refreshTimer: number | undefined;
+    const scheduleReload = () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        reload();
+      }, 150);
+    };
+    listen<UsageLog | null>("usage-updated", (event) => {
+      const entry = event.payload;
+      if (entry) {
+        setSnap((prev) => {
+          if (entry.id != null && prev.usageLogs.some((l) => l.id === entry.id)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            usageLogs: [entry, ...prev.usageLogs].slice(0, 1000),
+          };
+        });
+      }
+      scheduleReload();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      window.clearInterval(t);
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      unlisten?.();
+    };
   }, [reload]);
 
   const value = useMemo<AppCtx>(

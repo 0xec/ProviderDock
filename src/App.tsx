@@ -5,10 +5,9 @@ import {
   Button,
   ConfigProvider,
   Layout,
-  Menu,
+  Segmented,
   Space,
   Tooltip,
-  Typography,
   theme as antdTheme,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -20,11 +19,6 @@ import {
   ReloadOutlined,
   MenuUnfoldOutlined,
   MenuFoldOutlined,
-  RobotOutlined,
-  DatabaseOutlined,
-  ApiOutlined,
-  ThunderboltOutlined,
-  BarChartOutlined,
   AppstoreOutlined,
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -38,24 +32,30 @@ import SkillsPage from "./pages/SkillsPage";
 import AnalyticsPage from "./pages/AnalyticsPage";
 import SettingsPage from "./pages/SettingsPage";
 
-const { Header, Sider, Content } = Layout;
+const { Header, Content } = Layout;
 
-const NAV = [
-  { key: "0", icon: <RobotOutlined />, label: "Agent" },
-  { key: "1", icon: <DatabaseOutlined />, label: "订阅池" },
-  { key: "2", icon: <ApiOutlined />, label: "MCP" },
-  { key: "3", icon: <ThunderboltOutlined />, label: "Skills" },
-  { key: "4", icon: <BarChartOutlined />, label: "用量" },
+const NAV_OPTIONS = [
+  { value: "0", label: "Agent" },
+  { value: "1", label: "订阅池" },
+  { value: "2", label: "MCP" },
+  { value: "3", label: "Skills" },
+  { value: "4", label: "用量" },
 ];
 
 function TitleBar({
-  collapsed,
-  onToggleCollapse,
-  onOpenSettings,
+  tab,
+  onSelectTab,
+  sidebarOpen,
+  hasSidebar,
+  onToggleSidebar,
+  onToggleSettings,
 }: {
-  collapsed: boolean;
-  onToggleCollapse: () => void;
-  onOpenSettings: () => void;
+  tab: string;
+  onSelectTab: (tab: string) => void;
+  sidebarOpen: boolean;
+  hasSidebar: boolean;
+  onToggleSidebar: () => void;
+  onToggleSettings: () => void;
 }) {
   const { settings, reload } = useApp();
   const { token } = antdTheme.useToken();
@@ -102,71 +102,94 @@ function TitleBar({
 
   return (
     <Header
-      data-tauri-drag-region
       style={{
-        display: "flex",
+        display: "grid",
+        gridTemplateColumns: "1fr auto 1fr",
         alignItems: "center",
-        gap: 8,
+        height: 46,
+        lineHeight: "normal",
         borderBottom: `1px solid ${token.colorBorderSecondary}`,
-        paddingInline: 10,
-        paddingLeft: isMacOS && !isFullscreen ? 82 : 10,
+        paddingInline: 0,
+        paddingLeft: isMacOS && !isFullscreen ? 78 : 12,
+        paddingRight: isMacOS ? 12 : 0,
         userSelect: "none",
         flex: "0 0 auto",
       }}
     >
-      <Tooltip title={collapsed ? "展开侧栏" : "收起侧栏"}>
-        {collapsed ? (
-          <MenuUnfoldOutlined onClick={onToggleCollapse} style={{ fontSize: 16, padding: 8, cursor: "pointer" }} />
-        ) : (
-          <MenuFoldOutlined onClick={onToggleCollapse} style={{ fontSize: 16, padding: 8, cursor: "pointer" }} />
-        )}
-      </Tooltip>
-
-      <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
-
-      <Space size={4} align="center">
-        <Tooltip title="点击切换本地路由网关">
-          <Button size="small" loading={busy} onClick={toggleGateway}>
-            <Space size={6}>
-              <Badge
-                color={settings.gatewayRunning ? token.colorSuccess : token.colorTextDisabled}
-                dot
-              />
-              <span>{settings.gatewayRunning ? "路由已开启" : "路由未启动"}</span>
-            </Space>
-          </Button>
-        </Tooltip>
-        <Tooltip title="刷新全部额度">
+      {/* Left: Sidebar toggle + drag spacer */}
+      <div style={{ display: "flex", alignItems: "center", height: "100%", minWidth: 0 }}>
+        <Tooltip title={hasSidebar ? (sidebarOpen ? "收起侧栏" : "展开侧栏") : "当前页面无侧栏"}>
           <Button
-            type="text"
-            icon={<ReloadOutlined spin={busy} />}
-            onClick={refresh}
+            size="small"
+            icon={sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+            disabled={!hasSidebar}
+            onClick={onToggleSidebar}
+            style={{ opacity: hasSidebar ? 1 : 0.35 }}
           />
         </Tooltip>
-        <Tooltip title="悬浮窗总览">
-          <Button type="text" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
-        </Tooltip>
-        <Tooltip title="设置">
-          <Button type="text" icon={<SettingOutlined />} onClick={onOpenSettings} />
-        </Tooltip>
-      </Space>
+        <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
+      </div>
 
-      {!isMacOS && (
-        <Space.Compact>
-          <MinusOutlined
-            onClick={() => win.minimize()}
-            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-          />
-          <BorderOutlined
-            onClick={() => win.toggleMaximize()}
-            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-          />
-          <CloseOutlined
-            onClick={() => win.close()}
-            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-          />
-        </Space.Compact>
-      )}
+      {/* Center: Segmented Navigation (matching ai-sub-switch) */}
+      <Segmented
+        value={tab === "settings" ? "" : tab}
+        onChange={(v) => onSelectTab(String(v))}
+        options={NAV_OPTIONS}
+      />
+
+      {/* Right: Drag spacer + Action controls + Windows caption buttons */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", height: "100%", minWidth: 0, gap: 6 }}>
+        <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
+
+        <Space size={6} align="center">
+          <Tooltip title="点击切换本地路由网关">
+            <Button size="small" loading={busy} onClick={toggleGateway}>
+              <Space size={6}>
+                <Badge
+                  color={settings.gatewayRunning ? token.colorSuccess : token.colorTextDisabled}
+                  dot
+                />
+                <span>{settings.gatewayRunning ? "路由已开启" : "路由未启动"}</span>
+              </Space>
+            </Button>
+          </Tooltip>
+          <Tooltip title="悬浮窗总览">
+            <Button size="small" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
+          </Tooltip>
+          <Tooltip title="刷新全部额度">
+            <Button
+              size="small"
+              icon={<ReloadOutlined spin={busy} />}
+              onClick={refresh}
+            />
+          </Tooltip>
+          <Tooltip title="设置 (⌘,)">
+            <Button
+              size="small"
+              type={tab === "settings" ? "primary" : "default"}
+              icon={<SettingOutlined />}
+              onClick={onToggleSettings}
+            />
+          </Tooltip>
+        </Space>
+
+        {!isMacOS && (
+          <Space.Compact style={{ marginLeft: 4 }}>
+            <MinusOutlined
+              onClick={() => win.minimize()}
+              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+            />
+            <BorderOutlined
+              onClick={() => win.toggleMaximize()}
+              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+            />
+            <CloseOutlined
+              onClick={() => win.close()}
+              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+            />
+          </Space.Compact>
+        )}
+      </div>
     </Header>
   );
 }
@@ -174,19 +197,24 @@ function TitleBar({
 function Shell() {
   const [tab, setTab] = useState("0");
   const [prevTab, setPrevTab] = useState("0");
-  const [collapsed, setCollapsed] = useState(false);
-  const { token } = antdTheme.useToken();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const hasSidebar = tab === "0" || tab === "1" || tab === "settings";
+
+  const toggleSettings = () => {
+    setTab((cur) => {
+      if (cur === "settings") return prevTab;
+      setPrevTab(cur);
+      return "settings";
+    });
+  };
 
   // Preferences shortcut (⌘, / Ctrl+,), matching the reference app.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
-        setTab((cur) => {
-          if (cur === "settings") return prevTab;
-          setPrevTab(cur);
-          return "settings";
-        });
+        toggleSettings();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -196,49 +224,27 @@ function Shell() {
   return (
     <Layout style={{ height: "100vh", overflow: "hidden" }}>
       <TitleBar
-        collapsed={collapsed}
-        onToggleCollapse={() => setCollapsed((c) => !c)}
-        onOpenSettings={() => setTab("settings")}
+        tab={tab}
+        onSelectTab={setTab}
+        sidebarOpen={sidebarOpen}
+        hasSidebar={hasSidebar}
+        onToggleSidebar={() => setSidebarOpen((s) => !s)}
+        onToggleSettings={toggleSettings}
       />
-      <Layout style={{ minHeight: 0 }}>
-        <Sider
-          collapsible
-          collapsed={collapsed}
-          trigger={null}
-          width={210}
-          collapsedWidth={64}
-          style={{ borderRight: `1px solid ${token.colorBorderSecondary}` }}
-        >
-          <div
-            style={{
-              padding: collapsed ? "14px 0 6px" : "14px 16px 6px",
-              textAlign: collapsed ? "center" : "left",
-            }}
-          >
-            <Typography.Text
-              strong
-              style={{ fontSize: collapsed ? 15 : 14, color: token.colorPrimary }}
-            >
-              {collapsed ? "PD" : "ProviderDock"}
-            </Typography.Text>
-          </div>
-          <Menu
-            mode="inline"
-            selectedKeys={[tab]}
-            onClick={({ key }) => setTab(key)}
-            items={NAV}
-            style={{ borderInlineEnd: "none" }}
+      <Content style={{ minHeight: 0, minWidth: 0, overflow: "hidden", display: "flex" }}>
+        {tab === "0" && (
+          <AgentsPage
+            sidebarOpen={sidebarOpen}
+            onOpenPool={() => setTab("1")}
+            onOpenMcp={() => setTab("2")}
           />
-        </Sider>
-        <Content style={{ minWidth: 0, overflow: "hidden", display: "flex" }}>
-          {tab === "0" && <AgentsPage onOpenPool={() => setTab("1")} onOpenMcp={() => setTab("2")} />}
-          {tab === "1" && <PoolPage />}
-          {tab === "2" && <McpPage />}
-          {tab === "3" && <SkillsPage />}
-          {tab === "4" && <AnalyticsPage />}
-          {tab === "settings" && <SettingsPage sidebarOpen={!collapsed} />}
-        </Content>
-      </Layout>
+        )}
+        {tab === "1" && <PoolPage sidebarOpen={sidebarOpen} />}
+        {tab === "2" && <McpPage />}
+        {tab === "3" && <SkillsPage />}
+        {tab === "4" && <AnalyticsPage />}
+        {tab === "settings" && <SettingsPage sidebarOpen={sidebarOpen} />}
+      </Content>
     </Layout>
   );
 }

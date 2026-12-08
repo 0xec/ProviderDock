@@ -9,12 +9,21 @@ import {
   Row,
   Segmented,
   Statistic,
+  type StatisticProps,
   Table,
   Tabs,
+  Tooltip,
   Typography,
+  theme,
 } from "antd";
+import CountUpPkg from "react-countup";
+import { Column } from "@ant-design/charts";
 import { useApp } from "../store";
 import { api } from "../api";
+import { Icon } from "../Icon";
+
+const CountUp =
+  ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
 
 const { Text } = Typography;
 
@@ -30,23 +39,105 @@ type Analytics = {
 
 const METRICS = ["成本", "请求数", "Tokens", "缓存命中率"];
 
+function parseStatValue(raw: string | undefined, fallback: string) {
+  const m = /^([^0-9.-]*)(-?\d+(?:\.\d+)?)(.*)$/.exec((raw ?? fallback).trim());
+  if (!m) return { prefix: "", value: 0, decimals: 0, suffix: "" };
+  const dotIdx = m[2].indexOf(".");
+  return {
+    prefix: m[1],
+    value: parseFloat(m[2]),
+    decimals: dotIdx >= 0 ? m[2].length - dotIdx - 1 : 0,
+    suffix: m[3],
+  };
+}
+
+function makeCountUpFormatter(
+  prefix: string,
+  decimals: number,
+  suffix: string,
+): StatisticProps["formatter"] {
+  return (value) => (
+    <CountUp
+      end={Number(value)}
+      decimals={decimals}
+      prefix={prefix}
+      suffix={suffix}
+      separator=","
+      duration={0.8}
+      preserveValue
+    />
+  );
+}
+
+function toHex(color: string, backdrop: string): string {
+  const m = /^rgba?\(([^)]+)\)$/.exec(color.trim());
+  if (!m) return color;
+  const parts = m[1].split(",").map((p) => parseFloat(p.trim()));
+  const alpha = parts.length > 3 ? parts[3] : 1;
+  const bg = [1, 3, 5].map((i) => parseInt(backdrop.slice(i, i + 2), 16));
+  const rgb = [0, 1, 2].map((i) => Math.round(parts[i] * alpha + bg[i] * (1 - alpha)));
+  return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
 export default function AnalyticsPage() {
   const { usageLogs, agents, reload } = useApp();
   const { modal } = AntApp.useApp();
+  const { token } = theme.useToken();
+  const iconColor = toHex(token.colorText, token.colorBgContainer);
+  const isDarkBg = useMemo(() => {
+    const hex = toHex(token.colorBgContainer, "#ffffff").replace("#", "");
+    if (hex.length !== 6) return false;
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return (r * 299 + g * 587 + b * 114) / 1000 < 128;
+  }, [token.colorBgContainer]);
   const [range, setRange] = useState("30");
   const [agentFilter, setAgentFilter] = useState("all");
   const [metricIdx, setMetricIdx] = useState(0);
-  const [data, setData] = useState<Analytics | null>(null);
+  const [chartState, setChartState] = useState<{ data: Analytics | null; key: string }>({
+    data: null,
+    key: "",
+  });
+  const data = chartState.data;
   const [errorBody, setErrorBody] = useState("");
 
   useEffect(() => {
-    api.analytics(agentFilter, metricIdx).then(setData).catch(() => {});
-  }, [agentFilter, metricIdx, usageLogs.length]);
+    let cancelled = false;
+    api
+      .analytics(agentFilter, metricIdx, range)
+      .then((res) => {
+        if (!cancelled) {
+          setChartState({ data: res, key: `${range}-${metricIdx}-${agentFilter}` });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [agentFilter, metricIdx, range, usageLogs.length, usageLogs[0]?.id]);
+
+  const agentIndex = useMemo(() => {
+    const byKey = new Map<string, { id: string; name: string; glyph?: string }>();
+    for (const a of agents) {
+      const info = { id: a.id, name: a.name, glyph: a.glyph };
+      byKey.set(a.id.toLowerCase(), info);
+      byKey.set(a.name.toLowerCase(), info);
+    }
+    return byKey;
+  }, [agents]);
 
   const filtered = useMemo(() => {
     let logs = usageLogs;
     if (agentFilter !== "all") {
-      logs = logs.filter((l) => l.agent.toLowerCase().includes(agentFilter.toLowerCase()));
+      const target = agentIndex.get(agentFilter.toLowerCase());
+      logs = logs.filter((l) => {
+        const raw = l.agent.toLowerCase();
+        if (target) {
+          return raw === target.id.toLowerCase() || raw === target.name.toLowerCase();
+        }
+        return raw === agentFilter.toLowerCase();
+      });
     }
     if (range !== "all") {
       const days = range === "today" ? 1 : Number(range);
@@ -59,13 +150,46 @@ export default function AnalyticsPage() {
       });
     }
     return logs;
-  }, [usageLogs, agentFilter, range]);
+  }, [usageLogs, agentFilter, range, agentIndex]);
 
   const agentOptions = useMemo(() => {
-    const names = new Set(agents.map((a) => a.name));
-    usageLogs.forEach((l) => l.agent && names.add(l.agent));
-    return [{ label: "全部 Agent", value: "all" }, ...[...names].map((n) => ({ label: n, value: n }))];
-  }, [agents, usageLogs]);
+    const opts = new Map<string, { label: string; glyph?: string }>();
+    for (const a of agents) {
+      opts.set(a.id, { label: a.name, glyph: a.glyph });
+    }
+    for (const l of usageLogs) {
+      if (!l.agent) continue;
+      if (!agentIndex.has(l.agent.toLowerCase()) && !opts.has(l.agent)) {
+        opts.set(l.agent, { label: l.agent });
+      }
+    }
+    return [
+      { label: "全部 Agent", value: "all" },
+      ...[...opts.entries()].map(([value, { label, glyph }]) => ({
+        value,
+        label: (
+          <Tooltip title={label}>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "0 2px",
+                verticalAlign: "middle",
+              }}
+            >
+              <Icon
+                name={value}
+                glyph={glyph ?? label.slice(0, 1)}
+                color={iconColor}
+                size={15}
+              />
+            </span>
+          </Tooltip>
+        ),
+      })),
+    ];
+  }, [agents, usageLogs, agentIndex, iconColor]);
 
   const clearLogs = () => {
     modal.confirm({
@@ -81,11 +205,20 @@ export default function AnalyticsPage() {
     });
   };
 
-  const maxRatio = Math.max(...(data?.bars.map((b) => b.ratio) ?? [0]), 0.01);
+  const costStat = parseStatValue(data?.totalCost, "$0.00");
+  const reqStat = parseStatValue(data?.totalRequests, "0");
+  const tokenStat = parseStatValue(data?.totalTokens, "0");
+  const cacheStat = parseStatValue(data?.avgCachePct, "0.0%");
 
   const logColumns = [
     { title: "时间", dataIndex: "time", width: 84 },
-    { title: "Agent", dataIndex: "agent", width: 110, ellipsis: true },
+    {
+      title: "Agent",
+      dataIndex: "agent",
+      width: 110,
+      ellipsis: true,
+      render: (v: string) => agentIndex.get(v?.toLowerCase())?.name ?? v,
+    },
     { title: "订阅", dataIndex: "sub", width: 120, ellipsis: true },
     { title: "模型", dataIndex: "model", ellipsis: true, render: (v: string) => <Text code>{v}</Text> },
     { title: "成本", dataIndex: "cost", width: 78, align: "right" as const },
@@ -145,31 +278,115 @@ export default function AnalyticsPage() {
       </Flex>
 
       <Row gutter={12}>
-        <Col span={6}><Card><Statistic title="总成本" value={data?.totalCost ?? "$0.00"} suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>} /></Card></Col>
-        <Col span={6}><Card><Statistic title="总请求数" value={data?.totalRequests ?? "0"} /></Card></Col>
-        <Col span={6}><Card><Statistic title="真实消耗 Tokens" value={data?.totalTokens ?? "0"} valueStyle={{ color: "#1677ff" }} /></Card></Col>
-        <Col span={6}><Card><Statistic title="平均缓存命中率" value={data?.avgCachePct ?? "0.0%"} /></Card></Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="总成本"
+              value={costStat.value}
+              formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix)}
+              suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
+            />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="总请求数"
+              value={reqStat.value}
+              formatter={makeCountUpFormatter(reqStat.prefix, reqStat.decimals, reqStat.suffix)}
+            />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="真实消耗 Tokens"
+              value={tokenStat.value}
+              formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix)}
+              valueStyle={{ color: "#1677ff" }}
+            />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="平均缓存命中率"
+              value={cacheStat.value}
+              formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix)}
+            />
+          </Card>
+        </Col>
       </Row>
 
       <Card
-        title={`${METRICS[metricIdx]} · 按天`}
+        title={`${METRICS[metricIdx]} · ${range === "today" ? "按小时" : "按天"}`}
         extra={
-          <Segmented size="small" value={metricIdx} onChange={(v) => setMetricIdx(Number(v))} options={METRICS.map((m, i) => ({ label: m, value: i }))} />
+          <Segmented value={metricIdx} onChange={(v) => setMetricIdx(Number(v))} options={METRICS.map((m, i) => ({ label: m, value: i }))} />
         }
       >
-        <Flex align="flex-end" gap={4} style={{ height: 168 }}>
-          {(data?.bars ?? []).map((b, i) => {
-            const h = b.hasData ? Math.max(6, (b.ratio / maxRatio) * 128) : 2;
-            return (
-              <Flex key={i} vertical align="center" gap={4} flex={1}>
-                <Text type="secondary" style={{ fontSize: 10, visibility: b.hasData ? "visible" : "hidden" }}>{b.value}</Text>
-                <div style={{ width: "58%", maxWidth: 40, height: h, borderRadius: 4, background: b.hasData ? "#1677ff" : "rgba(128,128,128,0.25)" }} />
-                <Text type="secondary" style={{ fontSize: 10.5 }}>{b.label}</Text>
-              </Flex>
-            );
-          })}
-          {(!data || data.bars.length === 0) && <Text type="secondary">暂无数据</Text>}
-        </Flex>
+        {data && data.bars.length > 0 ? (
+          <Column
+            key={chartState.key}
+            data={data.bars}
+            xField="label"
+            yField="ratio"
+            height={168}
+            theme={isDarkBg ? "classicDark" : "classic"}
+            paddingTop={24}
+            paddingBottom={24}
+            paddingLeft={8}
+            paddingRight={8}
+            scale={{ y: { domain: [0, 1.15] } }}
+            style={{
+              radiusTopLeft: 4,
+              radiusTopRight: 4,
+              maxWidth: 40,
+              fill: token.colorPrimary,
+            }}
+            axis={{
+              x: {
+                title: false,
+                tick: false,
+                line: false,
+                labelFill: token.colorTextSecondary,
+                labelFontSize: 11,
+                labelAutoHide: true,
+                labelAutoRotate: false,
+              },
+              y: false,
+            }}
+            label={{
+              text: (d: Analytics["bars"][number]) => (d.hasData ? d.value : ""),
+              position: "top",
+              style: {
+                fill: token.colorTextSecondary,
+                fontSize: 10,
+                textBaseline: "bottom",
+                dy: -4,
+              },
+            }}
+            tooltip={{
+              items: [
+                (d: Analytics["bars"][number]) => ({
+                  name: METRICS[metricIdx],
+                  value: d.hasData ? d.value : "0",
+                }),
+              ],
+            }}
+            animate={{
+              enter: {
+                type: "growInY",
+                duration: 600,
+                easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              },
+              update: false,
+            }}
+          />
+        ) : (
+          <Flex align="center" justify="center" style={{ height: 168 }}>
+            <Text type="secondary">暂无数据</Text>
+          </Flex>
+        )}
       </Card>
 
       <Card>

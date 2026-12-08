@@ -1,3 +1,4 @@
+use chrono::Timelike;
 use serde_json::{json, Value};
 
 fn parse_num(s: &str) -> f64 {
@@ -51,7 +52,28 @@ impl MapAgg {
     }
 }
 
-pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32) -> Value {
+fn agent_matches(ag: &str, filter: &str) -> bool {
+    if filter.is_empty() || filter == "all" || filter == "全部" {
+        return true;
+    }
+    let ag_low = ag.to_lowercase();
+    let f_low = filter.to_lowercase();
+    if ag_low == f_low {
+        return true;
+    }
+    if let Some(desc) = crate::agents::agent_by_id(&f_low) {
+        return ag_low == desc.id.to_lowercase() || ag_low == desc.display_name.to_lowercase();
+    }
+    if let Some(desc) = crate::agents::builtin_agents()
+        .into_iter()
+        .find(|a| a.display_name.eq_ignore_ascii_case(filter))
+    {
+        return ag_low == desc.id.to_lowercase() || ag_low == desc.display_name.to_lowercase();
+    }
+    false
+}
+
+pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, range: &str) -> Value {
     let mut total_cost = 0.0;
     let mut total_reqs = 0i64;
     let mut total_tokens = 0i64;
@@ -60,18 +82,30 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32) ->
     let mut by_sub = MapAgg::default();
     let mut by_model = MapAgg::default();
     let mut by_date = MapAgg::default();
+    let mut by_hour: Vec<Agg> = vec![Agg::default(); 24];
 
     let today = chrono::Local::now();
     let today_str = today.format("%Y-%m-%d").to_string();
+    let days: Option<i64> = match range {
+        "today" => Some(1),
+        "all" => None,
+        other => Some(other.parse::<i64>().unwrap_or(30).max(1)),
+    };
+    let cutoff_str = days.map(|d| (today - chrono::Duration::days(d - 1)).format("%Y-%m-%d").to_string());
 
     for row in logs {
         let ag = row.get("agent").and_then(|v| v.as_str()).unwrap_or("");
-        if !agent_filter.is_empty()
-            && agent_filter != "all"
-            && agent_filter != "全部"
-            && !ag.to_lowercase().contains(&agent_filter.to_lowercase())
-        {
+        if !agent_matches(ag, agent_filter) {
             continue;
+        }
+        let date = {
+            let d = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
+            if d.is_empty() { today_str.clone() } else { d.to_string() }
+        };
+        if let Some(ref cutoff) = cutoff_str {
+            if date < *cutoff {
+                continue;
+            }
         }
         let cost = parse_num(row.get("cost").and_then(|v| v.as_str()).unwrap_or(""));
         let in_t = parse_tokens(row.get("input").and_then(|v| v.as_str()).unwrap_or(""));
@@ -107,10 +141,19 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32) ->
             e.cost += cost;
             e.cache_sum += cpct;
         }
-        let date = {
-            let d = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
-            if d.is_empty() { today_str.clone() } else { d.to_string() }
-        };
+        if date == today_str {
+            let time_str = row.get("time").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(hr) = time_str.get(0..2).and_then(|h| h.parse::<usize>().ok()) {
+                if hr < 24 {
+                    let e = &mut by_hour[hr];
+                    e.reqs += 1;
+                    e.input += in_t;
+                    e.output += out_t;
+                    e.cost += cost;
+                    e.cache_sum += cpct;
+                }
+            }
+        }
         {
             let e = by_date.entry(date);
             e.reqs += 1;
@@ -135,16 +178,26 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32) ->
     let by_model_list: Vec<Value> = by_model.0.iter().map(|(k, v)| to_entry(k, v)).collect();
 
     let mut bars = vec![];
-    let bar_count = 7;
+    let is_hourly = range == "today";
+    let bar_count = if is_hourly {
+        (today.hour() as usize) + 1
+    } else {
+        days.unwrap_or(30) as usize
+    };
     let mut raw = vec![0.0f64; bar_count];
     let mut labels = vec![];
     let mut formatted = vec![];
     let mut max_val = 0.0f64;
     for i in 0..bar_count {
-        let d = today - chrono::Duration::days((bar_count - 1 - i) as i64);
-        let iso = d.format("%Y-%m-%d").to_string();
-        labels.push(d.format("%m/%d").to_string());
-        let a = by_date.0.get(&iso).cloned().unwrap_or_default();
+        let a = if is_hourly {
+            labels.push(format!("{:02}:00", i));
+            by_hour.get(i).cloned().unwrap_or_default()
+        } else {
+            let d = today - chrono::Duration::days((bar_count - 1 - i) as i64);
+            let iso = d.format("%Y-%m-%d").to_string();
+            labels.push(d.format("%m/%d").to_string());
+            by_date.0.get(&iso).cloned().unwrap_or_default()
+        };
         let (v, fv) = match metric_idx {
             0 => (a.cost, format!("${:.2}", a.cost)),
             1 => (a.reqs as f64, a.reqs.to_string()),

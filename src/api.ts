@@ -248,8 +248,8 @@ export const api = {
   updateSkill: (skillId: string) => invoke<string>("update_skill", { skillId }),
   updateAllSkills: () => invoke<string>("update_all_skills"),
 
-  analytics: (agentFilter: string, metricIdx: number) =>
-    invoke<any>("compute_analytics", { agentFilter, metricIdx }),
+  analytics: (agentFilter: string, metricIdx: number, range = "30") =>
+    invoke<any>("compute_analytics", { agentFilter, metricIdx, range }),
   clearLogs: () => invoke<string>("clear_usage_logs"),
   refreshAllQuotas: () => invoke<string>("refresh_all_quotas"),
   refreshQuota: (subId: string) =>

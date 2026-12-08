@@ -83,21 +83,39 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
       Layout: {
         headerHeight: 46,
         headerPadding: "0 12px",
-        headerBg: dark ? (darkPreset === "oled" ? "#0A0A0A" : "#1F1F1F") : "#FFFFFF",
-        siderBg: dark ? (darkPreset === "oled" ? "#000000" : "#1A1A1A") : "#FBFBFD",
+        headerBg: dark
+          ? darkPreset === "oled"
+            ? "#0E0E10"
+            : darkPreset === "midnight"
+            ? "#161C2C"
+            : "#252528"
+          : "#FFFFFF",
+        siderBg: dark
+          ? darkPreset === "oled"
+            ? "#0B0B0D"
+            : darkPreset === "midnight"
+            ? "#141928"
+            : "#212124"
+          : lightPreset === "warm"
+          ? "#F3F0EA"
+          : "#EBEBF0",
         bodyBg: bgBase,
       },
       Menu: {
         itemBorderRadius: 8,
         itemSelectedBg: accent,
         itemSelectedColor: "#FFFFFF",
-        itemHeight: 48,
-        iconSize: 18,
-        collapsedIconSize: 18,
+        itemHeight: 38,
+        iconSize: 16,
+        collapsedIconSize: 16,
       },
       Card: { paddingLG: 16 },
       Table: { headerBg: dark ? "#1F1F1F" : "#FAFAFA" },
-      Segmented: { itemSelectedBg: dark ? "#3A3A3D" : "#FFFFFF" },
+      Segmented: {
+        trackBg: dark ? "#18181A" : "#E5E5EA",
+        itemSelectedBg: dark ? "#3A3A3D" : "#FFFFFF",
+        itemSelectedColor: dark ? "#F5F5F7" : "#1D1D1F",
+      },
       Button: { primaryShadow: "none", defaultShadow: "none" },
       Statistic: { contentFontSize: 24 },
       Descriptions: { itemPaddingBottom: 12 },

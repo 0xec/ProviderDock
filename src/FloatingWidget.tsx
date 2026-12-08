@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { App as AntApp, Button, Card, ConfigProvider, Flex, Progress, Space, Tooltip, Typography } from "antd";
 import { ReloadOutlined, CloseOutlined, ExpandOutlined, CompressOutlined } from "@ant-design/icons";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
 import { api, type Snapshot, type Subscription } from "./api";
 import { useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
@@ -24,7 +25,21 @@ function useSnapshot() {
   useEffect(() => {
     load();
     const t = window.setInterval(load, 15000);
-    return () => window.clearInterval(t);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen("usage-updated", () => {
+      load();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      window.clearInterval(t);
+      unlisten?.();
+    };
   }, []);
   return { snap, reload: load };
 }
