@@ -21,6 +21,9 @@ mod tests;
 
 use serde_json::Value;
 use std::sync::atomic::Ordering;
+use tauri::image::Image;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
 type App = state::AppState;
@@ -484,13 +487,81 @@ fn open_path(path: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn set_dock_icon_visible(app: &tauri::AppHandle, visible: bool) {
+    let policy = if visible {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    set_dock_icon_visible(app, true);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let open = MenuItemBuilder::with_id("tray_open", "打开窗口").build(app)?;
+    let quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .item(&open)
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    let icon = Image::new(include_bytes!("../icons/tray.rgba"), 44, 44);
+
+    #[cfg(target_os = "macos")]
+    let builder = TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = TrayIconBuilder::with_id("providerdock-tray").icon(icon);
+
+    builder
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .tooltip("ProviderDock")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray_open" => show_main_window(app),
+            "tray_quit" => {
+                if let Some(state) = app.try_state::<App>() {
+                    state.gateway.stop();
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logger::info("aisub.app", "Application starting");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            // Closing the main window only hides it; the gateway and tray keep running.
+            // On macOS the Dock icon is hidden too (Accessory policy) so the app only
+            // lives in the menu bar until the window is reopened from the tray.
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    #[cfg(target_os = "macos")]
+                    set_dock_icon_visible(window.app_handle(), false);
+                }
+            }
+        })
         .setup(|app| {
+            setup_tray(app.handle())?;
             let state = state::AppInner::new();
             state.set_app_handle(app.handle().clone());
             widget_sync::init_widget_refresh_listener(&state);
@@ -595,6 +666,14 @@ pub fn run() {
             toggle_floating_widget,
             set_floating_always_on_top,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

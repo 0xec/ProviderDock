@@ -395,7 +395,7 @@ pub fn default_build_upstream_request(base_endpoint: &str, ctx: &UpstreamBuildCt
 
     if !has_header(&req.headers, "User-Agent") {
         req.headers
-            .push(("User-Agent".into(), "ai-sub-switch/1.0".into()));
+            .push(("User-Agent".into(), "providerdock/1.0".into()));
     }
     req
 }

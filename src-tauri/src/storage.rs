@@ -75,7 +75,7 @@ impl Db {
             "SELECT id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc,
                     team_id, project_id, quota_mode, refresh_minutes, models_json, windows_json,
                     balance_text, status_json, last_quota_refresh_text, show_in_floating,
-                    quota_snapshot_json FROM subscriptions",
+                    quota_snapshot_json FROM subscriptions ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |row| {
             let quota_mode: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or(0);
@@ -130,11 +130,22 @@ impl Db {
             .and_then(|snap| serde_json::to_string(snap).ok())
             .unwrap_or_default();
         self.conn.execute(
-            "INSERT OR REPLACE INTO subscriptions
+            "INSERT INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
               project_id, quota_mode, refresh_minutes, models_json, windows_json, balance_text,
               status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+             ON CONFLICT(id) DO UPDATE SET
+              provider_id=excluded.provider_id, name=excluded.name, protocol=excluded.protocol,
+              endpoint=excluded.endpoint, quota_endpoint=excluded.quota_endpoint,
+              api_key_enc=excluded.api_key_enc, team_id=excluded.team_id,
+              project_id=excluded.project_id, quota_mode=excluded.quota_mode,
+              refresh_minutes=excluded.refresh_minutes, models_json=excluded.models_json,
+              windows_json=excluded.windows_json, balance_text=excluded.balance_text,
+              status_json=excluded.status_json,
+              last_quota_refresh_text=excluded.last_quota_refresh_text,
+              show_in_floating=excluded.show_in_floating,
+              quota_snapshot_json=excluded.quota_snapshot_json",
             params![
                 s.id,
                 s.provider_id,

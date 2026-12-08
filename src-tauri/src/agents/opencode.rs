@@ -79,7 +79,7 @@ impl Agent for OpenCodeAgent {
             providers.insert(
                 "ai-sub-switch".into(),
                 json!({
-                    "name": "AI Sub Switch",
+                    "name": "ProviderDock",
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {
                         "baseURL": format!("http://127.0.0.1:{}/route/opencode/v1", plan.gateway_port),

@@ -1003,3 +1003,25 @@ async fn live_quota_smoke_from_dotenv() {
         }
     }
 }
+
+#[test]
+fn model_edits_refresh_only_enabled_agent_configs() {
+    let plan = |agent_id: &str, enabled: bool| AgentConfigPlan {
+        agent_id: agent_id.into(),
+        enabled,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![],
+        default_binding: AgentBinding::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(
+        vec![],
+        vec![plan("fake-enabled", true), plan("fake-disabled", false)],
+    );
+
+    let errors = crate::ops::refresh_enabled_agent_configs(&app);
+
+    // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
+    assert_eq!(errors.len(), 1, "only enabled agents are refreshed: {:?}", errors);
+    assert!(errors[0].starts_with("fake-enabled:"), "unexpected error: {:?}", errors);
+}

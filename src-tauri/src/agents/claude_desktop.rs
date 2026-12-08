@@ -183,13 +183,13 @@ impl Agent for ClaudeDesktopAgent {
         let mut listed = false;
         for e in entries.iter_mut() {
             if e.get("id").and_then(|v| v.as_str()) == Some(profile_id()) {
-                e["name"] = json!("AI Sub Switch");
+                e["name"] = json!("ProviderDock");
                 listed = true;
                 break;
             }
         }
         if !listed {
-            entries.push(json!({"id": profile_id(), "name": "AI Sub Switch"}));
+            entries.push(json!({"id": profile_id(), "name": "ProviderDock"}));
         }
         meta["entries"] = Value::Array(entries);
         meta["appliedId"] = json!(profile_id());
