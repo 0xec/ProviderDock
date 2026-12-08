@@ -32,7 +32,7 @@ impl ModelsDev {
         let resp = client
             .get("https://models.dev/api.json")
             .header("Accept", "application/json")
-            .header("User-Agent", "ai-sub-switch/1.0")
+            .header("User-Agent", "providerdock/1.0")
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await

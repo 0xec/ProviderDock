@@ -25,7 +25,7 @@ pub async fn handle_request(
         write_simple(
             &mut socket,
             200,
-            br#"{"status":"ok","service":"ai-sub-switch-gateway"}"#,
+            br#"{"status":"ok","service":"providerdock-gateway"}"#,
             "application/json",
         )
         .await;
