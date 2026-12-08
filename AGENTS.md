@@ -2,7 +2,9 @@
 
 ## macOS WidgetKit Extension Build & Refresh Workflow
 
-Whenever you modify anything related to the macOS WidgetKit extension (`src-tauri/macos-widget/`, `src-tauri/src/widget_sync.rs`, or widget-related settings/sync behavior), you **must** run the full build, embed, install, and registration refresh flow below so macOS WidgetKit picks up the changes and does not lose or cache the old extension:
+Only run the build, embed, install, and registration refresh flow below when the user explicitly asks to rebuild, package, or reinstall the app. Regular development changes (e.g. running in dev mode) do **not** require this flow.
+
+When the user does explicitly request a rebuild/reinstall and the change is related to the macOS WidgetKit extension (`src-tauri/macos-widget/`, `src-tauri/src/widget_sync.rs`, or widget-related settings/sync behavior), run the full flow below so macOS WidgetKit picks up the changes and does not lose or cache the old extension:
 
 1. **Build the Tauri macOS `.app` bundle:**
    ```bash

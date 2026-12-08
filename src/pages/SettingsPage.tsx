@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
-  Card,
   ColorPicker,
   Flex,
   InputNumber,
@@ -19,6 +18,7 @@ import { HolderOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api } from "../api";
 import { accentPalette, notifyThemeChanged } from "../theme";
+import { SurfaceCard } from "../ui";
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
@@ -299,7 +299,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 ]}
               />
             </SettingRow>
-            <Card
+            <SurfaceCard
               title="小组件订阅顺序"
               size="small"
               style={{ marginTop: 12 }}
@@ -418,7 +418,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   }}
                 />
               )}
-            </Card>
+            </SurfaceCard>
           </>
         );
       default:
@@ -427,7 +427,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Title level={4} style={{ marginTop: 0 }}>插件与关于</Title>
             <Paragraph type="secondary">查看已加载的 Agent 适配器、Provider 插件与扩展目录。</Paragraph>
             <SettingRow label="版本">
-              <Text type="secondary">ProviderDock v0.2.0（AI Sub Switch 的 Tauri 重构版本）</Text>
+              <Text type="secondary">ProviderDock v0.2.0</Text>
             </SettingRow>
             <SettingRow label="Provider 插件目录">
               <Text code>~/.ai-sub-switch/plugins/providers/</Text>

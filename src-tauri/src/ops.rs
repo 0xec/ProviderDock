@@ -49,6 +49,28 @@ fn setup_copy(app: &AppState, agent_id: &str, plan: &AgentConfigPlan) -> Result<
     agents::setup(agent_id, &ctx)
 }
 
+/// Rewrite every enabled agent's config after a subscription model changed, so
+/// generated files carry the new limits/modalities/reasoning levels immediately.
+/// Returns per-agent failures; empty means all configs are up to date.
+pub(crate) fn refresh_enabled_agent_configs(app: &AppState) -> Vec<String> {
+    let mut errors = Vec::new();
+    for plan in app.plans().iter().filter(|p| p.enabled) {
+        if let Err(e) = setup_copy(app, &plan.agent_id, plan) {
+            errors.push(format!("{}: {}", plan.agent_id, e));
+        }
+    }
+    errors
+}
+
+fn with_refreshed_agents(app: &AppState, msg: String) -> String {
+    let errors = refresh_enabled_agent_configs(app);
+    if errors.is_empty() {
+        msg
+    } else {
+        format!("{}（以下 Agent 配置刷新失败: {}）", msg, errors.join("；"))
+    }
+}
+
 // ---------- agent plan operations ----------
 
 pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, String> {
@@ -271,7 +293,7 @@ pub fn update_model_limits(app: &AppState, sub_id: &str, model_id: &str, ctx_k: 
         m.context_limit_k = ctx_k;
         m.max_output_tokens_k = out_k;
         update_sub(app, &sub);
-        return format!("✓ 已更新 {} 上下文/输出上限", model_id);
+        return with_refreshed_agents(app, format!("✓ 已更新 {} 上下文/输出上限", model_id));
     }
     String::new()
 }
@@ -290,7 +312,7 @@ pub fn toggle_model_modality(app: &AppState, sub_id: &str, model_id: &str, modal
             m.input_modalities.push(modality.to_string());
         }
         update_sub(app, &sub);
-        return format!("✓ 已更新 {} 输入模态", model_id);
+        return with_refreshed_agents(app, format!("✓ 已更新 {} 输入模态", model_id));
     }
     String::new()
 }
@@ -307,7 +329,7 @@ pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, leve
             m.reasoning_levels.push(level.to_string());
         }
         update_sub(app, &sub);
-        return format!("✓ 已更新 {} 思考强度", model_id);
+        return with_refreshed_agents(app, format!("✓ 已更新 {} 思考强度", model_id));
     }
     String::new()
 }
@@ -395,11 +417,12 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
     if let Ok(mut r) = app.router.write() {
         r.plans = plans;
     }
-    if removed == 1 {
+    let msg = if removed == 1 {
         format!("✓ 已从 {} 移除模型 {}", sub.name, last_removed)
     } else {
         format!("✓ 已从 {} 移除 {} 个模型", sub.name, removed)
-    }
+    };
+    with_refreshed_agents(app, msg)
 }
 
 pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String, String> {
@@ -420,7 +443,7 @@ pub fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str
     if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
         if app.models_dev.enrich(m) {
             update_sub(app, &sub);
-            return format!("✓ 已从 models.dev 同步 {} 参数", model_id);
+            return with_refreshed_agents(app, format!("✓ 已从 models.dev 同步 {} 参数", model_id));
         }
         return "正在从 models.dev 更新索引，请稍后再试".into();
     }
