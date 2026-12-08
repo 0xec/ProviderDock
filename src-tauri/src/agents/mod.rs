@@ -1,0 +1,288 @@
+pub mod antigravity;
+pub mod claude_code;
+pub mod claude_desktop;
+pub mod codex;
+pub mod config_io;
+pub mod omp;
+pub mod opencode;
+
+use crate::model::{
+    ordered_bindings_default_first, AgentBinding, AgentConfigPlan, ModelSpec, SubscriptionAccount,
+    WireProtocol,
+};
+use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDescriptor {
+    pub id: String,
+    pub display_name: String,
+    pub icon_glyph: String,
+    pub supports_multi_provider: bool,
+    pub primary_config_path: String,
+    pub skills_dir: String,
+}
+
+pub struct PlanCtx<'a> {
+    pub plan: &'a AgentConfigPlan,
+    pub subscriptions: &'a [SubscriptionAccount],
+}
+
+impl<'a> PlanCtx<'a> {
+    pub fn find_sub(&self, sub_id: &str) -> Option<&'a SubscriptionAccount> {
+        self.subscriptions.iter().find(|s| s.id == sub_id)
+    }
+    pub fn find_spec(&self, sub_id: &str, model_id: &str) -> Option<&'a ModelSpec> {
+        self.find_sub(sub_id)
+            .and_then(|s| s.models.iter().find(|m| m.id == model_id))
+    }
+    pub fn ordered(&self) -> Vec<AgentBinding> {
+        ordered_bindings_default_first(self.plan)
+    }
+}
+
+pub struct GatewayLocalResponse {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+/// Core Agent abstraction.
+///
+/// Adding a new Agent only requires implementing `Agent` in `agents/<name>.rs`
+/// and registering it in `AgentRegistry::init` — zero edits needed in gateway, ops, or state.
+pub trait Agent: Send + Sync {
+    fn id(&self) -> &str;
+    fn descriptor(&self) -> AgentDescriptor;
+    fn icon_file(&self) -> &str;
+
+    /// Path shown in UI (can be dynamic, e.g. Claude Desktop).
+    fn display_config_path(&self) -> String {
+        self.descriptor().primary_config_path
+    }
+
+    // ---- Local config / MCP management ----
+
+    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String;
+    fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String>;
+    fn restore(&self) -> Result<(), String>;
+    fn sync_mcp(&self, servers: &[Value]) -> Result<(), String>;
+    fn scan_mcp(&self) -> Vec<Value>;
+
+    // ---- Gateway ingress / egress adaptation ----
+
+    /// Default wire protocol this agent speaks when path detection is ambiguous.
+    fn default_ingress_protocol(&self) -> WireProtocol {
+        WireProtocol::OpenAiChat
+    }
+
+    /// Detect incoming wire protocol for a gateway request path.
+    fn detect_ingress_protocol(&self, path: &str) -> WireProtocol {
+        WireProtocol::detect_from_path(path).unwrap_or_else(|| self.default_ingress_protocol())
+    }
+
+    /// Public model identifier exposed to this agent (e.g. Claude Desktop alias mapping).
+    fn public_model_id(&self, _index: usize, model_id: &str) -> String {
+        model_id.to_string()
+    }
+
+    /// Normalize an incoming model id from this agent before matching against bindings.
+    fn normalize_incoming_model(&self, model_id: &str) -> String {
+        model_id.to_string()
+    }
+
+    /// Extract a client-provided session id from headers/body if available.
+    fn extract_session_id(&self, headers: &[(String, String)], _body: &Value) -> Option<String> {
+        headers
+            .iter()
+            .find(|(k, _)| k == "x-session-id")
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Handle agent-local gateway endpoints (like `/v1/models` or `/v1/messages/count_tokens`).
+    fn handle_local_endpoint(
+        &self,
+        method: &str,
+        upstream_suffix: &str,
+        body: &[u8],
+        subs: &[SubscriptionAccount],
+        plan: Option<&AgentConfigPlan>,
+    ) -> Option<GatewayLocalResponse> {
+        if method == "GET"
+            && (upstream_suffix == "/v1/models"
+                || upstream_suffix == "/models"
+                || upstream_suffix.starts_with("/v1/models?"))
+        {
+            let mut data = vec![];
+            if let Some(p) = plan {
+                let ordered = ordered_bindings_default_first(p);
+                for (i, b) in ordered.iter().enumerate() {
+                    let sub_name = subs
+                        .iter()
+                        .find(|s| s.id == b.sub_id)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| b.sub_id.clone());
+                    let exposed = self.public_model_id(i, &b.model_id);
+                    data.push(json!({
+                        "id": exposed,
+                        "object": "model",
+                        "type": "model",
+                        "display_name": format!("{} / {}", sub_name, b.model_id),
+                        "owned_by": sub_name,
+                    }));
+                }
+            }
+            let bytes =
+                serde_json::to_vec(&json!({"object": "list", "data": data, "has_more": false}))
+                    .unwrap_or_default();
+            return Some(GatewayLocalResponse {
+                status: 200,
+                content_type: "application/json",
+                body: bytes,
+            });
+        }
+
+        if method == "POST" && upstream_suffix.contains("/count_tokens") {
+            let est = (body.len() / 4).max(1);
+            let bytes = serde_json::to_vec(&json!({"input_tokens": est})).unwrap_or_default();
+            return Some(GatewayLocalResponse {
+                status: 200,
+                content_type: "application/json",
+                body: bytes,
+            });
+        }
+
+        None
+    }
+
+    /// Optional hook to adjust an incoming raw JSON request before protocol decoding/passthrough.
+    fn on_ingress_request(&self, _req: &mut Value, _protocol: WireProtocol) {}
+}
+
+// ---------- Registry ----------
+
+pub struct AgentRegistry {
+    agents: Vec<Arc<dyn Agent>>,
+}
+
+impl AgentRegistry {
+    fn init() -> Self {
+        Self {
+            agents: vec![
+                Arc::new(opencode::OpenCodeAgent),
+                Arc::new(claude_code::ClaudeCodeAgent),
+                Arc::new(claude_desktop::ClaudeDesktopAgent),
+                Arc::new(codex::CodexAgent),
+                Arc::new(omp::OmpAgent),
+                Arc::new(antigravity::AntigravityAgent),
+            ],
+        }
+    }
+
+    pub fn all(&self) -> &[Arc<dyn Agent>] {
+        &self.agents
+    }
+
+    pub fn get(&self, id: &str) -> Option<Arc<dyn Agent>> {
+        self.agents.iter().find(|a| a.id() == id).cloned()
+    }
+
+    pub fn get_or_default(&self, id: &str) -> Arc<dyn Agent> {
+        self.get(id)
+            .unwrap_or_else(|| self.agents[0].clone())
+    }
+
+    pub fn icon_file_for(&self, id: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.id() == id)
+            .map(|a| a.icon_file())
+    }
+
+    pub fn descriptors(&self) -> Vec<AgentDescriptor> {
+        self.agents.iter().map(|a| a.descriptor()).collect()
+    }
+}
+
+pub fn registry() -> &'static AgentRegistry {
+    static REG: OnceLock<AgentRegistry> = OnceLock::new();
+    REG.get_or_init(AgentRegistry::init)
+}
+
+// ---------- Convenience facade functions ----------
+
+pub fn builtin_agents() -> Vec<AgentDescriptor> {
+    registry().descriptors()
+}
+
+pub fn agent_by_id(id: &str) -> Option<AgentDescriptor> {
+    registry().get(id).map(|a| a.descriptor())
+}
+
+pub fn preview_config(agent_id: &str, ctx: &PlanCtx<'_>) -> String {
+    registry()
+        .get(agent_id)
+        .map(|a| a.preview_config(ctx))
+        .unwrap_or_default()
+}
+
+pub fn setup(agent_id: &str, ctx: &PlanCtx<'_>) -> Result<String, String> {
+    let ag = registry()
+        .get(agent_id)
+        .ok_or_else(|| format!("未知 Agent: {}", agent_id))?;
+    ag.setup(ctx)
+}
+
+pub fn restore(agent_id: &str) -> Result<(), String> {
+    if let Some(ag) = registry().get(agent_id) {
+        ag.restore()?;
+    }
+    Ok(())
+}
+
+pub fn sync_mcp(agent_id: &str, servers: &[Value]) -> Result<(), String> {
+    if let Some(ag) = registry().get(agent_id) {
+        return ag.sync_mcp(servers);
+    }
+    Ok(())
+}
+
+pub fn scan_mcp(agent_id: &str) -> Vec<Value> {
+    registry()
+        .get(agent_id)
+        .map(|a| a.scan_mcp())
+        .unwrap_or_default()
+}
+
+/// Resolve the inference endpoint for a subscription + wire protocol via its Provider.
+pub fn endpoint_for_sub(sub: &SubscriptionAccount, protocol: WireProtocol) -> String {
+    if let Some(prov) = crate::providers::registry().get(&sub.provider_id) {
+        let ep = prov.resolve_endpoint(sub, protocol);
+        if !ep.is_empty() {
+            return ep;
+        }
+    }
+    sub.endpoint.trim().trim_end_matches('/').to_string()
+}
+
+/// Resolve the Anthropic-compatible endpoint for a subscription by delegating to its Provider.
+pub fn anthropic_endpoint_for_sub(sub: Option<&SubscriptionAccount>) -> String {
+    let Some(s) = sub else {
+        return "https://api.anthropic.com".to_string();
+    };
+    if let Some(prov) = crate::providers::registry().get(&s.provider_id) {
+        let ep = prov.resolve_endpoint(s, WireProtocol::Anthropic);
+        if !ep.is_empty() {
+            return ep;
+        }
+    }
+    let ep = s.endpoint.trim().trim_end_matches('/');
+    let stripped = ep.strip_suffix("/v1").unwrap_or(ep);
+    if stripped.is_empty() {
+        "https://api.anthropic.com".to_string()
+    } else {
+        stripped.to_string()
+    }
+}

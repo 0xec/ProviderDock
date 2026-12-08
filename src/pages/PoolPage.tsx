@@ -649,7 +649,10 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
   }, [open, subIdKey]);
 
   const selectedProvider = Form.useWatch("providerId", form) ?? providers[0]?.id;
+  const selectedQuotaMode = Form.useWatch("quotaMode", form) ?? "balance";
   const prov = providers.find((p) => p.id === selectedProvider);
+  const modeEndpointPlaceholder =
+    prov?.endpointsByMode?.[selectedQuotaMode as "window" | "balance" | "none"] || prov?.endpoint;
 
   const submit = async () => {
     const v = await form.validateFields();
@@ -692,7 +695,11 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
                   options={providers.map((p) => ({ label: p.name, value: p.id }))}
                   onChange={(id) => {
                     const np = providers.find((p) => p.id === id);
-                    if (np && !sub) form.setFieldsValue({ endpoint: np.endpoint, quotaMode: np.defaultQuotaMode });
+                    if (np && !sub) {
+                      const mode = np.defaultQuotaMode as "window" | "balance" | "none";
+                      const ep = np.endpointsByMode?.[mode] ?? np.endpoint;
+                      form.setFieldsValue({ endpoint: ep, quotaMode: np.defaultQuotaMode });
+                    }
                   }}
                 />
               </Form.Item>
@@ -719,6 +726,23 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
                     { label: "余额", value: "balance" },
                     { label: "不查询", value: "none" },
                   ]}
+                  onChange={(nextMode) => {
+                    if (!prov?.endpointsByMode) return;
+                    const cur = String(form.getFieldValue("endpoint") ?? "").trim();
+                    const known = new Set(
+                      [
+                        "",
+                        prov.endpoint,
+                        prov.endpointsByMode.window,
+                        prov.endpointsByMode.balance,
+                        prov.endpointsByMode.none,
+                      ].filter((v) => v !== undefined)
+                    );
+                    const nextEp = prov.endpointsByMode[nextMode as "window" | "balance" | "none"];
+                    if (nextEp !== undefined && known.has(cur)) {
+                      form.setFieldValue("endpoint", nextEp);
+                    }
+                  }}
                 />
               </Form.Item>
             </MacFormRow>
@@ -753,7 +777,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
           <div style={{ ...groupStyle, overflow: "hidden" }}>
             <MacFormRow label="API Base URL">
               <Form.Item name="endpoint" style={{ marginBottom: 0 }}>
-                <Input size="small" style={{ width: 280 }} placeholder={prov?.endpoint} />
+                <Input size="small" style={{ width: 280 }} placeholder={modeEndpointPlaceholder} />
               </Form.Item>
             </MacFormRow>
             <MacFormRow label="额度查询 URL">

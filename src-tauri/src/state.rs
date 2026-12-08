@@ -1,9 +1,8 @@
-use crate::crypto;
 use crate::gateway::Gateway;
 use crate::model::*;
 use crate::modelsdev::ModelsDev;
-use crate::paths::expand_home;
-use crate::providers::{builtin_providers, Provider};
+use crate::providers::{self, Provider, QuotaFetchCtx};
+use crate::quota;
 use crate::storage::Db;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -21,7 +20,6 @@ pub struct AppInner {
     pub models_dev: Arc<ModelsDev>,
     pub router: RwLock<RouterState>,
     pub fetched_models: Mutex<HashMap<String, Vec<String>>>,
-    pub busy: Mutex<HashMap<String, bool>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
 
@@ -32,10 +30,13 @@ impl AppInner {
         let db = Db::open().expect("failed to open database");
         let subs = db.load_subscriptions().unwrap_or_default();
         let mut plans = db.load_agent_plans().unwrap_or_default();
-        if plans.is_empty() {
-            for ag in crate::agents::builtin_agents() {
+
+        // Ensure every registered Agent has a plan row (even when upgrading an existing DB).
+        for ag in crate::agents::registry().all() {
+            let ag_id = ag.id();
+            if !plans.iter().any(|p| p.agent_id == ag_id) {
                 let plan = AgentConfigPlan {
-                    agent_id: ag.id,
+                    agent_id: ag_id.to_string(),
                     enabled: false,
                     route_mode: "proxy".into(),
                     gateway_port: 18080,
@@ -46,6 +47,7 @@ impl AppInner {
                 plans.push(plan);
             }
         }
+
         let db = Mutex::new(db);
         let models_dev = Arc::new(ModelsDev::new());
         let gateway = Gateway::new();
@@ -55,7 +57,21 @@ impl AppInner {
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
             fetched_models: Mutex::new(HashMap::new()),
-            busy: Mutex::new(HashMap::new()),
+            app_handle: OnceLock::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new_in_memory(subs: Vec<SubscriptionAccount>, plans: Vec<AgentConfigPlan>) -> AppState {
+        let db = Mutex::new(Db::open_in_memory().expect("in-memory db"));
+        let models_dev = Arc::new(ModelsDev::new());
+        let gateway = Gateway::new();
+        Arc::new(Self {
+            db,
+            gateway,
+            models_dev,
+            router: RwLock::new(RouterState { subs, plans }),
+            fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
         })
     }
@@ -65,17 +81,26 @@ impl AppInner {
     }
 
     pub fn subs(&self) -> Vec<SubscriptionAccount> {
-        self.router.read().map(|r| r.subs.clone()).unwrap_or_default()
+        self.router
+            .read()
+            .map(|r| r.subs.clone())
+            .unwrap_or_default()
     }
+
     pub fn plans(&self) -> Vec<AgentConfigPlan> {
-        self.router.read().map(|r| r.plans.clone()).unwrap_or_default()
+        self.router
+            .read()
+            .map(|r| r.plans.clone())
+            .unwrap_or_default()
     }
+
     pub fn find_sub(&self, id: &str) -> Option<SubscriptionAccount> {
         self.router
             .read()
             .ok()
             .and_then(|r| r.subs.iter().find(|s| s.id == id).cloned())
     }
+
     pub fn find_plan(&self, agent_id: &str) -> Option<AgentConfigPlan> {
         self.router
             .read()
@@ -97,10 +122,6 @@ impl AppInner {
         if let Ok(mut r) = self.router.write() {
             r.subs = subs;
         }
-    }
-
-    pub fn sync_gateway(&self) {
-        // gateway reads router directly; nothing else to push.
     }
 
     pub fn emit_usage_updated(&self, payload: Value) {
@@ -130,51 +151,37 @@ impl AppInner {
         self.emit_usage_updated(entry);
     }
 
-    pub fn provider_for(&self, provider_id: &str) -> Option<Provider> {
-        crate::providers::all_providers().into_iter().find(|p| p.desc.id == provider_id)
+    pub fn provider_for(&self, provider_id: &str) -> Option<Arc<dyn Provider>> {
+        providers::registry().get(provider_id)
     }
 
     pub fn icon_svg(&self, name: &str) -> Option<String> {
-        // Look up bundled icon by provider or agent id.
-        let file = match name {
-            "opencode" => "opencode.svg",
-            "deepseek" => "deepseek-color.svg",
-            "glm" => "zhipu-color.svg",
-            "grok" => "grok.svg",
-            "minimax" => "minimax-color.svg",
-            "mimo" => "mimo.svg",
-            "stepfun" => "stepfun-color.svg",
-            "command" => "openai.svg",
-            "custom" => "custom.svg",
-            "claude" | "claude-desktop" => "claude-color.svg",
-            "codex" => "openai.svg",
-            "omp" => "omp.svg",
-            "antigravity" => "antigravity.svg",
-            _ => return None,
-        };
+        let file = providers::registry()
+            .icon_file_for(name)
+            .or_else(|| crate::agents::registry().icon_file_for(name))?;
         crate::icons::load_icon(file)
     }
 }
 
 // ---------- subscription model/capability helpers ----------
 
-pub fn resolve_protocol_label(p: &str, prov: Option<&Provider>) -> String {
+pub fn resolve_protocol_label(p: &str, prov: Option<&dyn Provider>) -> String {
     let p = p.trim();
     if p == "openai-completions" {
-        return "OpenAI Chat".into();
+        return WireProtocol::OpenAiChat.display_label().into();
     }
     if p == "openai-responses" {
-        return "OpenAI Responses".into();
+        return WireProtocol::OpenAiResponses.display_label().into();
     }
     if p == "anthropic-messages" {
-        return "Anthropic".into();
+        return WireProtocol::Anthropic.display_label().into();
     }
     if !p.is_empty() {
         return p.to_string();
     }
     match prov {
-        Some(prov) => prov.desc.supported_protocols.join(" / "),
-        None => "OpenAI Chat".into(),
+        Some(prov) => prov.descriptor().supported_protocols.join(" / "),
+        None => WireProtocol::OpenAiChat.display_label().into(),
     }
 }
 
@@ -184,29 +191,51 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
     let mut list = vec![];
     for s in &subs {
         let prov = app.provider_for(&s.provider_id);
-        let win_list: Vec<Value> = s.windows.iter().map(|w| w.to_json_value()).collect();
-        let mut metric_list = vec![];
-        if s.metrics.is_empty() {
-            if s.quota_mode == QuotaMode::Window && !s.windows.is_empty() {
-                let w = &s.windows[0];
-                metric_list.push(json!({"label": w.label, "value": format!("{}%", w.remaining_percent), "kind": "percent", "remainingPercent": w.remaining_percent}));
-            } else if !s.balance_text.is_empty() {
-                metric_list.push(json!({"label": "余额", "value": s.balance_text, "kind": "text", "remainingPercent": -1}));
-            }
-        } else {
-            metric_list = s.metrics.iter().map(|m| m.to_json_value()).collect();
-        }
-        let mut card_metrics = vec![];
-        if let Some(prov) = &prov {
-            card_metrics = prov.card_metrics(s).iter().map(|m| m.to_json_value()).collect();
-        } else if s.quota_mode != QuotaMode::None {
-            if !s.windows.is_empty() {
-                let w = &s.windows[0];
-                card_metrics.push(json!({"label": w.label, "value": format!("{}%", w.remaining_percent), "kind": "percent", "remainingPercent": w.remaining_percent}));
-            } else if !s.balance_text.is_empty() {
-                card_metrics.push(json!({"label": "可用余额", "value": s.balance_text, "kind": "text", "remainingPercent": -1}));
-            }
-        }
+        let (win_list, balance_text, metric_list, card_metrics) =
+            if let Some(ref snap) = s.quota_snapshot {
+                let proj = quota::project_snapshot(snap, s.quota_mode);
+                (
+                    proj.windows.iter().map(|w| w.to_json_value()).collect(),
+                    proj.balance_text,
+                    proj.status_metrics
+                        .iter()
+                        .map(|m| m.to_json_value())
+                        .collect(),
+                    proj.card_metrics
+                        .iter()
+                        .map(|m| m.to_json_value())
+                        .collect(),
+                )
+            } else {
+                let win_list: Vec<Value> = s.windows.iter().map(|w| w.to_json_value()).collect();
+                let mut metric_list = vec![];
+                if s.metrics.is_empty() {
+                    if s.quota_mode == QuotaMode::Window && !s.windows.is_empty() {
+                        let w = &s.windows[0];
+                        metric_list.push(json!({
+                            "label": w.label,
+                            "value": format!("{}%", w.remaining_percent),
+                            "kind": "percent",
+                            "remainingPercent": w.remaining_percent
+                        }));
+                    } else if !s.balance_text.is_empty() {
+                        metric_list.push(json!({
+                            "label": "余额",
+                            "value": s.balance_text,
+                            "kind": "text",
+                            "remainingPercent": -1
+                        }));
+                    }
+                } else {
+                    metric_list = s.metrics.iter().map(|m| m.to_json_value()).collect();
+                }
+                let card_metrics: Vec<Value> = quota::fallback_legacy_card_metrics(s)
+                    .iter()
+                    .map(|m| m.to_json_value())
+                    .collect();
+                (win_list, s.balance_text.clone(), metric_list, card_metrics)
+            };
+
         let model_list: Vec<Value> = s.models.iter().map(|m| m.to_json_value()).collect();
         let mut used_by = vec![];
         for plan in &plans {
@@ -230,7 +259,7 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
             "id": s.id,
             "providerId": s.provider_id,
             "name": s.name,
-            "glyph": prov.as_ref().map(|p| p.desc.icon_glyph.clone()).unwrap_or_else(|| "◈".into()),
+            "glyph": prov.as_ref().map(|p| p.descriptor().icon_glyph).unwrap_or_else(|| "◈".into()),
             "protocol": s.protocol,
             "endpoint": s.endpoint,
             "quotaEndpoint": s.quota_endpoint,
@@ -241,9 +270,10 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
             "isNoQuota": s.quota_mode == QuotaMode::None,
             "quotaMode": s.quota_mode.label(),
             "windows": win_list,
-            "balanceText": s.balance_text,
+            "balanceText": balance_text,
             "statusMetrics": metric_list,
             "cardMetrics": card_metrics,
+            "quotaSnapshot": s.quota_snapshot,
             "lastQuotaRefreshText": s.last_quota_refresh_text,
             "refreshIntervalMinutes": s.refresh_interval_minutes,
             "refreshMinutes": s.refresh_interval_minutes,
@@ -260,19 +290,17 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
     let subs = app.subs();
     let mut list = vec![];
     for plan in app.plans() {
-        let ag = match crate::agents::agent_by_id(&plan.agent_id) {
-            Some(a) => a,
-            None => continue,
+        let Some(agent) = crate::agents::registry().get(&plan.agent_id) else {
+            continue;
         };
+        let ag = agent.descriptor();
         let mut bindings = vec![];
         for b in &plan.bindings {
-            let mut sub_name = b.sub_id.clone();
-            for s in &subs {
-                if s.id == b.sub_id {
-                    sub_name = s.name.clone();
-                    break;
-                }
-            }
+            let sub_name = subs
+                .iter()
+                .find(|s| s.id == b.sub_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| b.sub_id.clone());
             let is_default = plan.default_binding.sub_id == b.sub_id
                 && plan.default_binding.model_id == b.model_id;
             bindings.push(json!({
@@ -282,16 +310,11 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
                 "isDefault": is_default,
             }));
         }
-        let config_path = if plan.agent_id == "claude-desktop" {
-            crate::agents::claude_desktop_primary_path_display()
-        } else {
-            ag.primary_config_path.clone()
-        };
         list.push(json!({
             "id": ag.id,
             "name": ag.display_name,
             "glyph": ag.icon_glyph,
-            "configPath": config_path,
+            "configPath": agent.display_config_path(),
             "supportsMultiProvider": ag.supports_multi_provider,
             "enabled": plan.enabled,
             "routeMode": plan.route_mode,
@@ -303,16 +326,23 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
 }
 
 pub fn provider_catalog_model() -> Vec<Value> {
-    crate::providers::all_providers()
+    providers::registry()
+        .all()
         .iter()
         .map(|p| {
+            let desc = p.descriptor();
             json!({
-                "id": p.desc.id,
-                "name": p.desc.display_name,
-                "endpoint": p.desc.default_endpoint,
-                "protocols": p.desc.supported_protocols.join(" / "),
-                "isWindowMode": p.desc.quota_mode == "window",
-                "defaultQuotaMode": p.desc.quota_mode,
+                "id": desc.id,
+                "name": desc.display_name,
+                "endpoint": desc.default_endpoint,
+                "endpointsByMode": {
+                    "window": p.default_endpoint_for_mode(QuotaMode::Window),
+                    "balance": p.default_endpoint_for_mode(QuotaMode::Balance),
+                    "none": p.default_endpoint_for_mode(QuotaMode::None),
+                },
+                "protocols": desc.supported_protocols.join(" / "),
+                "isWindowMode": desc.quota_mode == "window",
+                "defaultQuotaMode": desc.quota_mode,
             })
         })
         .collect()
@@ -320,70 +350,31 @@ pub fn provider_catalog_model() -> Vec<Value> {
 
 // ---------- quota refresh ----------
 
-pub async fn fetch_quota_for(app: &AppState, sub: &SubscriptionAccount) -> Result<SubscriptionAccount, String> {
+pub async fn fetch_quota_for(
+    app: &AppState,
+    sub: &SubscriptionAccount,
+) -> Result<SubscriptionAccount, String> {
     let provider = app
         .provider_for(&sub.provider_id)
         .ok_or_else(|| format!("未知 Provider: {}", sub.provider_id))?;
-    if sub.api_key.trim().is_empty() {
-        return Err("未配置 API Key".into());
-    }
-    let req = provider.quota_request(sub);
-    if req.url.trim().is_empty() {
-        return Err("该 Provider 未配置额度查询接口".into());
-    }
-    let client = reqwest::Client::new();
-    let mut builder = if req.post {
-        client.post(&req.url).body(req.body.clone().unwrap_or_default())
-    } else {
-        client.get(&req.url)
+
+    let ctx = QuotaFetchCtx {
+        sub,
+        client: &app.gateway.http_client,
     };
-    builder = builder.timeout(std::time::Duration::from_secs(15));
-    for (k, v) in &req.headers {
-        builder = builder.header(k, v);
-    }
-    crate::logger::info(
-        "aisub.quota",
-        &format!(
-            "Quota request: sub={} ({}) provider={} method={} url={}",
-            sub.name,
-            sub.id,
-            sub.provider_id,
-            if req.post { "POST" } else { "GET" },
-            req.url
-        ),
-    );
-    let resp = builder.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    crate::logger::info(
-        "aisub.quota",
-        &format!(
-            "Quota response: sub={} httpStatus={} body={}",
-            sub.name,
-            status.as_u16(),
-            &body.chars().take(2048).collect::<String>()
-        ),
-    );
-    if !status.is_success() {
-        let snippet: String = body.chars().take(160).collect();
-        return Err(format!("HTTP {}: {}", status.as_u16(), snippet));
-    }
-    let mut parsed = provider.parse_quota(&body);
-    if !parsed.ok && parsed.error == "未识别的额度响应结构" {
-        parsed.error = format!("未识别的额度响应: {}", body.chars().take(120).collect::<String>());
-    }
-    if !parsed.ok {
-        return Err(parsed.error);
-    }
+    let snapshot = provider.fetch_quota(&ctx).await?;
+    let proj = quota::project_snapshot(&snapshot, sub.quota_mode);
+
     let mut updated = sub.clone();
-    updated.windows = parsed.windows;
-    updated.balance_text = parsed.balance_text;
-    updated.metrics = parsed.metrics;
+    updated.windows = proj.windows;
+    updated.balance_text = proj.balance_text;
+    updated.metrics = proj.status_metrics;
+    updated.quota_snapshot = Some(snapshot);
     updated.last_quota_refresh_text = chrono::Local::now().format("%m-%d %H:%M").to_string();
+
     if let Ok(db) = app.db.lock() {
         let _ = db.save_subscription(&updated);
     }
-    // Reflect in router state.
     if let Ok(mut r) = app.router.write() {
         if let Some(s) = r.subs.iter_mut().find(|s| s.id == updated.id) {
             *s = updated.clone();
@@ -396,22 +387,21 @@ pub async fn fetch_quota_for(app: &AppState, sub: &SubscriptionAccount) -> Resul
 // ---------- remote model list ----------
 
 pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<String>, String> {
-    if sub.endpoint.trim().is_empty() || sub.api_key.trim().is_empty() {
+    let base = providers::registry()
+        .get(&sub.provider_id)
+        .map(|p| p.resolve_endpoint(sub, WireProtocol::OpenAiChat))
+        .unwrap_or_else(|| sub.endpoint.trim().trim_end_matches('/').to_string());
+    if base.is_empty() || sub.api_key.trim().is_empty() {
         return Err("请先配置 Endpoint 与 API Key".into());
     }
-    let mut url = sub.endpoint.trim_end_matches('/').to_string();
-    if url.ends_with("/v1") {
-        url = format!("{}/models", url);
-    } else {
-        url = format!("{}/models", url);
-    }
+    let url = format!("{}/models", base.trim_end_matches('/'));
     let client = reqwest::Client::new();
     let resp = client
         .get(&url)
         .header("Accept", "application/json")
         .header(
             "Authorization",
-            format!("Bearer {}", crate::providers::strip_bearer(&sub.api_key)),
+            format!("Bearer {}", providers::strip_bearer(&sub.api_key)),
         )
         .timeout(std::time::Duration::from_secs(15))
         .send()
@@ -442,6 +432,7 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<String
 
 // ---------- subscription save/delete ----------
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_subscription(
     app: &AppState,
     sub_id: &str,
@@ -458,6 +449,7 @@ pub fn save_subscription(
     show_in_floating: bool,
 ) -> (Option<String>, String) {
     let prov = app.provider_for(provider_id);
+    let prov_desc = prov.as_ref().map(|p| p.descriptor());
     let resolved_mode = QuotaMode::from_str(quota_mode_str);
     let resolved_mode = if quota_mode_str == "window"
         || quota_mode_str == "balance"
@@ -465,27 +457,45 @@ pub fn save_subscription(
     {
         resolved_mode
     } else {
-        prov.as_ref()
-            .map(|p| QuotaMode::from_str(&p.desc.quota_mode))
+        prov_desc
+            .as_ref()
+            .map(|d| QuotaMode::from_str(&d.quota_mode))
             .unwrap_or(QuotaMode::Balance)
     };
-    let protocol = resolve_protocol_label(protocol_str, prov.as_ref());
+    let protocol = resolve_protocol_label(protocol_str, prov.as_deref());
 
     let mut subs = app.subs();
     let existing_idx = subs.iter().position(|s| s.id == sub_id);
     let (saved_id, toast) = match existing_idx {
         Some(idx) => {
             let s = &mut subs[idx];
+            let prev_mode = s.quota_mode;
             s.provider_id = provider_id.to_string();
             s.name = if name.trim().is_empty() {
-                prov.as_ref().map(|p| p.desc.display_name.clone()).unwrap_or_else(|| provider_id.into())
+                prov_desc
+                    .as_ref()
+                    .map(|d| d.display_name.clone())
+                    .unwrap_or_else(|| provider_id.into())
             } else {
                 name.trim().to_string()
             };
             if !protocol_str.trim().is_empty() {
                 s.protocol = protocol.clone();
             }
-            s.endpoint = endpoint.trim().to_string();
+            let trimmed_ep = endpoint.trim().to_string();
+            s.endpoint = if let Some(p) = prov.as_ref() {
+                let old_default = p.default_endpoint_for_mode(prev_mode);
+                let new_default = p.default_endpoint_for_mode(resolved_mode);
+                if trimmed_ep.is_empty()
+                    || (prev_mode != resolved_mode && trimmed_ep == old_default && !new_default.is_empty())
+                {
+                    new_default
+                } else {
+                    trimmed_ep
+                }
+            } else {
+                trimmed_ep
+            };
             s.quota_endpoint = quota_endpoint.trim().to_string();
             s.api_key = api_key.trim().to_string();
             s.team_id = team_id.trim().to_string();
@@ -510,13 +520,18 @@ pub fn save_subscription(
             acc.id = id.clone();
             acc.provider_id = provider_id.to_string();
             acc.name = if name.trim().is_empty() {
-                prov.as_ref().map(|p| p.desc.display_name.clone()).unwrap_or_else(|| provider_id.into())
+                prov_desc
+                    .as_ref()
+                    .map(|d| d.display_name.clone())
+                    .unwrap_or_else(|| provider_id.into())
             } else {
                 name.trim().to_string()
             };
             acc.protocol = protocol;
             acc.endpoint = if endpoint.trim().is_empty() {
-                prov.as_ref().map(|p| p.desc.default_endpoint.clone()).unwrap_or_default()
+                prov.as_ref()
+                    .map(|p| p.default_endpoint_for_mode(resolved_mode))
+                    .unwrap_or_default()
             } else {
                 endpoint.trim().to_string()
             };
@@ -597,13 +612,4 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
         r.plans = plans;
     }
     format!("已删除订阅「{}」", name)
-}
-
-pub fn new_api_key_masked(key: &str) -> String {
-    crypto::mask_secret(key)
-}
-
-#[allow(dead_code)]
-pub fn _unused(_: &str) -> String {
-    expand_home("~/").display().to_string()
 }

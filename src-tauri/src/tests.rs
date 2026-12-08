@@ -1,0 +1,1004 @@
+use crate::agents;
+use crate::gateway::http::try_decode_chunked;
+use crate::gateway::router::resolve_route;
+use crate::icons;
+use crate::model::*;
+use crate::protocol::{self, codec_for, SseParser};
+use crate::providers::{self, UpstreamBuildCtx};
+use crate::quota::{self, AccountQuotaStatus, BalanceKind, ResetSchedule, WindowPeriod};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+// =========================================================================
+// 1. Provider Registry & Unified QuotaSnapshot Tests
+// =========================================================================
+
+#[test]
+fn provider_registry_has_unique_ids_and_valid_icons() {
+    let reg = providers::registry();
+    let all = reg.all();
+    assert!(all.len() >= 9, "expected all built-in providers");
+    let mut ids = HashSet::new();
+    for p in all {
+        assert!(ids.insert(p.id().to_string()), "duplicate provider id {}", p.id());
+        assert!(
+            icons::load_icon(p.icon_file()).is_some(),
+            "missing icon {} for provider {}",
+            p.icon_file(),
+            p.id()
+        );
+        assert!(reg.get(p.id()).is_some());
+    }
+}
+
+#[test]
+fn deepseek_quota_snapshot_multi_currency_and_projection() {
+    let prov = providers::registry().get("deepseek").unwrap();
+    let body = r#"{
+        "is_available": false,
+        "balance_infos": [
+            {"currency": "USD", "total_balance": "0.00", "topped_up_balance": "0.00", "granted_balance": "0.00"},
+            {"currency": "CNY", "total_balance": "42.50", "topped_up_balance": "30.00", "granted_balance": "12.50"}
+        ]
+    }"#;
+    let snap = prov.parse_quota_response(200, body).unwrap();
+    assert_eq!(snap.balances.len(), 2);
+    assert_eq!(snap.status, AccountQuotaStatus::Disabled { reason: "不可用".into() });
+    // CNY should be ordered before USD
+    assert_eq!(snap.balances[0].primary_text(), "¥42.50");
+    assert_eq!(snap.balances[0].components.len(), 2);
+
+    let proj = quota::project_snapshot(&snap, QuotaMode::Balance);
+    assert_eq!(proj.balance_text, "¥42.50 · $0.00");
+    // Card metrics prefer non-zero currency + disabled status
+    assert_eq!(proj.card_metrics[0].value, "¥42.50");
+    assert_eq!(proj.card_metrics[1].label, "状态");
+}
+
+#[test]
+fn glm_quota_snapshot_preserves_periods_and_epoch_ms() {
+    let prov = providers::registry().get("glm").unwrap();
+    let body = r#"{
+        "code": 200,
+        "success": true,
+        "data": {
+            "level": "Pro",
+            "limits": [
+                {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 25, "usage": 1000000, "currentValue": 250000, "nextResetTime": 1790000000000},
+                {"type": "TIME_LIMIT", "unit": 6, "number": 1, "percentage": 40, "nextResetTime": 1790500000000}
+            ]
+        }
+    }"#;
+    let snap = prov.parse_quota_response(200, body).unwrap();
+    assert_eq!(snap.plan.as_ref().unwrap().name, "Pro");
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].period, WindowPeriod::FiveHour);
+    assert_eq!(snap.windows[0].remaining_percent, 75);
+    assert_eq!(snap.windows[0].reset, ResetSchedule::AtEpochMs(1790000000000));
+    assert_eq!(snap.windows[1].period, WindowPeriod::Weekly);
+    assert_eq!(snap.windows[1].remaining_percent, 60);
+
+    let proj = quota::project_snapshot(&snap, QuotaMode::Window);
+    assert_eq!(proj.windows[0].period_key.as_deref(), Some("5h"));
+    assert_eq!(proj.windows[0].reset_at_ms, Some(1790000000000));
+    assert_eq!(proj.windows[1].period_key.as_deref(), Some("weekly"));
+}
+
+#[test]
+fn command_hybrid_windows_and_credits_snapshot() {
+    let prov = providers::registry().get("command").unwrap();
+    let body = r#"{
+        "windowLimits": {
+            "fiveHour": {"used": 5.0, "cap": 20.0, "exceeded": false, "resetAt": "2026-12-08T20:00:00Z"},
+            "weekly": {"used": 25.0, "cap": 100.0, "exceeded": false, "resetAt": 1796800000}
+        },
+        "credits": {"monthlyCredits": 50.0, "purchasedCredits": 10.0, "freeCredits": 5.0, "belowThreshold": true},
+        "sandboxMinutes": {"usedMinutes": 12, "limitMinutes": 60, "overageUsd": 0}
+    }"#;
+    let snap = prov.parse_quota_response(200, body).unwrap();
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].period, WindowPeriod::FiveHour);
+    assert_eq!(snap.windows[0].remaining_percent, 75);
+    assert!(snap.windows[0].reset.epoch_ms().is_some());
+    assert_eq!(snap.balances.len(), 1);
+    assert_eq!(snap.balances[0].primary_text(), "$50.00");
+    assert_eq!(snap.balances[0].components.len(), 2);
+
+    let proj = quota::project_snapshot(&snap, QuotaMode::Window);
+    // Hybrid card displays both monthly balance and 5h window usage
+    assert_eq!(proj.card_metrics.len(), 2);
+    assert_eq!(proj.card_metrics[0].label, "月度剩余");
+    assert_eq!(proj.card_metrics[1].label, "5小时已用");
+}
+
+#[test]
+fn minimax_primary_and_scoped_video_windows() {
+    let prov = providers::registry().get("minimax").unwrap();
+    let body = r#"{
+        "model_remains": [
+            {"model_name": "video", "start_time": 1000, "end_time": 2000, "current_interval_total_count": 10, "current_interval_usage_count": 3},
+            {"model_name": "general", "start_time": 1000, "end_time": 2000, "current_interval_total_count": 100, "current_interval_usage_count": 20, "current_weekly_total_count": 500, "current_weekly_usage_count": 50}
+        ]
+    }"#;
+    let snap = prov.parse_quota_response(200, body).unwrap();
+    assert_eq!(snap.primary_windows().len(), 2);
+    assert_eq!(snap.primary_windows()[0].remaining_percent, 80);
+    assert_eq!(snap.scoped_windows().len(), 1);
+    assert_eq!(snap.scoped_windows()[0].scope.as_deref(), Some("视频额度"));
+}
+
+#[test]
+fn stepfun_plan_usage_and_balance_modes() {
+    let prov = providers::registry().get("stepfun").unwrap();
+    let plan_body = r#"{
+        "schema_version": 1,
+        "plan": {"name": "StepPro", "subscription": {"expires_at_ms": 1800000000000}},
+        "quota": {
+            "allowed": false,
+            "reason": "5h limit reached",
+            "windows": [{"type": "5h", "used_percent": 100, "resets_at_ms": 1796800000000}],
+            "credit_buckets": [{"type": "subscription", "total": 100000, "remaining": 60000}]
+        }
+    }"#;
+    let snap = prov.parse_quota_response(200, plan_body).unwrap();
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].period, WindowPeriod::FiveHour);
+    assert_eq!(snap.windows[0].remaining_percent, 0);
+    assert_eq!(snap.windows[1].period, WindowPeriod::Monthly);
+    assert_eq!(snap.windows[1].remaining_percent, 60);
+    assert!(matches!(snap.status, AccountQuotaStatus::Limited { .. }));
+    assert!(snap.extras.is_empty(), "single subscription bucket should not duplicate monthly usage");
+
+    let bal_body = r#"{"data": {"total_cash_balance": 15.5, "total_voucher_balance": 4.5}}"#;
+    let bal_snap = prov.parse_quota_response(200, bal_body).unwrap();
+    assert_eq!(bal_snap.balances.len(), 1);
+    assert_eq!(bal_snap.balances[0].primary_text(), "¥20.00");
+
+    let custom = providers::registry().get("custom").unwrap();
+    let newapi_body = r#"{"code":true,"data":{"expires_at":0,"name":"Reasonix-0xEC","object":"token_usage","total_available":0,"total_granted":23405,"total_used":156410,"unlimited_quota":true},"message":"ok"}"#;
+    let newapi_snap = custom.parse_quota_response(200, newapi_body).unwrap();
+    assert_eq!(newapi_snap.balances.len(), 1);
+    assert!(matches!(newapi_snap.balances[0].kind, BalanceKind::Unlimited));
+    assert_eq!(newapi_snap.extras.len(), 3);
+}
+
+#[test]
+fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
+    // 1. StepFun: Window (Step Plan) vs Balance (Pay-as-you-go)
+    let sf = providers::registry().get("stepfun").unwrap();
+    let sf_window = SubscriptionAccount {
+        id: "sf_w".into(),
+        provider_id: "stepfun".into(),
+        quota_mode: QuotaMode::Window,
+        endpoint: "https://api.stepfun.com/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(sf.resolve_endpoint(&sf_window, WireProtocol::OpenAiChat), "https://api.stepfun.com/step_plan/v1");
+    assert_eq!(sf.resolve_endpoint(&sf_window, WireProtocol::Anthropic), "https://api.stepfun.com/step_plan");
+    assert_eq!(sf.resolve_upstream_protocol(&sf_window, WireProtocol::Anthropic, "step-3.7-flash"), WireProtocol::Anthropic);
+    assert_eq!(sf.resolve_upstream_protocol(&sf_window, WireProtocol::OpenAiResponses, "step-3.7-flash"), WireProtocol::OpenAiResponses);
+    assert!(sf.build_quota_request(&sf_window).unwrap().url.contains("/step_plan/v1/usage"));
+
+    let sf_balance = SubscriptionAccount {
+        id: "sf_b".into(),
+        provider_id: "stepfun".into(),
+        quota_mode: QuotaMode::Balance,
+        endpoint: "https://api.stepfun.com/step_plan/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(sf.resolve_endpoint(&sf_balance, WireProtocol::OpenAiChat), "https://api.stepfun.com/v1");
+    assert_eq!(sf.resolve_upstream_protocol(&sf_balance, WireProtocol::Anthropic, "step-2-16k"), WireProtocol::OpenAiChat);
+    assert!(sf.build_quota_request(&sf_balance).unwrap().url.contains("/v1/accounts"));
+
+    // 2. GLM: Coding Plan vs Pay-as-you-go PaaS
+    let glm = providers::registry().get("glm").unwrap();
+    let glm_window = SubscriptionAccount {
+        id: "glm_w".into(),
+        provider_id: "glm".into(),
+        quota_mode: QuotaMode::Window,
+        endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
+        ..Default::default()
+    };
+    assert_eq!(glm.resolve_endpoint(&glm_window, WireProtocol::OpenAiChat), "https://open.bigmodel.cn/api/coding/paas/v4");
+    assert_eq!(glm.resolve_endpoint(&glm_window, WireProtocol::Anthropic), "https://open.bigmodel.cn/api/anthropic");
+
+    let glm_balance = SubscriptionAccount {
+        id: "glm_b".into(),
+        provider_id: "glm".into(),
+        quota_mode: QuotaMode::Balance,
+        endpoint: "https://open.bigmodel.cn/api/coding/paas/v4".into(),
+        ..Default::default()
+    };
+    assert_eq!(glm.resolve_endpoint(&glm_balance, WireProtocol::OpenAiChat), "https://open.bigmodel.cn/api/paas/v4");
+
+    // 3. MiMo: Token Plan vs Balance
+    let mimo = providers::registry().get("mimo").unwrap();
+    let mimo_window = SubscriptionAccount {
+        id: "mimo_w".into(),
+        provider_id: "mimo".into(),
+        quota_mode: QuotaMode::Window,
+        endpoint: "https://api.xiaomimimo.com/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(mimo.resolve_endpoint(&mimo_window, WireProtocol::OpenAiChat), "https://token-plan-cn.xiaomimimo.com/v1");
+    assert!(mimo.build_quota_request(&mimo_window).unwrap().url.contains("token-plan-cn.xiaomimimo.com"));
+
+    let mimo_balance = SubscriptionAccount {
+        id: "mimo_b".into(),
+        provider_id: "mimo".into(),
+        quota_mode: QuotaMode::Balance,
+        endpoint: "https://token-plan-cn.xiaomimimo.com/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(mimo.resolve_endpoint(&mimo_balance, WireProtocol::OpenAiChat), "https://api.xiaomimimo.com/v1");
+    assert!(mimo.build_quota_request(&mimo_balance).unwrap().url.contains("api.xiaomimimo.com/v1/platform/balance"));
+}
+
+#[test]
+fn mimo_token_plan_and_grok_prepaid_balance() {
+    let mimo = providers::registry().get("mimo").unwrap();
+    let mimo_body = r#"{"data": {"quota": {"total_credits": 100, "used_credits": 35}}}"#;
+    let snap = mimo.parse_quota_response(200, mimo_body).unwrap();
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].period, WindowPeriod::Monthly);
+    assert_eq!(snap.windows[0].remaining_percent, 65);
+    assert_eq!(snap.windows[0].reset, ResetSchedule::EndOfMonth);
+
+    let grok = providers::registry().get("grok").unwrap();
+    let grok_body = r#"{"total": {"val": -2500}, "changes": [{"change_origin": "PURCHASE", "amount": {"val": -1000}}]}"#;
+    let gsnap = grok.parse_quota_response(200, grok_body).unwrap();
+    assert_eq!(gsnap.balances.len(), 1);
+    assert!(matches!(
+        gsnap.balances[0].kind,
+        BalanceKind::Available { amount } if (amount - 25.0).abs() < 0.01
+    ));
+}
+
+#[test]
+fn opencode_vendor_headers_endpoint_and_cost_extraction() {
+    let prov = providers::registry().get("opencode").unwrap();
+    let sub = SubscriptionAccount {
+        id: "oc_1".into(),
+        provider_id: "opencode".into(),
+        name: "OpenCode Go".into(),
+        endpoint: "https://opencode.ai/zen/go/v1".into(),
+        api_key: "sk-test-key".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        prov.resolve_endpoint(&sub, WireProtocol::Anthropic),
+        "https://opencode.ai/inference/go/anthropic"
+    );
+    let req = prov.build_upstream_request(&UpstreamBuildCtx {
+        sub: &sub,
+        client_headers: &[],
+        session_id: "ses_abc123",
+        upstream_path: "/v1/chat/completions",
+        body: b"{}",
+        upstream_protocol: WireProtocol::OpenAiChat,
+    });
+    assert!(req.headers.iter().any(|(k, v)| k == "x-opencode-session" && v == "ses_abc123"));
+    assert!(req.headers.iter().any(|(k, v)| k == "x-opencode-client" && v == "cli"));
+    assert_eq!(
+        prov.extract_vendor_cost(&json!({"opencode": {"list_cost": 0.042}})),
+        Some(0.042)
+    );
+}
+
+// =========================================================================
+// 2. Agent Registry & Gateway Routing Tests
+// =========================================================================
+
+#[test]
+fn agent_registry_has_unique_ids_valid_icons_and_quirks() {
+    let reg = agents::registry();
+    let all = reg.all();
+    assert!(all.len() >= 6);
+    let mut ids = HashSet::new();
+    for a in all {
+        assert!(ids.insert(a.id().to_string()), "duplicate agent id {}", a.id());
+        assert!(
+            icons::load_icon(a.icon_file()).is_some(),
+            "missing icon {} for agent {}",
+            a.icon_file(),
+            a.id()
+        );
+    }
+
+    let cd = reg.get("claude-desktop").unwrap();
+    assert_eq!(cd.default_ingress_protocol(), WireProtocol::Anthropic);
+    assert_eq!(cd.public_model_id(0, "deepseek-chat"), "claude-sonnet-4-5");
+    assert_eq!(cd.public_model_id(0, "claude-opus-4"), "claude-opus-4");
+    assert_eq!(cd.normalize_incoming_model("claude-sonnet-4-5[1m]"), "claude-sonnet-4-5");
+
+    let codex = reg.get("codex").unwrap();
+    assert_eq!(codex.default_ingress_protocol(), WireProtocol::OpenAiResponses);
+
+    let oc = reg.get("opencode").unwrap();
+    let headers = vec![
+        ("x-session-id".into(), "generic_ses".into()),
+        ("x-opencode-session".into(), "oc_ses_999".into()),
+    ];
+    assert_eq!(
+        oc.extract_session_id(&headers, &json!({})),
+        Some("oc_ses_999".into())
+    );
+}
+
+#[test]
+fn router_resolves_claude_desktop_alias_with_1m_suffix() {
+    let sub = SubscriptionAccount {
+        id: "sub_ds".into(),
+        provider_id: "deepseek".into(),
+        name: "DS".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_ds".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding::default(),
+    };
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let route = resolve_route(&[sub], &[plan], cd.as_ref(), "claude-desktop", "claude-sonnet-4-5[1m]");
+    assert!(route.found);
+    assert_eq!(route.model_id, "deepseek-chat");
+    assert_eq!(route.provider.unwrap().id(), "deepseek");
+}
+
+// =========================================================================
+// 3. Protocol IR & Bidirectional Codecs (3x3 Request / Response / Stream)
+// =========================================================================
+
+#[test]
+fn codec_openai_chat_to_anthropic_and_back_with_tools_and_images() {
+    let chat = codec_for(WireProtocol::OpenAiChat);
+    let anth = codec_for(WireProtocol::Anthropic);
+
+    let chat_req = json!({
+        "model": "claude-sonnet-4",
+        "stream": true,
+        "max_tokens": 2048,
+        "reasoning_effort": "medium",
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Inspect this image"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+            ]},
+            {"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"README.md\"}"}
+            }]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "Hello world"}
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
+            }
+        }],
+        "tool_choice": "auto"
+    });
+
+    let ir = chat.decode_request(&chat_req).unwrap();
+    assert_eq!(ir.system.len(), 1);
+    assert_eq!(ir.tools.len(), 1);
+    assert_eq!(ir.messages.len(), 3);
+
+    let anth_req = anth.encode_request(&ir).unwrap();
+    assert_eq!(anth_req["system"], "You are helpful.");
+    assert_eq!(anth_req["thinking"]["type"], "enabled");
+    assert_eq!(anth_req["thinking"]["budget_tokens"], 8192);
+    assert!(anth_req["max_tokens"].as_i64().unwrap() > 8192);
+    assert_eq!(anth_req["tools"][0]["name"], "read_file");
+    assert!(anth_req["tools"][0]["input_schema"].is_object());
+
+    // Non-streaming Anthropic response -> Canonical -> OpenAI Chat response
+    let anth_resp = json!({
+        "id": "msg_123",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4",
+        "content": [
+            {"type": "thinking", "thinking": "Let me check...", "signature": "sig_xyz"},
+            {"type": "text", "text": "Done!"},
+            {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a.rs"}}
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 100, "output_tokens": 40, "cache_read_input_tokens": 20}
+    });
+    let ir_resp = anth.decode_response(&anth_resp).unwrap();
+    let chat_resp = chat.encode_response(&ir_resp).unwrap();
+    assert_eq!(chat_resp["choices"][0]["message"]["content"], "Done!");
+    assert_eq!(chat_resp["choices"][0]["message"]["reasoning_content"], "Let me check...");
+    assert_eq!(chat_resp["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read_file");
+    assert_eq!(chat_resp["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(chat_resp["usage"]["prompt_tokens"], 120);
+    assert_eq!(chat_resp["usage"]["completion_tokens"], 40);
+}
+
+#[test]
+fn codec_openai_responses_to_anthropic_and_back() {
+    let responses = codec_for(WireProtocol::OpenAiResponses);
+    let anth = codec_for(WireProtocol::Anthropic);
+
+    let resp_req = json!({
+        "model": "gpt-5-codex",
+        "instructions": "Be concise.",
+        "stream": false,
+        "max_output_tokens": 4096,
+        "reasoning": {"effort": "high"},
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run tests"}]},
+            {"type": "function_call", "call_id": "fc_1", "name": "shell", "arguments": "{\"cmd\":\"cargo test\"}"},
+            {"type": "function_call_output", "call_id": "fc_1", "output": "ok"}
+        ],
+        "tools": [
+            {"type": "function", "name": "shell", "description": "Run shell", "parameters": {"type": "object"}}
+        ]
+    });
+
+    let ir = responses.decode_request(&resp_req).unwrap();
+    assert_eq!(ir.system[0].text, "Be concise.");
+    assert_eq!(ir.tools[0].name, "shell");
+
+    let anth_req = anth.encode_request(&ir).unwrap();
+    assert_eq!(anth_req["system"], "Be concise.");
+    assert_eq!(anth_req["tools"][0]["name"], "shell");
+    assert_eq!(anth_req["messages"][1]["content"][0]["type"], "tool_use");
+    assert_eq!(anth_req["messages"][2]["content"][0]["type"], "tool_result");
+
+    // Reject stateful previous_response_id on cross-protocol decode
+    let stateful_err = responses.decode_request(&json!({
+        "model": "gpt-5",
+        "previous_response_id": "resp_prev_123",
+        "input": "continue"
+    }));
+    assert!(stateful_err.is_err());
+    assert_eq!(stateful_err.unwrap_err().status, 400);
+}
+
+#[test]
+fn passthrough_fast_path_preserves_vendor_extensions_losslessly() {
+    let anth = codec_for(WireProtocol::Anthropic);
+    let mut raw = json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 8192,
+        "thinking": {"type": "enabled", "budget_tokens": 4096},
+        "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}],
+        "custom_beta_field": {"keep": true}
+    });
+    let modified = anth.patch_passthrough_request(&mut raw, "claude-sonnet-4", Some(16000));
+    assert!(modified);
+    assert_eq!(raw["model"], "claude-sonnet-4");
+    assert_eq!(raw["system"][0]["cache_control"]["ttl"], "1h");
+    assert_eq!(raw["custom_beta_field"]["keep"], true);
+
+    let responses = codec_for(WireProtocol::OpenAiResponses);
+    let mut raw_resp = json!({
+        "model": "gpt-5-codex",
+        "previous_response_id": "resp_prev_999",
+        "reasoning": {"effort": "high", "encrypted_content": "enc_abc"},
+        "input": "next step"
+    });
+    let mod_resp = responses.patch_passthrough_request(&mut raw_resp, "gpt-5-codex", None);
+    assert!(!mod_resp);
+    assert_eq!(raw_resp["previous_response_id"], "resp_prev_999");
+    assert_eq!(raw_resp["reasoning"]["encrypted_content"], "enc_abc");
+}
+
+fn pipe_sse(
+    from: WireProtocol,
+    to: WireProtocol,
+    model: &str,
+    raw_sse: &[u8],
+) -> String {
+    let mut parser = SseParser::default();
+    let mut dec = codec_for(from).create_stream_decoder(model);
+    let mut enc = codec_for(to).create_stream_encoder(model);
+    let mut out = Vec::new();
+    // Feed in tiny 13-byte slices to stress-test chunk boundary handling!
+    for slice in raw_sse.chunks(13) {
+        for (ev, data) in parser.push_bytes(slice) {
+            for ce in dec.push_sse_event(ev.as_deref(), &data) {
+                for frame in enc.encode_event(&ce) {
+                    out.extend_from_slice(&frame);
+                }
+            }
+        }
+    }
+    for (ev, data) in parser.flush() {
+        for ce in dec.push_sse_event(ev.as_deref(), &data) {
+            for frame in enc.encode_event(&ce) {
+                out.extend_from_slice(&frame);
+            }
+        }
+    }
+    for ce in dec.finish() {
+        for frame in enc.encode_event(&ce) {
+            out.extend_from_slice(&frame);
+        }
+    }
+    for frame in enc.finish() {
+        out.extend_from_slice(&frame);
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn streaming_cross_protocol_all_pairs() {
+    let chat_sse = concat!(
+        "data: {\"id\":\"chatcmpl_1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"hmm \"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ls\",\"arguments\":\"{\\\"dir\\\":\"}}]}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"id\":\"chatcmpl_1\",\"model\":\"m1\",\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":25}}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    // 1. OpenAI Chat SSE -> Anthropic SSE
+    let to_anth = pipe_sse(WireProtocol::OpenAiChat, WireProtocol::Anthropic, "m1", chat_sse.as_bytes());
+    assert!(to_anth.contains("event: message_start"));
+    assert!(to_anth.contains("\"thinking_delta\""));
+    assert!(to_anth.contains("\"text_delta\""));
+    assert!(to_anth.contains("\"type\":\"tool_use\""));
+    assert!(to_anth.contains("\"input_json_delta\""));
+    assert!(to_anth.contains("\"stop_reason\":\"tool_use\""));
+    assert!(to_anth.contains("event: message_stop"));
+
+    // 2. Anthropic SSE -> OpenAI Responses SSE (e.g. Codex client talking to Anthropic provider)
+    let to_resp = pipe_sse(WireProtocol::Anthropic, WireProtocol::OpenAiResponses, "m1", to_anth.as_bytes());
+    assert!(to_resp.contains("event: response.created"));
+    assert!(to_resp.contains("event: response.reasoning_summary_text.delta"));
+    assert!(to_resp.contains("event: response.output_text.delta"));
+    assert!(to_resp.contains("event: response.function_call_arguments.delta"));
+    assert!(to_resp.contains("event: response.completed"));
+
+    // 3. OpenAI Responses SSE -> OpenAI Chat SSE (full 3-protocol round-trip!)
+    let back_to_chat = pipe_sse(WireProtocol::OpenAiResponses, WireProtocol::OpenAiChat, "m1", to_resp.as_bytes());
+    assert!(back_to_chat.contains("\"reasoning_content\":\"hmm \""));
+    assert!(back_to_chat.contains("\"content\":\"Hello \""));
+    assert!(back_to_chat.contains("\"name\":\"ls\""));
+    assert!(back_to_chat.contains("\"finish_reason\":\"tool_calls\""));
+    assert!(back_to_chat.contains("data: [DONE]"));
+
+    // 4. OpenAI Responses SSE -> Anthropic SSE
+    let resp_to_anth = pipe_sse(WireProtocol::OpenAiResponses, WireProtocol::Anthropic, "m1", to_resp.as_bytes());
+    assert!(resp_to_anth.contains("event: message_start"));
+    assert!(resp_to_anth.contains("\"thinking_delta\""));
+    assert!(resp_to_anth.contains("\"text_delta\""));
+    assert!(resp_to_anth.contains("\"stop_reason\":\"tool_use\""));
+    assert!(resp_to_anth.contains("event: message_stop"));
+
+    // 5. OpenAI Chat SSE -> OpenAI Responses SSE
+    let chat_to_resp = pipe_sse(WireProtocol::OpenAiChat, WireProtocol::OpenAiResponses, "m1", chat_sse.as_bytes());
+    assert!(chat_to_resp.contains("event: response.output_text.delta"));
+    assert!(chat_to_resp.contains("event: response.completed"));
+}
+
+#[test]
+fn http_chunked_request_body_decoder_handles_multi_chunk() {
+    let chunked = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    let decoded = try_decode_chunked(chunked).unwrap();
+    assert_eq!(decoded, b"hello world");
+
+    // Incomplete chunked body returns None
+    assert!(try_decode_chunked(b"5\r\nhel").is_none());
+}
+
+#[test]
+fn vendor_cost_extraction_works_through_protocol_usage_parser() {
+    let prov = providers::registry().get("opencode").unwrap();
+    let payload = br#"{"usage":{"prompt_tokens":1000,"completion_tokens":500,"opencode":{"list_cost":0.1234}}}"#;
+    let extractor = |u: &Value| prov.extract_vendor_cost(u);
+    let usage = protocol::extract_usage_with_vendor(payload, Some(&extractor));
+    assert_eq!(usage.input_tokens, 1000);
+    assert_eq!(usage.output_tokens, 500);
+    assert!((usage.upstream_cost - 0.1234).abs() < 1e-6);
+}
+
+// =========================================================================
+// 4. End-to-End Local HTTP Gateway Integration Tests
+// =========================================================================
+
+async fn start_mock_upstream(
+    response_status: &'static str,
+    content_type: &'static str,
+    response_body: String,
+) -> (
+    u16,
+    tokio::sync::oneshot::Receiver<(String, String)>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut header_end = None;
+        let mut cl = 0usize;
+        loop {
+            let mut tmp = [0u8; 4096];
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    for l in head.split('\n') {
+                        if let Some(rest) = l.trim().to_lowercase().strip_prefix("content-length:") {
+                            cl = rest.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            if let Some(pos) = header_end {
+                if buf.len() >= pos + 4 + cl {
+                    break;
+                }
+            }
+        }
+        let pos = header_end.unwrap_or(0);
+        let req_head = String::from_utf8_lossy(&buf[..pos]).to_string();
+        let req_body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
+        let _ = tx.send((req_head, req_body));
+
+        let resp = format!(
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_status,
+            content_type,
+            response_body.len(),
+            response_body
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+    (port, rx)
+}
+
+async fn send_to_gateway_pipeline(
+    app: crate::state::AppState,
+    raw_http: &[u8],
+) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app_clone = app.clone();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = crate::gateway::http::read_http_request(&mut sock).await.unwrap();
+        crate::gateway::pipeline::handle_request(
+            sock,
+            req,
+            app_clone.clone(),
+            app_clone.models_dev.clone(),
+            app_clone.gateway.http_client.clone(),
+        )
+        .await;
+    });
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(raw_http).await.unwrap();
+    client.flush().await.unwrap();
+    let mut out = Vec::new();
+    client.read_to_end(&mut out).await.unwrap();
+    let _ = server.await;
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[tokio::test]
+async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
+    let anth_reply = json!({
+        "id": "msg_e2e_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4",
+        "content": [{"type": "text", "text": "Hello from Anthropic"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 12, "output_tokens": 8}
+    })
+    .to_string();
+    let (up_port, up_rx) = start_mock_upstream("200 OK", "application/json", anth_reply).await;
+
+    let sub = SubscriptionAccount {
+        id: "sub_anth".into(),
+        provider_id: "custom".into(),
+        name: "Custom Anth".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", up_port),
+        api_key: "sk-anth-secret".into(),
+        models: vec![ModelSpec::new("claude-sonnet-4", 200, 16, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "codex".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_anth".into(),
+            model_id: "claude-sonnet-4".into(),
+        }],
+        default_binding: AgentBinding::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    let body = json!({
+        "model": "claude-sonnet-4",
+        "instructions": "Be brief",
+        "input": "Say hi",
+        "stream": false
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/codex/v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    let (up_head, up_body) = up_rx.await.unwrap();
+
+    // Upstream received translated Anthropic `/v1/messages` request!
+    assert!(up_head.starts_with("POST /v1/messages "));
+    assert!(up_head.to_lowercase().contains("x-api-key: sk-anth-secret"));
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up_json["system"], "Be brief");
+    assert_eq!(up_json["messages"][0]["role"], "user");
+
+    // Client received translated OpenAI Responses JSON!
+    let resp_body = resp_text.split("\r\n\r\n").nth(1).unwrap();
+    let resp_json: Value = serde_json::from_str(resp_body).unwrap();
+    assert_eq!(resp_json["object"], "response");
+    assert_eq!(resp_json["status"], "completed");
+    assert_eq!(resp_json["output"][0]["content"][0]["text"], "Hello from Anthropic");
+}
+
+#[tokio::test]
+async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
+    let chat_sse = concat!(
+        "data: {\"id\":\"chat_e2e\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\n",
+        "data: {\"id\":\"chat_e2e\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"there!\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"chat_e2e\",\"model\":\"deepseek-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .to_string();
+    let (up_port, up_rx) = start_mock_upstream("200 OK", "text/event-stream", chat_sse).await;
+
+    let sub = SubscriptionAccount {
+        id: "sub_sf".into(),
+        provider_id: "stepfun".into(), // OpenAI Chat only
+        name: "StepFun".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-sf-key".into(),
+        models: vec![ModelSpec::new("step-2-16k", 16, 4, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_sf".into(),
+            model_id: "step-2-16k".into(),
+        }],
+        default_binding: AgentBinding::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    let body = json!({
+        "model": "step-2-16k",
+        "max_tokens": 512,
+        "stream": true,
+        "messages": [{"role": "user", "content": "hello"}]
+    })
+    .to_string();
+    // Also test chunked incoming HTTP request body!
+    let raw_req = format!(
+        "POST /route/claude/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        body.len(),
+        body
+    );
+
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    let (up_head, up_body) = up_rx.await.unwrap();
+
+    assert!(up_head.starts_with("POST /v1/chat/completions "));
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up_json["stream"], true);
+    assert_eq!(up_json["stream_options"]["include_usage"], true);
+
+    assert!(resp_text.contains("Content-Type: text/event-stream"));
+    assert!(resp_text.contains("event: message_start"));
+    assert!(resp_text.contains("\"text\":\"Hi \""));
+    assert!(resp_text.contains("\"text\":\"there!\""));
+    assert!(resp_text.contains("event: message_stop"));
+}
+
+#[tokio::test]
+async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
+    let anth_reply = json!({
+        "id": "msg_pass",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4",
+        "content": [{"type": "text", "text": "Lossless!"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 5, "output_tokens": 2}
+    })
+    .to_string();
+    let (up_port, up_rx) = start_mock_upstream("200 OK", "application/json", anth_reply).await;
+
+    let sub = SubscriptionAccount {
+        id: "sub_anth_pass".into(),
+        provider_id: "custom".into(),
+        name: "Anthropic Direct".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", up_port),
+        api_key: "sk-direct".into(),
+        models: vec![ModelSpec::new("claude-sonnet-4", 200, 16, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_anth_pass".into(),
+            model_id: "claude-sonnet-4".into(),
+        }],
+        default_binding: AgentBinding::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    let body = json!({
+        "model": "claude-sonnet-4[1m]",
+        "max_tokens": 1024,
+        "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+        "messages": [{"role": "user", "content": "ping"}],
+        "vendor_beta_extension": {"preserve": "yes"}
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/claude/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    let (_up_head, up_body) = up_rx.await.unwrap();
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+
+    // Model was normalized & rewritten, while unknown/beta fields survived losslessly!
+    assert_eq!(up_json["model"], "claude-sonnet-4");
+    assert_eq!(up_json["system"][0]["cache_control"]["ttl"], "1h");
+    assert_eq!(up_json["vendor_beta_extension"]["preserve"], "yes");
+    assert!(resp_text.contains("Lossless!"));
+}
+
+// =========================================================================
+// 5. Live .env Quota Probe (Run manually via: cargo test -- --ignored --nocapture)
+// =========================================================================
+
+#[tokio::test]
+#[ignore]
+async fn live_quota_smoke_from_dotenv() {
+    use std::collections::HashMap;
+    let env_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join(".env");
+    let raw = std::fs::read_to_string(&env_path).expect("read .env");
+    let mut vars = HashMap::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            vars.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+
+    let cases: Vec<(&str, &str, Option<&str>, Option<&str>, QuotaMode)> = vec![
+        ("deepseek", "DEEPSEEK_API_KEY", Some("DEEPSEEK_BASE_URL"), None, QuotaMode::Balance),
+        ("mimo", "XIAOMI_MIMO_API_KEY", Some("XIAOMI_MIMO_BASE_URL"), None, QuotaMode::Balance),
+        ("minimax", "MINIMAX_API_KEY", Some("MINIMAX_BASE_URL"), None, QuotaMode::Window),
+        ("opencode", "OPENCODE_API_KEY", Some("OPENCODE_BASE_URL"), None, QuotaMode::Window),
+        ("command", "COMMAND_CODE_API_KEY", Some("COMMAND_CODE_BASE_URL"), None, QuotaMode::Window),
+        ("glm", "ZCODE_API_KEY", Some("ZCODE_BASE_URL"), None, QuotaMode::Window),
+        ("stepfun", "STEPFUN_API_KEY", Some("STEPFUN_BASE_URL"), None, QuotaMode::Window),
+        ("stepfun-balance", "STEPFUN_API_KEY", Some("STEPFUN_BASE_URL"), None, QuotaMode::Balance),
+        ("grok", "XAI_API_KEY", None, None, QuotaMode::Balance),
+        ("custom-fundeai-token", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/api/usage/token"), QuotaMode::Balance),
+        ("custom-fundeai-sub", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/v1/dashboard/billing/subscription"), QuotaMode::Balance),
+        ("custom-fundeai-usage", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/v1/dashboard/billing/usage"), QuotaMode::Balance),
+    ];
+
+    let client = reqwest::Client::new();
+    for (name, key_var, url_var, quota_ep, mode) in cases {
+        let prov_id = if name.starts_with("custom") {
+            "custom"
+        } else if name == "stepfun-balance" {
+            "stepfun"
+        } else {
+            name
+        };
+        let Some(api_key) = vars.get(key_var).cloned() else {
+            println!("SKIP {} (missing {})", name, key_var);
+            continue;
+        };
+        let endpoint = url_var.and_then(|u| vars.get(u)).cloned().unwrap_or_default();
+        let sub = SubscriptionAccount {
+            id: format!("live_{}", name),
+            provider_id: prov_id.to_string(),
+            name: name.to_string(),
+            endpoint,
+            quota_endpoint: quota_ep.unwrap_or("").to_string(),
+            api_key,
+            quota_mode: mode,
+            ..Default::default()
+        };
+        let prov = providers::registry().get(prov_id).unwrap();
+        let req = match prov.build_quota_request(&sub) {
+            Some(r) => r,
+            None => {
+                println!("=== {} === NO QUOTA REQUEST", name);
+                continue;
+            }
+        };
+        println!("=== {} === {} {}", name, if req.post { "POST" } else { "GET" }, req.url);
+        let mut builder = if req.post {
+            client.post(&req.url).body(req.body.clone().unwrap_or_default())
+        } else {
+            client.get(&req.url)
+        };
+        builder = builder.timeout(std::time::Duration::from_secs(15));
+        for (k, v) in &req.headers {
+            builder = builder.header(k, v);
+        }
+        match builder.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                println!("HTTP {} RAW: {}", status, body);
+                if status < 400 {
+                    match prov.parse_quota_response(status, &body) {
+                        Ok(snap) => {
+                            let proj = quota::project_snapshot(&snap, mode);
+                            println!("PARSED SNAPSHOT: {}", serde_json::to_string_pretty(&snap).unwrap());
+                            println!(
+                                "PROJECTED: balance={:?}, windows={}, status_metrics={}, card_metrics={}",
+                                proj.balance_text,
+                                serde_json::to_string(&proj.windows).unwrap(),
+                                serde_json::to_string(&proj.status_metrics).unwrap(),
+                                serde_json::to_string(&proj.card_metrics).unwrap()
+                            );
+                        }
+                        Err(e) => println!("PARSE ERROR: {}", e),
+                    }
+                }
+            }
+            Err(e) => println!("HTTP ERROR: {}", e),
+        }
+    }
+}

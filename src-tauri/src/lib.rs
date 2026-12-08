@@ -16,6 +16,8 @@ mod skills;
 mod state;
 mod storage;
 mod widget_sync;
+#[cfg(test)]
+mod tests;
 
 use serde_json::Value;
 use std::sync::atomic::Ordering;

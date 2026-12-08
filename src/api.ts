@@ -71,6 +71,11 @@ export type ProviderInfo = {
   id: string;
   name: string;
   endpoint: string;
+  endpointsByMode?: {
+    window: string;
+    balance: string;
+    none: string;
+  };
   protocols: string;
   isWindowMode: boolean;
   defaultQuotaMode: string;

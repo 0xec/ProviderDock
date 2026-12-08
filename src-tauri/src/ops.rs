@@ -322,7 +322,7 @@ pub fn remote_catalog_for_sub(app: &AppState, sub_id: &str) -> Vec<String> {
         .map(|s| s.provider_id)
         .unwrap_or_else(|| sub_id.to_string());
     app.provider_for(&prov_id)
-        .map(|p| p.desc.remote_catalog.clone())
+        .map(|p| p.descriptor().remote_catalog)
         .unwrap_or_default()
 }
 
