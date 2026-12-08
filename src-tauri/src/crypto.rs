@@ -34,7 +34,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 2);
@@ -107,16 +107,4 @@ pub fn decrypt(ciphertext: &str) -> String {
     let key = master_key();
     let plain = keystream_xor(&key, &nonce, &cipher);
     String::from_utf8(plain).unwrap_or_default()
-}
-
-pub fn mask_secret(secret: &str) -> String {
-    let trimmed = secret.trim();
-    if trimmed.is_empty() {
-        return "<empty>".to_string();
-    }
-    if trimmed.len() <= 8 {
-        return format!("<set len={}>", trimmed.len());
-    }
-    let tail: String = trimmed.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
-    format!("<set len={} tail=...{}>", trimmed.len(), tail)
 }

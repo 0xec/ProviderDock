@@ -232,6 +232,7 @@ pub fn sync_agent_config(app: &AppState, agent_id: &str) -> Result<String, Strin
 
 // ---------- subscription operations ----------
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_subscription(
     app: &AppState,
     sub_id: &str,
