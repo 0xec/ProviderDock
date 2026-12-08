@@ -18,6 +18,7 @@ import { useApp } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../Icon";
 import { toHex } from "../ui";
+import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
 
@@ -28,8 +29,9 @@ function isRemoteTransport(t: string) {
 
 export default function McpPage() {
   const { token } = theme.useToken();
-  const offIconColor = toHex(token.colorTextSecondary, token.colorBgContainer);
-  const { mcpServers, agents, run, reload, toast } = useApp();
+  const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
+  const { settings, mcpServers, agents, run, reload, toast } = useApp();
+  const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [editing, setEditing] = useState<McpServer | null>(null);
   const [open, setOpen] = useState(false);
   const [isRemote, setIsRemote] = useState(false);
@@ -89,9 +91,7 @@ export default function McpPage() {
       {mcpServers.length === 0 ? (
         <div
           style={{
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            borderRadius: 10,
+            ...surface,
             padding: "32px 16px",
           }}
         >
@@ -108,9 +108,7 @@ export default function McpPage() {
       ) : (
         <div
           style={{
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            borderRadius: 10,
+            ...surface,
             overflow: "hidden",
           }}
         >

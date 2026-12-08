@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   App as AntApp,
   Button,
-  Card,
   Col,
   Flex,
   Modal,
@@ -21,6 +20,7 @@ import { Column } from "@ant-design/charts";
 import { useApp } from "../store";
 import { api } from "../api";
 import { Icon } from "../Icon";
+import { SurfaceCard } from "../ui";
 
 const CountUp =
   ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
@@ -150,15 +150,15 @@ export default function AnalyticsPage() {
   const { usageLogs, agents, reload } = useApp();
   const { modal } = AntApp.useApp();
   const { token } = theme.useToken();
-  const iconColor = toHex(token.colorText, token.colorBgContainer);
+  const iconColor = toHex(token.colorText, token.colorBgBase);
   const isDarkBg = useMemo(() => {
-    const hex = toHex(token.colorBgContainer, "#ffffff").replace("#", "");
+    const hex = toHex(token.colorBgBase, "#ffffff").replace("#", "");
     if (hex.length !== 6) return false;
     const r = parseInt(hex.slice(0, 2), 16);
     const g = parseInt(hex.slice(2, 4), 16);
     const b = parseInt(hex.slice(4, 6), 16);
     return (r * 299 + g * 587 + b * 114) / 1000 < 128;
-  }, [token.colorBgContainer]);
+  }, [token.colorBgBase]);
   const [range, setRange] = useState("today");
   const [agentFilter, setAgentFilter] = useState("all");
   const [metricIdx, setMetricIdx] = useState(0);
@@ -389,46 +389,46 @@ export default function AnalyticsPage() {
 
       <Row gutter={12}>
         <Col span={6}>
-          <Card>
+          <SurfaceCard>
             <Statistic
               title="总成本"
               value={costStat.value}
               formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix)}
               suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
             />
-          </Card>
+          </SurfaceCard>
         </Col>
         <Col span={6}>
-          <Card>
+          <SurfaceCard>
             <Statistic
               title="总请求数"
               value={reqStat.value}
               formatter={makeCountUpFormatter(reqStat.prefix, reqStat.decimals, reqStat.suffix)}
             />
-          </Card>
+          </SurfaceCard>
         </Col>
         <Col span={6}>
-          <Card>
+          <SurfaceCard>
             <Statistic
               title="真实消耗 Tokens"
               value={tokenStat.value}
               formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix)}
               valueStyle={{ color: "#1677ff" }}
             />
-          </Card>
+          </SurfaceCard>
         </Col>
         <Col span={6}>
-          <Card>
+          <SurfaceCard>
             <Statistic
               title="平均缓存命中率"
               value={cacheStat.value}
               formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix)}
             />
-          </Card>
+          </SurfaceCard>
         </Col>
       </Row>
 
-      <Card
+      <SurfaceCard
         title={`${METRICS[metricIdx]} · ${range === "today" ? "按小时" : "按天"}`}
         extra={
           <Segmented value={metricIdx} onChange={(v) => setMetricIdx(Number(v))} options={METRICS.map((m, i) => ({ label: m, value: i }))} />
@@ -497,9 +497,9 @@ export default function AnalyticsPage() {
             <Text type="secondary">暂无数据</Text>
           </Flex>
         )}
-      </Card>
+      </SurfaceCard>
 
-      <Card>
+      <SurfaceCard>
         <Tabs
           defaultActiveKey="logs"
           items={[
@@ -537,7 +537,7 @@ export default function AnalyticsPage() {
             },
           ]}
         />
-      </Card>
+      </SurfaceCard>
 
       <Modal open={!!errorBody} title="错误响应" onCancel={() => setErrorBody("")} footer={null} width={640}>
         <pre style={{ margin: 0, fontFamily: "Menlo, monospace", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: "50vh", overflow: "auto" }}>
