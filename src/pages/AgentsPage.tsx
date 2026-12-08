@@ -162,12 +162,17 @@ export default function AgentsPage({
     () =>
       [...agents].sort(
         (a, b) =>
+          Number(b.installed) - Number(a.installed) ||
           Number(b.enabled) - Number(a.enabled) ||
           a.name.toLowerCase().localeCompare(b.name.toLowerCase())
       ),
     [agents]
   );
-  const agent = agents.find((a) => a.id === selectedAgentId) ?? agents[0];
+  const installedCount = useMemo(
+    () => agents.filter((a) => a.installed).length,
+    [agents]
+  );
+  const agent = agents.find((a) => a.id === selectedAgentId) ?? sorted[0] ?? agents[0];
   const enabled = agent?.enabled ?? false;
 
   const boundFor = (subId: string) =>
@@ -196,7 +201,7 @@ export default function AgentsPage({
             background: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
           }}
           styles={{ body: { padding: 6 } }}
-          title={`已安装 Agent (${agents.length})`}
+          title={`Agent (${installedCount}/${agents.length})`}
           extra={<Text type="secondary" style={{ fontSize: 12 }}>多模型模式</Text>}
         >
           <List
@@ -219,7 +224,7 @@ export default function AgentsPage({
                   <Flex
                     align="center"
                     gap={10}
-                    style={{ width: "100%", minWidth: 0, opacity: a.enabled ? 1 : 0.55 }}
+                    style={{ width: "100%", minWidth: 0, opacity: a.installed && a.enabled ? 1 : 0.55 }}
                   >
                     <BrandAvatar
                       name={a.id}
@@ -247,7 +252,11 @@ export default function AgentsPage({
                           color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
                         }}
                       >
-                        {a.enabled ? `已启用 ${a.bindingCount} 个模型` : "未启用 · 默认配置"}
+                        {!a.installed
+                          ? "未安装"
+                          : a.enabled
+                          ? `已启用 ${a.bindingCount} 个模型`
+                          : "未启用 · 默认配置"}
                       </Text>
                     </Flex>
                   </Flex>
@@ -269,6 +278,7 @@ export default function AgentsPage({
                 <Flex vertical flex={1} style={{ minWidth: 200 }}>
                   <Space>
                     <Title level={5} style={{ margin: 0 }}>{agent.name}</Title>
+                    {!agent.installed && <Pill tone="neutral">未安装</Pill>}
                     <Pill tone={enabled ? "success" : "neutral"}>
                       {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
                     </Pill>

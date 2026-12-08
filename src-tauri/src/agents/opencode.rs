@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{application_exists, command_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Map, Value};
@@ -24,7 +24,9 @@ impl Agent for OpenCodeAgent {
     }
 
     fn is_installed(&self) -> bool {
-        command_exists("opencode") || application_exists(&["OpenCode"])
+        command_exists("opencode")
+            || application_exists(&["OpenCode"])
+            || config_dir_exists("~/.config/opencode")
     }
 
     fn descriptor(&self) -> AgentDescriptor {
