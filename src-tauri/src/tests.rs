@@ -919,7 +919,8 @@ async fn live_quota_smoke_from_dotenv() {
         }
     }
 
-    let cases: Vec<(&str, &str, Option<&str>, Option<&str>, QuotaMode)> = vec![
+    type LiveCase<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, QuotaMode);
+    let cases: Vec<LiveCase> = vec![
         ("deepseek", "DEEPSEEK_API_KEY", Some("DEEPSEEK_BASE_URL"), None, QuotaMode::Balance),
         ("mimo", "XIAOMI_MIMO_API_KEY", Some("XIAOMI_MIMO_BASE_URL"), None, QuotaMode::Balance),
         ("minimax", "MINIMAX_API_KEY", Some("MINIMAX_BASE_URL"), None, QuotaMode::Window),
