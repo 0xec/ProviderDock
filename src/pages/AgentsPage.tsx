@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
-  Card,
   Checkbox,
   Divider,
   Dropdown,
@@ -25,7 +24,8 @@ import {
   HolderOutlined,
 } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
-import { BrandAvatar } from "../ui";
+import { BrandAvatar, SurfaceCard } from "../ui";
+import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type Subscription } from "../api";
 
 const { Text, Title } = Typography;
@@ -39,8 +39,9 @@ export default function AgentsPage({
   onOpenPool: () => void;
   onOpenMcp: () => void;
 }) {
-  const { agents, subscriptions, mcpServers, selectedAgentId, setSelectedAgentId, run } = useApp();
+  const { settings, agents, subscriptions, mcpServers, selectedAgentId, setSelectedAgentId, run } = useApp();
   const { token } = antdTheme.useToken();
+  const dark = isDarkMode(settings);
   const [preview, setPreview] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   // Enabled-model ordering is the gateway's routing priority, so the list is
@@ -73,7 +74,7 @@ export default function AgentsPage({
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
       {sidebarOpen && (
-        <Card
+        <SurfaceCard
           size="small"
           variant="borderless"
           style={{
@@ -82,7 +83,9 @@ export default function AgentsPage({
             borderRadius: 0,
             overflow: "auto",
             flex: "0 0 auto",
+            border: "none",
             borderRight: `1px solid ${token.colorBorderSecondary}`,
+            background: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
           }}
           styles={{ body: { padding: 6 } }}
           title={`已安装 Agent (${agents.length})`}
@@ -140,7 +143,7 @@ export default function AgentsPage({
               );
             }}
           />
-        </Card>
+        </SurfaceCard>
       )}
 
       <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
@@ -148,7 +151,7 @@ export default function AgentsPage({
           <Empty />
         ) : (
           <>
-            <Card>
+            <SurfaceCard>
               <Flex align="center" gap={12} wrap>
                 <BrandAvatar name={agent.id} glyph={agent.glyph} color="currentColor" size={44} />
                 <Flex vertical flex={1} style={{ minWidth: 200 }}>
@@ -191,9 +194,9 @@ export default function AgentsPage({
                 </Text>
                 <Button disabled={!enabled} onClick={openPreview}>预览文件</Button>
               </Flex>
-            </Card>
+            </SurfaceCard>
 
-            <Card
+            <SurfaceCard
               title="已启用模型"
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
@@ -321,9 +324,9 @@ export default function AgentsPage({
                   }}
                 />
               )}
-            </Card>
+            </SurfaceCard>
 
-            <Card
+            <SurfaceCard
               title="从订阅池多选模型"
               extra={<Button type="link" onClick={onOpenPool}>管理订阅池</Button>}
               styles={subscriptions.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
@@ -349,9 +352,9 @@ export default function AgentsPage({
                   )}
                 />
               )}
-            </Card>
+            </SurfaceCard>
 
-            <Card
+            <SurfaceCard
               title="MCP 服务器"
               extra={<Button type="link" onClick={onOpenMcp}>管理 MCP</Button>}
               styles={mcpServers.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
@@ -394,7 +397,7 @@ export default function AgentsPage({
                   }}
                 />
               )}
-            </Card>
+            </SurfaceCard>
           </>
         )}
       </Flex>
@@ -430,6 +433,7 @@ function SubRow({
   onToggleAll: () => void;
 }) {
   const { display, label } = useQuotaView();
+  const { token } = antdTheme.useToken();
   const total = sub.models.length;
   const metrics = sub.cardMetrics ?? [];
   const firstWindow = sub.windows?.[0];
@@ -502,7 +506,16 @@ function SubRow({
           trigger={["click"]}
           disabled={disabled || total === 0}
           dropdownRender={() => (
-            <Card size="small" style={{ minWidth: 240, maxHeight: 320, overflow: "auto" }}>
+            <SurfaceCard
+              size="small"
+              style={{
+                minWidth: 240,
+                maxHeight: 320,
+                overflow: "auto",
+                background: token.colorBgElevated,
+                boxShadow: token.boxShadowSecondary,
+              }}
+            >
               <Flex justify="space-between" align="center" style={{ marginBottom: 8 }}>
                 <Button type="link" size="small" onClick={onToggleAll}>
                   {bound.length < total ? "全选" : "取消全选"}
@@ -514,7 +527,7 @@ function SubRow({
               ) : (
                 <Text type="secondary">无可用模型</Text>
               )}
-            </Card>
+            </SurfaceCard>
           )}
         >
           <Button size="small" disabled={disabled || total === 0} type={bound.length > 0 ? "primary" : "default"} ghost={bound.length > 0}>

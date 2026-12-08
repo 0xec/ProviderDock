@@ -110,7 +110,7 @@ function TitleBar({
         lineHeight: "normal",
         borderBottom: `1px solid ${token.colorBorderSecondary}`,
         paddingInline: 0,
-        paddingLeft: isMacOS && !isFullscreen ? 78 : 12,
+        paddingLeft: isMacOS && !isFullscreen ? 92 : 12,
         paddingRight: isMacOS ? 12 : 0,
         userSelect: "none",
         flex: "0 0 auto",
@@ -121,6 +121,7 @@ function TitleBar({
         <Tooltip title={hasSidebar ? (sidebarOpen ? "收起侧栏" : "展开侧栏") : "当前页面无侧栏"}>
           <Button
             size="small"
+            type="text"
             icon={sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
             disabled={!hasSidebar}
             onClick={onToggleSidebar}
@@ -130,7 +131,7 @@ function TitleBar({
         <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
       </div>
 
-      {/* Center: Segmented Navigation (matching ai-sub-switch) */}
+      {/* Center: Segmented Navigation */}
       <Segmented
         value={tab === "settings" ? "" : tab}
         onChange={(v) => onSelectTab(String(v))}
@@ -154,11 +155,12 @@ function TitleBar({
             </Button>
           </Tooltip>
           <Tooltip title="悬浮窗总览">
-            <Button size="small" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
+            <Button size="small" type="text" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
           </Tooltip>
           <Tooltip title="刷新全部额度">
             <Button
               size="small"
+              type="text"
               icon={<ReloadOutlined spin={busy} />}
               onClick={refresh}
             />
@@ -166,9 +168,10 @@ function TitleBar({
           <Tooltip title="设置 (⌘,)">
             <Button
               size="small"
-              type={tab === "settings" ? "primary" : "default"}
+              type="text"
               icon={<SettingOutlined />}
               onClick={onToggleSettings}
+              style={tab === "settings" ? { background: token.colorFillSecondary } : undefined}
             />
           </Tooltip>
         </Space>
