@@ -60,7 +60,26 @@ function TitleBar({
   const { settings, reload } = useApp();
   const { token } = antdTheme.useToken();
   const [busy, setBusy] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const win = getCurrentWindow();
+  const isMacOS =
+    typeof navigator !== "undefined" &&
+    /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
+  useEffect(() => {
+    if (!isMacOS) return;
+    let unlisten: (() => void) | undefined;
+    const syncFullscreen = () => {
+      win.isFullscreen().then(setIsFullscreen).catch(() => {});
+    };
+    syncFullscreen();
+    win.onResized(syncFullscreen).then((fn) => {
+      unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isMacOS, win]);
 
   const toggleGateway = async () => {
     setBusy(true);
@@ -90,6 +109,7 @@ function TitleBar({
         gap: 8,
         borderBottom: `1px solid ${token.colorBorderSecondary}`,
         paddingInline: 10,
+        paddingLeft: isMacOS && !isFullscreen ? 82 : 10,
         userSelect: "none",
         flex: "0 0 auto",
       }}
@@ -102,7 +122,7 @@ function TitleBar({
         )}
       </Tooltip>
 
-      <div style={{ flex: 1 }} />
+      <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
 
       <Space size={4} align="center">
         <Tooltip title="点击切换本地路由网关">
@@ -131,20 +151,22 @@ function TitleBar({
         </Tooltip>
       </Space>
 
-      <Space.Compact>
-        <MinusOutlined
-          onClick={() => win.minimize()}
-          style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-        />
-        <BorderOutlined
-          onClick={() => win.toggleMaximize()}
-          style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-        />
-        <CloseOutlined
-          onClick={() => win.close()}
-          style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
-        />
-      </Space.Compact>
+      {!isMacOS && (
+        <Space.Compact>
+          <MinusOutlined
+            onClick={() => win.minimize()}
+            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+          />
+          <BorderOutlined
+            onClick={() => win.toggleMaximize()}
+            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+          />
+          <CloseOutlined
+            onClick={() => win.close()}
+            style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
+          />
+        </Space.Compact>
+      )}
     </Header>
   );
 }

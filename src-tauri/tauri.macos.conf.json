@@ -1,0 +1,24 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ProviderDock",
+        "width": 1080,
+        "height": 700,
+        "minWidth": 880,
+        "minHeight": 580,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 23
+        },
+        "resizable": true,
+        "center": true,
+        "backgroundColor": "#1C1C1E"
+      }
+    ]
+  }
+}
