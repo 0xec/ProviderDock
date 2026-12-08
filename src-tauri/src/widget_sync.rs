@@ -30,8 +30,8 @@ pub fn sync_widget_state(app: &AppInner) {
     #[cfg(target_os = "macos")]
     {
         let subs = subscriptions_model(app);
-        let quota_display_mode = crate::ops::get_setting(app, "quotaDisplayMode")
-            .unwrap_or_else(|| "used".to_string());
+        let quota_display_mode =
+            crate::ops::get_setting(app, "quotaDisplayMode").unwrap_or_else(|| "used".to_string());
         let widget_bar_width_style = crate::ops::get_setting(app, "widgetBarWidthStyle")
             .unwrap_or_else(|| "fullWidth".to_string());
         let widget_sub_order: Vec<String> = crate::ops::get_setting(app, "widgetSubOrder")
@@ -39,7 +39,10 @@ pub fn sync_widget_state(app: &AppInner) {
             .unwrap_or_default();
         let mut items: Vec<Value> = Vec::new();
         for s in subs {
-            let show = s.get("showInFloating").and_then(|v| v.as_bool()).unwrap_or(true);
+            let show = s
+                .get("showInFloating")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             if !show {
                 continue;
             }
@@ -90,7 +93,8 @@ extern "C" fn on_widget_refresh_requested() {
         let hub = app.clone();
         tauri::async_runtime::spawn(async move {
             for sub in hub.subs() {
-                if sub.api_key.trim().is_empty() || sub.quota_mode == crate::model::QuotaMode::None {
+                if sub.api_key.trim().is_empty() || sub.quota_mode == crate::model::QuotaMode::None
+                {
                     continue;
                 }
                 let _ = crate::state::fetch_quota_for(&hub, &sub).await;

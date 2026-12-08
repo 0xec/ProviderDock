@@ -28,7 +28,8 @@ impl ProtocolError {
 
 /// Stateful decoder transforming upstream SSE events into `CanonicalStreamEvent`s.
 pub trait StreamDecoder: Send {
-    fn push_sse_event(&mut self, event_name: Option<&str>, data: &str) -> Vec<CanonicalStreamEvent>;
+    fn push_sse_event(&mut self, event_name: Option<&str>, data: &str)
+        -> Vec<CanonicalStreamEvent>;
     fn finish(&mut self) -> Vec<CanonicalStreamEvent>;
 }
 

@@ -41,7 +41,8 @@ impl Db {
             );
             CREATE TABLE IF NOT EXISTS agent_plans (
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
-                bindings_json TEXT, default_sub_id TEXT, default_model_id TEXT
+                bindings_json TEXT, default_sub_id TEXT, default_model_id TEXT,
+                env_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS mcp_servers (
                 id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT
@@ -58,15 +59,34 @@ impl Db {
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
         // Best-effort column additions for older DBs.
-        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN quota_endpoint TEXT", []);
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN quota_endpoint TEXT",
+            [],
+        );
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
-        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT", []);
-        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN show_in_floating INTEGER NOT NULL DEFAULT 1", []);
-        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT", []);
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT",
+            [],
+        );
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN show_in_floating INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT",
+            [],
+        );
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
-        let _ = c.execute("ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0", []);
+        let _ = c.execute(
+            "ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = c.execute(
+            "ALTER TABLE agent_plans ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
         Ok(())
     }
 
@@ -114,14 +134,25 @@ impl Db {
     }
 
     pub fn save_subscription(&self, s: &SubscriptionAccount) -> rusqlite::Result<()> {
-        let models = serde_json::to_string(&s.models.iter().map(|m| m.to_json_value()).collect::<Vec<_>>())
-            .unwrap_or_else(|_| "[]".into());
+        let models = serde_json::to_string(
+            &s.models
+                .iter()
+                .map(|m| m.to_json_value())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".into());
         let windows = serde_json::to_string(
-            &s.windows.iter().map(|w| w.to_json_value()).collect::<Vec<_>>(),
+            &s.windows
+                .iter()
+                .map(|w| w.to_json_value())
+                .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".into());
         let metrics = serde_json::to_string(
-            &s.metrics.iter().map(|m| m.to_json_value()).collect::<Vec<_>>(),
+            &s.metrics
+                .iter()
+                .map(|m| m.to_json_value())
+                .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".into());
         let snapshot_json = s
@@ -178,11 +209,16 @@ impl Db {
 
     pub fn load_agent_plans(&self) -> rusqlite::Result<Vec<AgentConfigPlan>> {
         let mut stmt = self.conn.prepare(
-            "SELECT agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id FROM agent_plans",
+            "SELECT agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id, env_json FROM agent_plans",
         )?;
         let rows = stmt.query_map([], |row| {
             let bindings_json: Option<String> = row.get(3)?;
             let bindings: Vec<AgentBinding> = bindings_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let env_json: Option<String> = row.get(6)?;
+            let env = env_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
@@ -198,6 +234,7 @@ impl Db {
                     sub_id: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     model_id: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 },
+                env,
             })
         })?;
         let mut out = vec![];
@@ -209,17 +246,19 @@ impl Db {
 
     pub fn save_agent_plan(&self, p: &AgentConfigPlan) -> rusqlite::Result<()> {
         let bindings = serde_json::to_string(&p.bindings).unwrap_or_else(|_| "[]".into());
+        let env = serde_json::to_string(&p.env).unwrap_or_else(|_| "{}".into());
         self.conn.execute(
             "INSERT OR REPLACE INTO agent_plans
-             (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id)
-             VALUES (?1,?2,?3,?4,?5,?6)",
+             (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id, env_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 p.agent_id,
                 if p.enabled { 1 } else { 0 },
                 p.route_mode,
                 bindings,
                 p.default_binding.sub_id,
-                p.default_binding.model_id
+                p.default_binding.model_id,
+                env
             ],
         )?;
         Ok(())
@@ -497,14 +536,22 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
             );
             m.input_modalities = v["inputModalities"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             if m.input_modalities.is_empty() {
                 m.input_modalities.push("text".to_string());
             }
             m.reasoning_levels = v["reasoningLevels"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             m
         })

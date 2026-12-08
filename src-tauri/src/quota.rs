@@ -312,7 +312,9 @@ impl BalanceBucket {
         match &self.kind {
             BalanceKind::Available { amount } => self.currency.format_amount(*amount),
             BalanceKind::Unlimited => "不限额度".into(),
-            BalanceKind::UsedOnly { used } => format!("已用 {}", self.currency.format_amount(*used)),
+            BalanceKind::UsedOnly { used } => {
+                format!("已用 {}", self.currency.format_amount(*used))
+            }
             BalanceKind::Limit { hard, .. } => self.currency.format_amount(*hard),
             BalanceKind::KeyStatus { text, .. } => text.clone(),
         }
@@ -331,8 +333,12 @@ impl BalanceBucket {
 pub enum AccountQuotaStatus {
     #[default]
     Available,
-    Limited { reason: String },
-    Disabled { reason: String },
+    Limited {
+        reason: String,
+    },
+    Disabled {
+        reason: String,
+    },
     Unknown,
 }
 
@@ -382,11 +388,8 @@ impl QuotaSnapshot {
 
     /// Primary windows (those without a secondary model/modality scope), ordered canonically.
     pub fn primary_windows(&self) -> Vec<&RateWindow> {
-        let mut list: Vec<&RateWindow> = self
-            .windows
-            .iter()
-            .filter(|w| w.scope.is_none())
-            .collect();
+        let mut list: Vec<&RateWindow> =
+            self.windows.iter().filter(|w| w.scope.is_none()).collect();
         list.sort_by_key(|w| w.period.sort_rank());
         list
     }
@@ -461,10 +464,8 @@ pub fn project_snapshot(snapshot: &QuotaSnapshot, quota_mode: QuotaMode) -> Quot
                 ));
                 if let Some(s) = soft {
                     if *s > 0.0 {
-                        status_metrics.push(QuotaMetric::text(
-                            "软性上限",
-                            b.currency.format_amount(*s),
-                        ));
+                        status_metrics
+                            .push(QuotaMetric::text("软性上限", b.currency.format_amount(*s)));
                     }
                 }
             }
@@ -587,10 +588,7 @@ fn build_card_metrics(snapshot: &QuotaSnapshot, primary_wins: &[&RateWindow]) ->
         let primary = primary_wins[0];
         if !snapshot.balances.is_empty() {
             if let Some(first_bal) = snapshot.balances.first() {
-                let lbl = first_bal
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| "可用余额".into());
+                let lbl = first_bal.label.clone().unwrap_or_else(|| "可用余额".into());
                 out.push(QuotaMetric::text(lbl, first_bal.primary_text()));
             }
         }
@@ -616,7 +614,9 @@ fn build_card_metrics(snapshot: &QuotaSnapshot, primary_wins: &[&RateWindow]) ->
         if !non_zero.is_empty() {
             let first = &snapshot.balances[0];
             match &first.kind {
-                BalanceKind::Unlimited | BalanceKind::UsedOnly { .. } | BalanceKind::KeyStatus { .. } => {
+                BalanceKind::Unlimited
+                | BalanceKind::UsedOnly { .. }
+                | BalanceKind::KeyStatus { .. } => {
                     out.push(QuotaMetric::text("", non_zero.join(" · ")));
                 }
                 _ => {
