@@ -1,3 +1,4 @@
+use crate::quota::QuotaSnapshot;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,10 +40,71 @@ impl QuotaMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApiProtocol {
-    OpenAi,
+/// Strongly-typed wire protocol supported by the gateway, agents, and providers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WireProtocol {
+    OpenAiChat,
+    OpenAiResponses,
     Anthropic,
+}
+
+impl WireProtocol {
+    pub fn display_label(self) -> &'static str {
+        match self {
+            WireProtocol::OpenAiChat => "OpenAI Chat",
+            WireProtocol::OpenAiResponses => "OpenAI Responses",
+            WireProtocol::Anthropic => "Anthropic",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            WireProtocol::OpenAiChat => "openai-completions",
+            WireProtocol::OpenAiResponses => "openai-responses",
+            WireProtocol::Anthropic => "anthropic-messages",
+        }
+    }
+
+    /// Parse protocol from persisted strings, UI labels, or config keys.
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if lower == "openai-responses" || lower == "responses" || lower.contains("responses") {
+            return Some(WireProtocol::OpenAiResponses);
+        }
+        if lower == "anthropic-messages"
+            || lower == "anthropic"
+            || (lower.contains("anthropic") && !lower.contains("openai"))
+        {
+            return Some(WireProtocol::Anthropic);
+        }
+        if lower == "openai-completions"
+            || lower == "openai-chat"
+            || lower == "openai chat"
+            || lower == "openai"
+            || lower.contains("chat")
+        {
+            return Some(WireProtocol::OpenAiChat);
+        }
+        None
+    }
+
+    /// Detect wire protocol from an HTTP request path.
+    pub fn detect_from_path(path: &str) -> Option<Self> {
+        let clean = path.split('?').next().unwrap_or(path);
+        if clean.ends_with("/messages") || clean.contains("/messages/") {
+            Some(WireProtocol::Anthropic)
+        } else if clean.ends_with("/responses") || clean.contains("/responses/") {
+            Some(WireProtocol::OpenAiResponses)
+        } else if clean.ends_with("/chat/completions") || clean.ends_with("/completions") {
+            Some(WireProtocol::OpenAiChat)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,12 +160,17 @@ impl ModelSpec {
     }
 }
 
+/// Legacy/UI-compatible quota window view item.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaWindow {
     pub label: String,
     pub remaining_percent: i32,
     pub reset_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at_ms: Option<i64>,
 }
 
 impl QuotaWindow {
@@ -112,14 +179,30 @@ impl QuotaWindow {
             label: label.into(),
             remaining_percent,
             reset_text: reset_text.into(),
+            period_key: None,
+            reset_at_ms: None,
         }
     }
+
+    pub fn with_metadata(mut self, period_key: impl Into<String>, reset_at_ms: Option<i64>) -> Self {
+        self.period_key = Some(period_key.into());
+        self.reset_at_ms = reset_at_ms;
+        self
+    }
+
     pub fn to_json_value(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "label": self.label,
             "remainingPercent": self.remaining_percent,
             "resetText": self.reset_text,
-        })
+        });
+        if let Some(ref pk) = self.period_key {
+            obj["period"] = serde_json::json!(pk);
+        }
+        if let Some(ms) = self.reset_at_ms {
+            obj["resetAtMs"] = serde_json::json!(ms);
+        }
+        obj
     }
 }
 
@@ -159,32 +242,6 @@ impl QuotaMetric {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuotaFetchResult {
-    pub ok: bool,
-    pub error: String,
-    pub windows: Vec<QuotaWindow>,
-    pub balance_text: String,
-    pub metrics: Vec<QuotaMetric>,
-}
-
-impl QuotaFetchResult {
-    pub fn success() -> Self {
-        Self {
-            ok: true,
-            ..Default::default()
-        }
-    }
-    pub fn failure(msg: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            error: msg.into(),
-            ..Default::default()
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionAccount {
@@ -211,6 +268,8 @@ pub struct SubscriptionAccount {
     pub balance_text: String,
     #[serde(default)]
     pub metrics: Vec<QuotaMetric>,
+    #[serde(default)]
+    pub quota_snapshot: Option<QuotaSnapshot>,
     #[serde(default)]
     pub last_quota_refresh_text: String,
     #[serde(default = "default_refresh_minutes")]
@@ -247,6 +306,7 @@ impl Default for SubscriptionAccount {
             windows: vec![],
             balance_text: String::new(),
             metrics: vec![],
+            quota_snapshot: None,
             last_quota_refresh_text: String::new(),
             refresh_interval_minutes: 15,
             show_in_floating: true,

@@ -1,0 +1,150 @@
+use crate::agents::config_io::*;
+use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::model::WireProtocol;
+use crate::paths::expand_home;
+use serde_json::{json, Value};
+use std::fs;
+
+pub struct AntigravityAgent;
+
+impl Agent for AntigravityAgent {
+    fn id(&self) -> &str {
+        "antigravity"
+    }
+
+    fn icon_file(&self) -> &str {
+        "antigravity.svg"
+    }
+
+    fn descriptor(&self) -> AgentDescriptor {
+        AgentDescriptor {
+            id: "antigravity".into(),
+            display_name: "Antigravity".into(),
+            icon_glyph: "▲".into(),
+            supports_multi_provider: true,
+            primary_config_path: "~/.gemini/config/config.json".into(),
+            skills_dir: "~/.gemini/config/skills".into(),
+        }
+    }
+
+    fn default_ingress_protocol(&self) -> WireProtocol {
+        WireProtocol::OpenAiChat
+    }
+
+    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
+        let plan = ctx.plan;
+        let real = expand_home("~/.gemini/config/config.json");
+        let mut root = if real.exists() {
+            serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
+                .unwrap_or(json!({}))
+        } else {
+            json!({})
+        };
+        if !root.is_object() {
+            root = json!({});
+        }
+        let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
+        let ordered = ctx.ordered();
+        let mut model_list = vec![];
+        for b in &ordered {
+            let sub = ctx.find_sub(&b.sub_id);
+            let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+            let max_tokens = spec
+                .filter(|s| s.context_limit_k > 0)
+                .map(|s| s.context_limit_k * 1000)
+                .unwrap_or(200000);
+            let max_out = spec
+                .filter(|s| s.max_output_tokens_k > 0)
+                .map(|s| s.max_output_tokens_k * 1000)
+                .unwrap_or(64000);
+            let supports_img = spec
+                .map(|s| {
+                    s.input_modalities
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case("image"))
+                })
+                .unwrap_or(false);
+            let display = match sub {
+                Some(s) => format!("{} ({})", b.model_id, s.name),
+                None => b.model_id.clone(),
+            };
+            model_list.push(json!({
+                "modelId": b.model_id,
+                "displayName": display,
+                "maxTokens": max_tokens,
+                "maxOutputTokens": max_out,
+                "supportsImages": supports_img
+            }));
+        }
+        let default_model_id = if !plan.default_binding.model_id.is_empty() {
+            plan.default_binding.model_id.clone()
+        } else {
+            ordered
+                .first()
+                .map(|b| b.model_id.clone())
+                .unwrap_or_default()
+        };
+        let mut models_obj = json!({ "list": model_list });
+        if !default_model_id.is_empty() {
+            models_obj["defaultModelId"] = json!(default_model_id);
+        }
+        let is_proxy = plan.route_mode == "proxy";
+        let gw_url = if is_proxy {
+            format!(
+                "http://127.0.0.1:{}/route/antigravity/v1",
+                plan.gateway_port
+            )
+        } else {
+            match def_sub {
+                Some(s) => {
+                    let ep = crate::agents::endpoint_for_sub(s, WireProtocol::OpenAiChat);
+                    if ep.is_empty() {
+                        "https://api.openai.com/v1".into()
+                    } else {
+                        ep
+                    }
+                }
+                None => "https://api.openai.com/v1".into(),
+            }
+        };
+        let gw_key = if is_proxy {
+            "local-gateway-token".to_string()
+        } else {
+            def_sub.map(|s| s.api_key.clone()).unwrap_or_default()
+        };
+        root["gateway"] = json!({
+            "enabled": true,
+            "url": gw_url,
+            "apiKey": gw_key,
+            "wireProtocol": "openai",
+            "models": models_obj
+        });
+        json_pretty(&root)
+    }
+
+    fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
+        let path = "~/.gemini/config/config.json";
+        atomic_write("antigravity", path, &self.preview_config(ctx))?;
+        Ok(format!("已写入 {}", path))
+    }
+
+    fn restore(&self) -> Result<(), String> {
+        restore_backup_if_exists("antigravity_mcp", "~/.gemini/antigravity/mcp_config.json")?;
+        restore_backup_if_exists("antigravity_prompt", "~/.gemini/GEMINI.md")?;
+        restore_backup("antigravity", "~/.gemini/config/config.json")
+    }
+
+    fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
+        merge_json_mcp_and_write(
+            "antigravity",
+            "~/.gemini/antigravity/mcp_config.json",
+            "mcpServers",
+            servers,
+            false,
+        )
+    }
+
+    fn scan_mcp(&self) -> Vec<Value> {
+        read_json_mcp("~/.gemini/antigravity/mcp_config.json", "mcpServers")
+    }
+}

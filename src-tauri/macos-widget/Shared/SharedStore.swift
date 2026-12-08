@@ -156,6 +156,15 @@ public final class SharedStore: @unchecked Sendable {
             let provider = mapProvider(item.providerId)
             let quotaMode: QuotaMode = {
                 if item.quotaMode == "balance" { return .balance }
+                let periods = item.windows.compactMap { $0.period }
+                if !periods.isEmpty {
+                    let has5h = periods.contains { $0 == "5h" || $0.hasSuffix("h") }
+                    let hasWeekly = periods.contains("weekly")
+                    let hasMonthly = periods.contains("monthly")
+                    if has5h { return .fiveHourWeeklyMonthly }
+                    if hasWeekly && hasMonthly { return .weeklyMonthly }
+                    if hasMonthly { return .monthly }
+                }
                 if item.windows.count >= 3 { return .fiveHourWeeklyMonthly }
                 if item.windows.count == 2 { return .weeklyMonthly }
                 if item.windows.count == 1 { return .monthly }
@@ -182,13 +191,19 @@ public final class SharedStore: @unchecked Sendable {
                     let used = 100 - rem
                     let displayPct = useRemaining ? rem : used
                     let pctText = hasPct ? "\(displayPct)%" : "--"
+                    let resetDate: Date? = {
+                        if let ms = w.resetAtMs, ms > 0 {
+                            return Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
+                        }
+                        return parseResetDate(w.resetText)
+                    }()
                     windows.append(QuotaWindow(
                         label: w.label,
                         usedPercent: hasPct ? Double(used) : nil,
                         barPercent: hasPct ? Double(displayPct) : nil,
                         remainingText: pctText,
                         detailText: w.resetText.isEmpty ? nil : w.resetText,
-                        resetDate: parseResetDate(w.resetText)
+                        resetDate: resetDate
                     ))
                 }
             } else if !item.cardMetrics.isEmpty {
@@ -304,6 +319,8 @@ private struct ProviderDockWidgetWindow: Codable {
     let label: String
     let remainingPercent: Int
     let resetText: String
+    let period: String?
+    let resetAtMs: Int64?
 }
 
 private struct ProviderDockWidgetMetric: Codable {

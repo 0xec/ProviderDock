@@ -1,0 +1,110 @@
+use crate::agents::config_io::*;
+use crate::agents::{anthropic_endpoint_for_sub, Agent, AgentDescriptor, PlanCtx};
+use crate::model::WireProtocol;
+use crate::paths::expand_home;
+use serde_json::{json, Value};
+use std::fs;
+
+pub struct ClaudeCodeAgent;
+
+impl Agent for ClaudeCodeAgent {
+    fn id(&self) -> &str {
+        "claude"
+    }
+
+    fn icon_file(&self) -> &str {
+        "claude-color.svg"
+    }
+
+    fn descriptor(&self) -> AgentDescriptor {
+        AgentDescriptor {
+            id: "claude".into(),
+            display_name: "Claude Code".into(),
+            icon_glyph: "✳".into(),
+            supports_multi_provider: false,
+            primary_config_path: "~/.claude/settings.json".into(),
+            skills_dir: "~/.claude/skills".into(),
+        }
+    }
+
+    fn default_ingress_protocol(&self) -> WireProtocol {
+        WireProtocol::Anthropic
+    }
+
+    fn normalize_incoming_model(&self, model_id: &str) -> String {
+        if model_id.to_lowercase().ends_with("[1m]") {
+            model_id[..model_id.len() - 4].to_string()
+        } else {
+            model_id.to_string()
+        }
+    }
+
+    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
+        let plan = ctx.plan;
+        let real = expand_home("~/.claude/settings.json");
+        let mut root = if real.exists() {
+            serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
+                .unwrap_or(json!({}))
+        } else {
+            json!({})
+        };
+        if !root.is_object() {
+            root = json!({});
+        }
+        let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
+        let mut env = root
+            .get("env")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        if plan.route_mode == "proxy" {
+            env.insert(
+                "ANTHROPIC_BASE_URL".into(),
+                json!(format!("http://127.0.0.1:{}/route/claude", plan.gateway_port)),
+            );
+            env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("local-gateway-token"));
+        } else {
+            env.insert(
+                "ANTHROPIC_BASE_URL".into(),
+                json!(anthropic_endpoint_for_sub(def_sub)),
+            );
+            let token = match def_sub {
+                Some(s) if !s.api_key.is_empty() => s.api_key.clone(),
+                _ => "sk-••••".to_string(),
+            };
+            env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!(token));
+        }
+        if !plan.default_binding.model_id.is_empty() {
+            for key in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            ] {
+                env.insert(key.into(), json!(plan.default_binding.model_id));
+            }
+        }
+        root["env"] = Value::Object(env);
+        json_pretty(&root)
+    }
+
+    fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
+        let path = "~/.claude/settings.json";
+        atomic_write("claude", path, &self.preview_config(ctx))?;
+        Ok(format!("已写入 {}", path))
+    }
+
+    fn restore(&self) -> Result<(), String> {
+        restore_backup_if_exists("claude_mcp", "~/.claude.json")?;
+        restore_backup_if_exists("claude_prompt", "~/.claude/CLAUDE.md")?;
+        restore_backup("claude", "~/.claude/settings.json")
+    }
+
+    fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
+        merge_json_mcp_and_write("claude", "~/.claude.json", "mcpServers", servers, false)
+    }
+
+    fn scan_mcp(&self) -> Vec<Value> {
+        read_json_mcp("~/.claude.json", "mcpServers")
+    }
+}
