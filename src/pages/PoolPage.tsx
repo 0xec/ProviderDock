@@ -24,7 +24,7 @@ import {
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
-import { isDarkMode } from "../theme";
+import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode } from "../theme";
 import { BrandAvatar } from "../ui";
 import { api, type ModelSpec, type Subscription } from "../api";
 
@@ -37,21 +37,19 @@ function useMacSurface() {
   const borderColor = settings.highContrast
     ? token.colorBorderSecondary
     : dark
-    ? "rgba(255, 255, 255, 0.07)"
-    : "rgba(0, 0, 0, 0.06)";
+    ? CARD_DARK_BORDER
+    : CARD_LIGHT_BORDER;
 
   return {
     dark,
     token,
     borderColor,
     groupStyle: {
-      background: dark ? "rgba(255, 255, 255, 0.045)" : token.colorBgElevated,
-      border: `1px solid ${borderColor}`,
-      borderRadius: 10,
+      ...cardSurface(dark, !!settings.highContrast, token),
       boxShadow: "none",
     },
     pillBg: dark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.05)",
-    sidebarBg: dark ? "rgba(255, 255, 255, 0.02)" : "#EBEBF0",
+    sidebarBg: dark ? SIDEBAR_DARK_BG : "#EBEBF0",
   };
 }
 
@@ -91,10 +89,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const [addModelOpen, setAddModelOpen] = useState(false);
   const [paramModel, setParamModel] = useState<ModelSpec | null>(null);
 
-  const sortedSubscriptions = [...subscriptions].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true })
-  );
-  const sub = sortedSubscriptions.find((s) => s.id === selectedSubId) ?? sortedSubscriptions[0];
+  const sub = subscriptions.find((s) => s.id === selectedSubId) ?? subscriptions[0];
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
@@ -135,7 +130,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
               <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32 }} />
             ) : (
               <Flex vertical gap={2}>
-                {sortedSubscriptions.map((s) => {
+                {subscriptions.map((s) => {
                   const selected = s.id === sub?.id;
                   return (
                     <Flex

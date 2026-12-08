@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AI Sub Switch",
+        "title": "ProviderDock",
         "width": 1080,
         "height": 700,
         "minWidth": 880,

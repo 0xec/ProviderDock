@@ -4,6 +4,32 @@ import { api, type Settings } from "./api";
 
 export const ACCENTS = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#30D158", "#FF9F0A"];
 
+// Single source of truth for card surfaces: the 订阅池 layout defines the look,
+// every Card and hand-rolled panel reuses these values so the app reads as one surface.
+export const CARD_RADIUS = 10;
+export const CARD_DARK_BG = "rgba(255, 255, 255, 0.045)";
+export const CARD_DARK_BORDER = "rgba(255, 255, 255, 0.07)";
+export const CARD_LIGHT_BORDER = "rgba(0, 0, 0, 0.06)";
+export const SIDEBAR_DARK_BG = "rgba(255, 255, 255, 0.02)";
+
+export function cardSurface(
+  dark: boolean,
+  highContrast: boolean,
+  token: { colorBgElevated: string; colorBorderSecondary: string },
+) {
+  return {
+    background: dark ? CARD_DARK_BG : token.colorBgElevated,
+    border: `1px solid ${
+      highContrast
+        ? token.colorBorderSecondary
+        : dark
+        ? CARD_DARK_BORDER
+        : CARD_LIGHT_BORDER
+    }`,
+    borderRadius: CARD_RADIUS,
+  };
+}
+
 export function accentPalette() {
   return ACCENTS;
 }
@@ -109,8 +135,14 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
         iconSize: 16,
         collapsedIconSize: 16,
       },
+      // Card surface lives in <SurfaceCard>; Card has no background component token.
       Card: { paddingLG: 16 },
-      Table: { headerBg: dark ? "#1F1F1F" : "#FAFAFA" },
+      Table: {
+        // Tables sit on the shared card surface: no opaque container/header fill.
+        headerBg: "transparent",
+        borderColor: dark ? CARD_DARK_BORDER : CARD_LIGHT_BORDER,
+        headerSplitColor: dark ? CARD_DARK_BORDER : CARD_LIGHT_BORDER,
+      },
       Segmented: {
         trackBg: dark ? "#18181A" : "#E5E5EA",
         itemSelectedBg: dark ? "#3A3A3D" : "#FFFFFF",

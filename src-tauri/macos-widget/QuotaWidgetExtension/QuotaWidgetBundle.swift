@@ -198,7 +198,7 @@ struct QuotaWidgetEntryView: View {
                 .foregroundStyle(.secondary)
             Text(String(localized: "暂未配置 Token"))
                 .font(.caption.bold())
-            Text(String(localized: "打开「AI额度助手」App 添加"))
+            Text("打开「ProviderDock」App 添加")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -262,7 +262,7 @@ struct QuotaWidgetEntryView: View {
 
     private var mediumView: some View {
         VStack(alignment: .leading, spacing: 6) {
-            headerBar(title: String(localized: "AI额度助手"))
+            headerBar(title: "ProviderDock")
 
             ForEach(entry.accounts.prefix(3)) { account in
                 AccountWidgetRow(account: account, snapshot: entry.snapshots[account.id])
@@ -287,7 +287,7 @@ struct QuotaWidgetEntryView: View {
 
     private var largeView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            headerBar(title: String(localized: "AI额度助手总览"))
+            headerBar(title: "ProviderDock")
 
             ForEach(entry.accounts.prefix(6)) { account in
                 AccountWidgetRow(account: account, snapshot: entry.snapshots[account.id], showDetail: true)
@@ -532,7 +532,7 @@ struct QuotaWidget: Widget {
         StaticConfiguration(kind: kind, provider: QuotaTimelineProvider()) { entry in
             QuotaWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName(String(localized: "AI额度助手"))
+        .configurationDisplayName("ProviderDock")
         .description(String(localized: "实时查看 OpenCode、StepFun、DeepSeek、Command Code、Grok、GLM、MiniMax、小米 MiMo 的 Plan 额度与余额。"))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }

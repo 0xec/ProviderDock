@@ -1,5 +1,26 @@
-import { Avatar, theme } from "antd";
+import { Avatar, Card, theme, type CardProps } from "antd";
 import { useIcon } from "./Icon";
+import { useApp } from "./store";
+import { cardSurface, isDarkMode } from "./theme";
+
+/**
+ * Card with the 订阅池 surface — the one card look used across every page.
+ * Ant Design's Card has no component-level background token, so pages share this
+ * wrapper instead of re-declaring the colour themselves.
+ */
+export function SurfaceCard({ style, ...rest }: CardProps) {
+  const { settings } = useApp();
+  const { token } = theme.useToken();
+  return (
+    <Card
+      {...rest}
+      style={{
+        ...cardSurface(isDarkMode(settings), !!settings.highContrast, token),
+        ...style,
+      }}
+    />
+  );
+}
 
 // Ant Design's semantic text tokens are rgba() strings, which cannot be
 // embedded in an SVG data URI as a paint value — flatten to #rrggbb.
@@ -34,7 +55,7 @@ export function BrandAvatar({
   // An SVG data URI cannot inherit `currentColor`, so resolve it to the
   // design system's text colour before substituting it into the markup.
   const resolved =
-    color === "currentColor" ? toHex(token.colorText, token.colorBgContainer) : color;
+    color === "currentColor" ? toHex(token.colorText, token.colorBgBase) : color;
   const src = useIcon(name, resolved);
   if (src) {
     return <Avatar shape={shape} size={size} src={src} alt={name} />;

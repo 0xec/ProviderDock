@@ -90,7 +90,7 @@ impl Agent for CodexAgent {
         let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
         if plan.route_mode == "proxy" {
             lines.push("[model_providers.ai-sub-switch]".into());
-            lines.push("name = \"AI Sub Switch Gateway\"".into());
+            lines.push("name = \"ProviderDock Gateway\"".into());
             lines.push(format!(
                 "base_url = \"http://127.0.0.1:{}/route/codex/v1\"",
                 plan.gateway_port

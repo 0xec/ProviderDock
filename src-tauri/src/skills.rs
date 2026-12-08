@@ -442,7 +442,7 @@ pub async fn search_skills_sh(query: &str) -> Result<Vec<Value>, String> {
     let resp = client
         .get("https://skills.sh/api/search")
         .query(&[("q", query.trim()), ("limit", "25")])
-        .header("User-Agent", "ai-sub-switch/0.1")
+        .header("User-Agent", "providerdock/0.1")
         .timeout(std::time::Duration::from_secs(12))
         .send()
         .await

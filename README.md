@@ -4,7 +4,7 @@
 
 统一管理多个 AI 编程 Agent 的模型来源：把 OpenCode、Claude Code、Claude Desktop、Codex、omp、Antigravity 等工具的模型请求，集中路由到你自己的模型订阅与 API Key 上。
 
-ProviderDock 是原 Qt 版「AI Sub Switch」的 Tauri 重写版，数据目录保持一致（`~/.ai-sub-switch`），可直接沿用原有数据。
+ProviderDock 是原 Qt 版的 Tauri 重写版，数据目录保持一致（`~/.ai-sub-switch`），可直接沿用原有数据。
 
 ---
 
@@ -102,7 +102,7 @@ bun run dev
 
 ### 数据与隐私
 
-所有数据都保存在本机 `~/.ai-sub-switch/` 目录（与原 AI Sub Switch 相同，可直接迁移）：
+所有数据都保存在本机 `~/.ai-sub-switch/` 目录（与原 Qt 版相同，可直接迁移）：
 
 | 路径 | 说明 |
 | --- | --- |
@@ -161,7 +161,7 @@ src-tauri/              Rust 后端
 
 Manage model sources for all your AI coding agents in one place: route requests from OpenCode, Claude Code, Claude Desktop, Codex, omp, and Antigravity to your own model subscriptions and API keys.
 
-ProviderDock is a Tauri rewrite of the original Qt app "AI Sub Switch". It keeps the same data directory (`~/.ai-sub-switch`), so existing data carries over unchanged.
+ProviderDock is a Tauri rewrite of the original Qt app. It keeps the same data directory (`~/.ai-sub-switch`), so existing data carries over unchanged.
 
 ### Features
 
@@ -255,7 +255,7 @@ npm works too: `npm install`, `npm run tauri dev`, `npm run tauri build`.
 
 ### Data and privacy
 
-Everything is stored locally under `~/.ai-sub-switch/` (the same directory as the original AI Sub Switch, so you can migrate seamlessly):
+Everything is stored locally under `~/.ai-sub-switch/` (the same directory as the original Qt app, so you can migrate seamlessly):
 
 | Path | Description |
 | --- | --- |
