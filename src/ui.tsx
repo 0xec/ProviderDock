@@ -1,7 +1,8 @@
 import { Avatar, Card, theme, type CardProps } from "antd";
+import type { CSSProperties, ReactNode } from "react";
 import { useIcon } from "./Icon";
 import { useApp } from "./store";
-import { cardSurface, isDarkMode } from "./theme";
+import { cardSurface, isDarkMode, successPill } from "./theme";
 
 /**
  * Card with the 订阅池 surface — the one card look used across every page.
@@ -32,6 +33,46 @@ export function toHex(color: string, backdrop: string): string {
   const bg = [1, 3, 5].map((i) => parseInt(backdrop.slice(i, i + 2), 16));
   const rgb = [0, 1, 2].map((i) => Math.round(parts[i] * alpha + bg[i] * (1 - alpha)));
   return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+// The app's one inline label chip (模型数量、已同步、版本号等). Kept as a plain
+// <span> rather than Ant Design's Tag so every page shares the same pill shape.
+export function Pill({
+  children,
+  tone = "neutral",
+  style,
+}: {
+  children: ReactNode;
+  tone?: "neutral" | "success" | "accent";
+  style?: CSSProperties;
+}) {
+  const { token } = theme.useToken();
+  const { settings } = useApp();
+  const palette = {
+    neutral: { background: token.colorFillSecondary, color: token.colorTextSecondary },
+    success: successPill(isDarkMode(settings)),
+    accent: { background: token.colorPrimaryBg, color: token.colorPrimary },
+  }[tone];
+  return (
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        padding: "1px 8px",
+        borderRadius: 999,
+        fontSize: 11,
+        fontWeight: 500,
+        lineHeight: "18px",
+        flexShrink: 0,
+        whiteSpace: "nowrap",
+        ...palette,
+        ...style,
+      }}
+    >
+      {children}
+    </span>
+  );
 }
 
 /**

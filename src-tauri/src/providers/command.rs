@@ -35,10 +35,6 @@ impl Provider for CommandProvider {
                 ),
                 ModelSpec::new("gpt-4.1", 128, 16, &["text", "image"], &[]),
             ],
-            remote_catalog: ["gpt-5-codex", "gpt-4.1", "gpt-4.1-mini", "o4-mini", "o3-pro"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
         }
     }
 
