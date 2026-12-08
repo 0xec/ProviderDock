@@ -73,11 +73,7 @@ pub fn encrypt(plaintext: &str) -> String {
     let mut nonce = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut nonce);
     let cipher = keystream_xor(&key, &nonce, plaintext.as_bytes());
-    format!(
-        "enc:v1:{}:{}",
-        to_hex(&nonce),
-        STANDARD.encode(cipher)
-    )
+    format!("enc:v1:{}:{}", to_hex(&nonce), STANDARD.encode(cipher))
 }
 
 pub fn decrypt(ciphertext: &str) -> String {

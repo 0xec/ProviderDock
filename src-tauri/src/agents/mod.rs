@@ -11,6 +11,8 @@ use crate::model::{
     WireProtocol,
 };
 use serde_json::{json, Value};
+use std::env;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -48,6 +50,98 @@ pub struct GatewayLocalResponse {
     pub body: Vec<u8>,
 }
 
+/// 检查命令是否存在于 PATH 或常见安装目录，避免 GUI 应用继承的 PATH 不完整。
+pub fn command_exists(command: &str) -> bool {
+    let mut dirs = vec![];
+    if let Some(path) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&path));
+    }
+    if let Some(home) = env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.extend([
+            home.join(".local/bin"),
+            home.join(".bun/bin"),
+            home.join(".npm-global/bin"),
+        ]);
+    }
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        let profile = PathBuf::from(profile);
+        dirs.extend([
+            profile.join(".local/bin"),
+            profile.join(".bun/bin"),
+            profile.join("AppData/Roaming/npm"),
+            profile.join(".cargo/bin"),
+        ]);
+    }
+    dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    let filename = if cfg!(windows) {
+        format!("{}.exe", command)
+    } else {
+        command.to_string()
+    };
+    dirs.iter().any(|dir| dir.join(&filename).is_file())
+}
+
+/// 检查桌面应用是否安装；不把残留配置目录视为安装依据。
+pub fn application_exists(names: &[&str]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        return names.iter().any(|name| {
+            roots
+                .iter()
+                .any(|root| root.join(format!("{}.app", name)).is_dir())
+        });
+    }
+    #[cfg(windows)]
+    {
+        let mut roots = vec![];
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(value) = env::var_os(key) {
+                roots.push(PathBuf::from(value));
+            }
+        }
+        return names.iter().any(|name| {
+            roots.iter().any(|root| {
+                root.join(format!("{}.exe", name)).is_file()
+                    || root.join(name).join(format!("{}.exe", name)).is_file()
+            })
+        });
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut roots = vec![PathBuf::from("/usr/share/applications")];
+        if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
+            roots.push(PathBuf::from(data_home).join("applications"));
+        }
+        if let Some(home) = env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join(".local/share/applications"));
+        }
+        return names.iter().any(|name| {
+            let prefix = format!("{}.", name.to_lowercase());
+            roots.iter().any(|root| {
+                std::fs::read_dir(root).ok().is_some_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .starts_with(&prefix)
+                    })
+                })
+            })
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    {
+        let _ = names;
+        false
+    }
+}
+
 /// Core Agent abstraction.
 ///
 /// Adding a new Agent only requires implementing `Agent` in `agents/<name>.rs`
@@ -56,6 +150,11 @@ pub trait Agent: Send + Sync {
     fn id(&self) -> &str;
     fn descriptor(&self) -> AgentDescriptor;
     fn icon_file(&self) -> &str;
+
+    /// 是否真实安装在系统中；默认按同名的 CLI 命令检测。
+    fn is_installed(&self) -> bool {
+        command_exists(self.id())
+    }
 
     /// Path shown in UI (can be dynamic, e.g. Claude Desktop).
     fn display_config_path(&self) -> String {
@@ -190,8 +289,7 @@ impl AgentRegistry {
     }
 
     pub fn get_or_default(&self, id: &str) -> Arc<dyn Agent> {
-        self.get(id)
-            .unwrap_or_else(|| self.agents[0].clone())
+        self.get(id).unwrap_or_else(|| self.agents[0].clone())
     }
 
     pub fn icon_file_for(&self, id: &str) -> Option<&str> {

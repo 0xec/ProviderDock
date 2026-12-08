@@ -204,11 +204,19 @@ pub fn classify_period_str(raw: &str) -> WindowPeriod {
     let lower = raw.trim().to_lowercase();
     if lower.contains("5h") || lower.contains("five") || lower.contains("5小时") {
         WindowPeriod::FiveHour
-    } else if lower.contains("day") || lower.contains("daily") || lower.contains("24h") || lower.contains("每日") {
+    } else if lower.contains("day")
+        || lower.contains("daily")
+        || lower.contains("24h")
+        || lower.contains("每日")
+    {
         WindowPeriod::Daily
     } else if lower.contains("week") || lower.contains("7d") || lower.contains("本周") {
         WindowPeriod::Weekly
-    } else if lower.contains("month") || lower.contains("30d") || lower.contains("billing") || lower.contains("本月") {
+    } else if lower.contains("month")
+        || lower.contains("30d")
+        || lower.contains("billing")
+        || lower.contains("本月")
+    {
         WindowPeriod::Monthly
     } else {
         WindowPeriod::Custom(raw.trim().to_string())
@@ -321,8 +329,7 @@ fn parse_windowed_object(data: &Value) -> Vec<RateWindow> {
 
 /// Generic fallback parser supporting common window-based and balance-based quota JSON formats.
 pub fn parse_generic_quota(body: &str) -> Result<QuotaSnapshot, String> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|_| "响应不是有效 JSON".to_string())?;
+    let root: Value = serde_json::from_str(body).map_err(|_| "响应不是有效 JSON".to_string())?;
     if !root.is_object() {
         return Err("响应不是有效 JSON".into());
     }
@@ -405,7 +412,11 @@ pub fn parse_generic_quota(body: &str) -> Result<QuotaSnapshot, String> {
         let total_used = data.get("total_used").and_then(js_num).unwrap_or(0.0);
 
         snap.balances.push(BalanceBucket {
-            label: Some(if unlimited { "额度".into() } else { "剩余额度".into() }),
+            label: Some(if unlimited {
+                "额度".into()
+            } else {
+                "剩余额度".into()
+            }),
             currency: Currency::Credits,
             kind: if unlimited {
                 BalanceKind::Unlimited
