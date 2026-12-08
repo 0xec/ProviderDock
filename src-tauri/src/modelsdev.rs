@@ -196,7 +196,7 @@ impl ModelsDev {
             return Some(m.clone());
         }
         let target_tokens: Vec<&str> = norm_target
-            .split(|c| c == '-' || c == '_' || c == '.' || c == '/' || c == ':')
+            .split(['-', '_', '.', '/', ':'])
             .filter(|s| !s.is_empty())
             .collect();
         if target_tokens.is_empty() {
@@ -213,7 +213,7 @@ impl ModelsDev {
                 return Some(spec.clone());
             }
             let cand_tokens: Vec<&str> = c_norm
-                .split(|c| c == '-' || c == '_' || c == '.' || c == '/' || c == ':')
+                .split(['-', '_', '.', '/', ':'])
                 .filter(|s| !s.is_empty())
                 .collect();
             if cand_tokens.is_empty() {

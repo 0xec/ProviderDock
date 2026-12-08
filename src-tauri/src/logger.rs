@@ -80,7 +80,3 @@ fn redact_secrets(text: &str) -> String {
     out.push_str(rest);
     out
 }
-
-pub fn mask_secret(secret: &str) -> String {
-    crate::crypto::mask_secret(secret)
-}
