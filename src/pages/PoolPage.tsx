@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  App as AntApp,
   Button,
   Checkbox,
   Col,
@@ -24,8 +25,9 @@ import {
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
-import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode } from "../theme";
+import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
 import { BrandAvatar } from "../ui";
+import { formatResetCountdown } from "../format";
 import { api, type ModelSpec, type Subscription } from "../api";
 
 const { Text } = Typography;
@@ -365,8 +367,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                                 lineHeight: "18px",
                                 padding: "0 7px",
                                 borderRadius: 5,
-                                background: dark ? "rgba(48, 209, 88, 0.14)" : "rgba(52, 199, 89, 0.12)",
-                                color: dark ? "#4ADE80" : "#15803D",
+                                ...successPill(dark),
                               }}
                             >
                               输入 {m.inputModalities.join(", ")}
@@ -542,7 +543,7 @@ function QuotaSection({ sub }: { sub: Subscription }) {
                       status={has ? "normal" : "exception"}
                       style={{ margin: "8px 0 6px" }}
                     />
-                    <Text type="secondary" style={{ fontSize: 11 }}>{w.resetText || "—"}</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{w.resetText ? formatResetCountdown(w.resetText) : "—"}</Text>
                   </div>
                 );
               })}
@@ -803,13 +804,14 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   const [err, setErr] = useState("");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const { message } = AntApp.useApp();
 
   useEffect(() => {
     if (!open) return;
     setSelected([]);
     setQuery("");
     setErr("");
-    api.remoteCatalog(sub.id).then(setRemote).catch(() => {});
+    setRemote([]);
   }, [open, sub.id]);
 
   const fetchRemote = async () => {
@@ -817,8 +819,20 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     setErr("");
     try {
       const r = await api.fetchRemoteModels(sub.id);
-      if (!r.ok) setErr(r.error ?? "拉取失败");
-      setRemote(await api.remoteCatalog(sub.id));
+      const list = await api.remoteCatalog(sub.id);
+      setRemote(list);
+      const clean = (r.toast || "").replace(/^[✓⟳★↺⚠]\s*/u, "").trim();
+      if (r.ok) {
+        message.success(clean || `已拉取 ${list.length} 个远端模型`);
+      } else {
+        const reason = r.error ?? "拉取失败";
+        setErr(reason);
+        message.error(`拉取 /models 失败: ${reason}`);
+      }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      setErr(reason);
+      message.error(`拉取 /models 失败: ${reason}`);
     } finally {
       setLoading(false);
     }
@@ -886,7 +900,9 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
         <Text type="secondary" style={{ fontSize: 12 }}>
           {remote.length > 0
             ? `共 ${remote.length} 个远端模型${selected.length > 0 ? ` · 已选 ${selected.length}` : ""}`
-            : "点击左侧按钮拉取远端模型"}
+            : loading
+              ? "正在拉取 /models…"
+              : "点击左侧按钮拉取远端模型"}
         </Text>
       </Flex>
       <Input

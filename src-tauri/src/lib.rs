@@ -182,8 +182,8 @@ async fn fetch_remote_models_for_sub(app: tauri::State<'_, App>, sub_id: String)
 }
 
 #[tauri::command]
-fn enrich_model_from_models_dev(app: tauri::State<'_, App>, sub_id: String, model_id: String) -> String {
-    ops::enrich_model_from_models_dev(&app.inner().clone(), &sub_id, &model_id)
+async fn enrich_model_from_models_dev(app: tauri::State<'_, App>, sub_id: String, model_id: String) -> Result<String, String> {
+    Ok(ops::enrich_model_from_models_dev(&app.inner().clone(), &sub_id, &model_id).await)
 }
 
 #[tauri::command]
@@ -581,13 +581,6 @@ pub fn run() {
                         .gateway
                         .start(port, state.clone(), state.models_dev.clone());
                 }
-            }
-
-            if state.models_dev.cached_count() == 0 {
-                let md = state.models_dev.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = md.refresh_from_remote().await;
-                });
             }
 
             // Background quota refresh: shortly after startup, then every 5 minutes,
