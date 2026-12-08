@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{application_exists, command_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
@@ -14,6 +14,10 @@ impl Agent for AntigravityAgent {
 
     fn icon_file(&self) -> &str {
         "antigravity.svg"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("antigravity") || application_exists(&["Antigravity"])
     }
 
     fn descriptor(&self) -> AgentDescriptor {

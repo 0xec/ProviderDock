@@ -3,9 +3,46 @@ use crate::agents::{anthropic_endpoint_for_sub, Agent, AgentDescriptor, PlanCtx}
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 
 pub struct ClaudeCodeAgent;
+
+/// 更新 settings.json 中由 ProviderDock 管理的自定义 ENV。
+/// 先移除上一批自定义键，再写入新值，避免删除配置项后旧键残留。
+pub fn write_custom_env(
+    previous: &BTreeMap<String, String>,
+    next: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let path = "~/.claude/settings.json";
+    let real = expand_home(path);
+    let mut root = if real.exists() {
+        serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
+            .unwrap_or(json!({}))
+    } else {
+        json!({})
+    };
+    if !root.is_object() {
+        root = json!({});
+    }
+    let mut env = root
+        .get("env")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for key in previous.keys() {
+        env.remove(key);
+    }
+    for (key, value) in next {
+        env.insert(key.clone(), json!(value));
+    }
+    if env.is_empty() {
+        root.as_object_mut().map(|obj| obj.remove("env"));
+    } else {
+        root["env"] = Value::Object(env);
+    }
+    atomic_write("claude", path, &json_pretty(&root))
+}
 
 impl Agent for ClaudeCodeAgent {
     fn id(&self) -> &str {
@@ -60,7 +97,10 @@ impl Agent for ClaudeCodeAgent {
         if plan.route_mode == "proxy" {
             env.insert(
                 "ANTHROPIC_BASE_URL".into(),
-                json!(format!("http://127.0.0.1:{}/route/claude", plan.gateway_port)),
+                json!(format!(
+                    "http://127.0.0.1:{}/route/claude",
+                    plan.gateway_port
+                )),
             );
             env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("local-gateway-token"));
         } else {
@@ -83,6 +123,10 @@ impl Agent for ClaudeCodeAgent {
             ] {
                 env.insert(key.into(), json!(plan.default_binding.model_id));
             }
+        }
+        // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值。
+        for (key, value) in &plan.env {
+            env.insert(key.clone(), json!(value));
         }
         root["env"] = Value::Object(env);
         json_pretty(&root)
