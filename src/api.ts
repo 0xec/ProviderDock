@@ -1,0 +1,271 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type QuotaMetric = {
+  label: string;
+  value: string;
+  kind: "text" | "percent" | string;
+  remainingPercent: number;
+};
+
+export type QuotaWindow = {
+  label: string;
+  remainingPercent: number;
+  resetText: string;
+};
+
+export type ModelSpec = {
+  id: string;
+  contextLimitK: number;
+  maxOutputTokensK: number;
+  inputModalities: string[];
+  reasoningLevels: string[];
+};
+
+export type Subscription = {
+  id: string;
+  providerId: string;
+  name: string;
+  glyph: string;
+  protocol: string;
+  endpoint: string;
+  quotaEndpoint: string;
+  apiKey: string;
+  teamId: string;
+  projectId: string;
+  isWindowMode: boolean;
+  isNoQuota: boolean;
+  quotaMode: string;
+  windows: QuotaWindow[];
+  balanceText: string;
+  statusMetrics: QuotaMetric[];
+  cardMetrics: QuotaMetric[];
+  lastQuotaRefreshText: string;
+  refreshIntervalMinutes: number;
+  refreshMinutes: number;
+  refreshText: string;
+  models: ModelSpec[];
+  usedByAgents: { agentName: string; models: string }[];
+};
+
+export type Binding = {
+  subId: string;
+  subName: string;
+  modelId: string;
+  isDefault: boolean;
+};
+
+export type AgentInfo = {
+  id: string;
+  name: string;
+  glyph: string;
+  configPath: string;
+  supportsMultiProvider: boolean;
+  enabled: boolean;
+  routeMode: string;
+  bindings: Binding[];
+  bindingCount: number;
+};
+
+export type ProviderInfo = {
+  id: string;
+  name: string;
+  endpoint: string;
+  protocols: string;
+  isWindowMode: boolean;
+  defaultQuotaMode: string;
+};
+
+export type McpServer = {
+  id: string;
+  name: string;
+  transport: string;
+  desc: string;
+  targets: Record<string, boolean>;
+};
+
+export type Skill = {
+  id: string;
+  name: string;
+  source: string;
+  desc: string;
+  targets: Record<string, boolean>;
+  hasGit?: boolean;
+  updateAvailable?: boolean;
+};
+
+export type SkillAgent = { id: string; name: string; skillsDir: string };
+
+export type UsageLog = {
+  id: number;
+  time: string;
+  agent: string;
+  sub: string;
+  model: string;
+  cost: string;
+  input: string;
+  output: string;
+  cache: string;
+  cachePct: string;
+  speed: string;
+  ttft: string;
+  date: string;
+  status: number;
+  errorBody: string;
+};
+
+export type Settings = {
+  quotaDisplayMode: "used" | "remaining";
+  launchAtLogin: boolean;
+  gatewayAutoStart: boolean;
+  gatewayPort: number;
+  settingsCategory: number;
+  winWidgetMode: number;
+  themeMode: "system" | "light" | "dark";
+  lightPreset: string;
+  darkPreset: string;
+  highContrast: boolean;
+  customAccent: string;
+  logDir: string;
+  logFile: string;
+  backupDir: string;
+  centralSkillsDir: string;
+  gatewayRunning: boolean;
+  gatewayActivePort: number;
+};
+
+export type Snapshot = {
+  agents: AgentInfo[];
+  subscriptions: Subscription[];
+  providers: ProviderInfo[];
+  mcpServers: McpServer[];
+  skills: Skill[];
+  skillAgents: SkillAgent[];
+  usageLogs: UsageLog[];
+  settings: Settings;
+  centralSkillsDir: string;
+};
+
+export type SkillSearchResult = {
+  id: string;
+  source: string;
+  skillId: string;
+  name: string;
+  installs: number;
+  installed?: boolean;
+};
+
+export const api = {
+  snapshot: () => invoke<Snapshot>("get_snapshot"),
+  settings: () => invoke<Settings>("get_settings"),
+
+  toggleAgentEnabled: (agentId: string) =>
+    invoke<string>("toggle_agent_enabled", { agentId }),
+  setAgentRouteMode: (agentId: string, mode: string) =>
+    invoke<string>("set_agent_route_mode", { agentId, mode }),
+  toggleModelBinding: (agentId: string, subId: string, modelId: string) =>
+    invoke<string>("toggle_model_binding", { agentId, subId, modelId }),
+  toggleAllModelsForSub: (agentId: string, subId: string) =>
+    invoke<string>("toggle_all_models_for_sub", { agentId, subId }),
+  moveModelBinding: (agentId: string, fromIndex: number, toIndex: number) =>
+    invoke<string>("move_model_binding", { agentId, fromIndex, toIndex }),
+  setDefaultModel: (agentId: string, subId: string, modelId: string) =>
+    invoke<string>("set_default_model", { agentId, subId, modelId }),
+  previewAgentConfig: (agentId: string) =>
+    invoke<string>("preview_agent_config", { agentId }),
+  syncAgentConfig: (agentId: string) =>
+    invoke<string>("sync_agent_config", { agentId }),
+
+  saveSubscription: (p: {
+    subId: string;
+    providerId: string;
+    name: string;
+    endpoint: string;
+    quotaEndpoint: string;
+    apiKey: string;
+    teamId: string;
+    projectId: string;
+    refreshMinutes: number;
+    quotaMode: string;
+    protocol: string;
+  }) =>
+    invoke<{ id: string | null; toast: string }>("save_subscription_account", {
+      subId: p.subId,
+      providerId: p.providerId,
+      name: p.name,
+      endpoint: p.endpoint,
+      quotaEndpoint: p.quotaEndpoint,
+      apiKey: p.apiKey,
+      teamId: p.teamId,
+      projectId: p.projectId,
+      refreshMinutes: p.refreshMinutes,
+      quotaMode: p.quotaMode,
+      protocol: p.protocol,
+    }),
+  deleteSubscription: (subId: string) =>
+    invoke<string>("delete_subscription_account", { subId }),
+
+  updateModelLimits: (subId: string, modelId: string, ctxK: number, outK: number) =>
+    invoke<string>("update_model_limits", { subId, modelId, ctxK, outK }),
+  toggleModelModality: (subId: string, modelId: string, modality: string) =>
+    invoke<string>("toggle_model_modality", { subId, modelId, modality }),
+  toggleModelReasoning: (subId: string, modelId: string, level: string) =>
+    invoke<string>("toggle_model_reasoning", { subId, modelId, level }),
+  remoteCatalog: (subId: string) =>
+    invoke<string[]>("remote_catalog_for_sub", { subId }),
+  addModels: (subId: string, modelIds: string[]) =>
+    invoke<string>("add_models_to_sub", { subId, modelIds }),
+  removeModels: (subId: string, modelIds: string[]) =>
+    invoke<string>("remove_models_from_sub", { subId, modelIds }),
+  fetchRemoteModels: (subId: string) =>
+    invoke<{ ok: boolean; toast: string; error?: string }>(
+      "fetch_remote_models_for_sub",
+      { subId }
+    ),
+  enrichModel: (subId: string, modelId: string) =>
+    invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
+  refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),
+
+  saveMcp: (mcpId: string, name: string, transport: string, desc: string) =>
+    invoke<string>("save_mcp_server", { mcpId, name, transport, desc }),
+  deleteMcp: (mcpId: string) => invoke<string>("delete_mcp_server", { mcpId }),
+  toggleMcpTarget: (mcpId: string, agentId: string) =>
+    invoke<string>("toggle_mcp_target", { mcpId, agentId }),
+  scanMcp: () => invoke<string>("scan_agent_mcp_servers"),
+  syncAllMcp: () => invoke<string>("sync_all_mcp_servers"),
+
+  scanSkills: () => invoke<string>("scan_agent_skills"),
+  toggleSkillTarget: (skillId: string, agentId: string) =>
+    invoke<string>("toggle_skill_target", { skillId, agentId }),
+  deleteSkill: (skillId: string) => invoke<string>("delete_skill", { skillId }),
+  searchSkills: (query: string) =>
+    invoke<{ ok: boolean; results: SkillSearchResult[]; error?: string }>(
+      "search_skills_sh",
+      { query }
+    ),
+  installSkills: (items: SkillSearchResult[]) =>
+    invoke<string>("install_skills_from_sh", { items }),
+  checkSkillUpdates: () => invoke<string>("check_skill_updates"),
+  updateSkill: (skillId: string) => invoke<string>("update_skill", { skillId }),
+  updateAllSkills: () => invoke<string>("update_all_skills"),
+
+  analytics: (agentFilter: string, metricIdx: number) =>
+    invoke<any>("compute_analytics", { agentFilter, metricIdx }),
+  clearLogs: () => invoke<string>("clear_usage_logs"),
+  refreshAllQuotas: () => invoke<string>("refresh_all_quotas"),
+  refreshQuota: (subId: string) =>
+    invoke<{ ok: boolean; toast: string }>("refresh_quota_for_sub", { subId }),
+
+  iconDataUri: (name: string, colorHex: string) =>
+    invoke<string>("icon_data_uri", { name, colorHex }),
+  setSetting: (key: string, value: string) =>
+    invoke<string>("set_setting", { key, value }),
+  setGatewayPort: (port: number) =>
+    invoke<string>("set_gateway_port", { port }),
+  gatewayToggle: () => invoke<string>("gateway_toggle"),
+  gatewayStart: () => invoke<string>("gateway_start"),
+  gatewayStop: () => invoke<string>("gateway_stop"),
+  gatewayRunning: () => invoke<boolean>("gateway_running"),
+  toggleFloatingWidget: () => invoke<boolean>("toggle_floating_widget"),
+  openLogDir: () => invoke<string>("open_log_directory"),
+  openBackupDir: () => invoke<string>("open_backup_directory"),
+};
