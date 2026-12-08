@@ -1,7 +1,5 @@
 use crate::model::{ModelSpec, ProviderDescriptor, QuotaMode, SubscriptionAccount, WireProtocol};
-use crate::providers::quota_common::{
-    epoch_to_ms, js_i64, parse_generic_quota, pct_clamp,
-};
+use crate::providers::quota_common::{epoch_to_ms, js_i64, parse_generic_quota, pct_clamp};
 use crate::providers::{strip_bearer, Provider, QuotaRequest};
 use crate::quota::*;
 use serde_json::{json, Value};
@@ -41,7 +39,9 @@ impl Provider for GlmProvider {
     fn default_endpoint_for_mode(&self, mode: QuotaMode) -> String {
         match mode {
             QuotaMode::Window => "https://open.bigmodel.cn/api/coding/paas/v4".to_string(),
-            QuotaMode::Balance | QuotaMode::None => "https://open.bigmodel.cn/api/paas/v4".to_string(),
+            QuotaMode::Balance | QuotaMode::None => {
+                "https://open.bigmodel.cn/api/paas/v4".to_string()
+            }
         }
     }
 

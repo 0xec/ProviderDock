@@ -136,7 +136,11 @@ impl Provider for CommandProvider {
                         currency: Currency::Usd,
                     });
                 }
-                if credits.contains_key("monthlyCredits") || monthly > 0.0 || purchased > 0.0 || free > 0.0 {
+                if credits.contains_key("monthlyCredits")
+                    || monthly > 0.0
+                    || purchased > 0.0
+                    || free > 0.0
+                {
                     let primary_amount = if credits.contains_key("monthlyCredits") {
                         monthly
                     } else {
@@ -178,8 +182,10 @@ impl Provider for CommandProvider {
         {
             let used_mins =
                 js_num_or(sandbox_minutes.get("usedMinutes").unwrap_or(&json!(0)), 0.0) as i64;
-            let limit_mins =
-                js_num_or(sandbox_minutes.get("limitMinutes").unwrap_or(&json!(0)), 0.0) as i64;
+            let limit_mins = js_num_or(
+                sandbox_minutes.get("limitMinutes").unwrap_or(&json!(0)),
+                0.0,
+            ) as i64;
             let overage = js_num_or(sandbox_minutes.get("overageUsd").unwrap_or(&json!(0)), 0.0);
             if limit_mins > 0 || used_mins > 0 || overage > 0.0 {
                 let mut text = format!("{} / {} 分钟", used_mins, limit_mins);

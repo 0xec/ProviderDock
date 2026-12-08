@@ -1,5 +1,5 @@
 use crate::agents::config_io::*;
-use crate::agents::{Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{application_exists, command_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
@@ -14,6 +14,10 @@ impl Agent for CodexAgent {
 
     fn icon_file(&self) -> &str {
         "openai.svg"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("codex") || application_exists(&["Codex"])
     }
 
     fn descriptor(&self) -> AgentDescriptor {
@@ -294,8 +298,7 @@ impl Agent for CodexAgent {
                     continue;
                 }
                 toml.push(format!("command = \"{}\"", parts[0]));
-                let quoted: Vec<String> =
-                    parts[1..].iter().map(|p| format!("\"{}\"", p)).collect();
+                let quoted: Vec<String> = parts[1..].iter().map(|p| format!("\"{}\"", p)).collect();
                 toml.push(format!("args = [{}]", quoted.join(", ")));
             }
             toml.push(String::new());
@@ -334,7 +337,9 @@ impl Agent for CodexAgent {
                 String::new()
             };
             if !transport.is_empty() {
-                out.push(json!({"name": name.clone(), "transport": transport, "enabled": *enabled}));
+                out.push(
+                    json!({"name": name.clone(), "transport": transport, "enabled": *enabled}),
+                );
             }
             name.clear();
             cmd.clear();
@@ -369,7 +374,9 @@ impl Agent for CodexAgent {
             }
             if let Some(eq) = line.find('=') {
                 let key = line[..eq].trim();
-                let val = line[eq + 1..].trim().trim_matches(|c| c == '"' || c == '\'');
+                let val = line[eq + 1..]
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'');
                 match key {
                     "command" => cur_cmd = val.to_string(),
                     "url" => cur_url = val.to_string(),
@@ -378,11 +385,7 @@ impl Agent for CodexAgent {
                         let inner = &val[1..val.len() - 1];
                         cur_args = inner
                             .split(',')
-                            .map(|s| {
-                                s.trim()
-                                    .trim_matches(|c| c == '"' || c == '\'')
-                                    .to_string()
-                            })
+                            .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
                             .filter(|s| !s.is_empty())
                             .collect();
                     }

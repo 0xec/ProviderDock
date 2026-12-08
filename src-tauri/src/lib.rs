@@ -15,9 +15,9 @@ mod quota;
 mod skills;
 mod state;
 mod storage;
-mod widget_sync;
 #[cfg(test)]
 mod tests;
+mod widget_sync;
 
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -61,21 +61,37 @@ fn toggle_model_binding(
     sub_id: String,
     model_id: String,
 ) -> String {
-    ops::toggle_model_binding(&app.inner().clone(), &agent_id, &sub_id, &model_id).unwrap_or_default()
+    ops::toggle_model_binding(&app.inner().clone(), &agent_id, &sub_id, &model_id)
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn toggle_all_models_for_sub(app: tauri::State<'_, App>, agent_id: String, sub_id: String) -> String {
+fn toggle_all_models_for_sub(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    sub_id: String,
+) -> String {
     ops::toggle_all_models_for_sub(&app.inner().clone(), &agent_id, &sub_id).unwrap_or_default()
 }
 
 #[tauri::command]
-fn move_model_binding(app: tauri::State<'_, App>, agent_id: String, from_index: usize, to_index: usize) -> String {
-    ops::move_model_binding(&app.inner().clone(), &agent_id, from_index, to_index).unwrap_or_default()
+fn move_model_binding(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    from_index: usize,
+    to_index: usize,
+) -> String {
+    ops::move_model_binding(&app.inner().clone(), &agent_id, from_index, to_index)
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn set_default_model(app: tauri::State<'_, App>, agent_id: String, sub_id: String, model_id: String) -> String {
+fn set_default_model(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    sub_id: String,
+    model_id: String,
+) -> String {
     ops::set_default_model(&app.inner().clone(), &agent_id, &sub_id, &model_id).unwrap_or_default()
 }
 
@@ -87,6 +103,15 @@ fn preview_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String 
 #[tauri::command]
 fn sync_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String {
     ops::sync_agent_config(&app.inner().clone(), &agent_id).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_agent_env(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    env: std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    ops::save_agent_env(&app.inner().clone(), &agent_id, env)
 }
 
 #[tauri::command]
@@ -144,17 +169,33 @@ fn toggle_subscription_floating(app: tauri::State<'_, App>, sub_id: String) -> S
 }
 
 #[tauri::command]
-fn update_model_limits(app: tauri::State<'_, App>, sub_id: String, model_id: String, ctx_k: i32, out_k: i32) -> String {
+fn update_model_limits(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    ctx_k: i32,
+    out_k: i32,
+) -> String {
     ops::update_model_limits(&app.inner().clone(), &sub_id, &model_id, ctx_k, out_k)
 }
 
 #[tauri::command]
-fn toggle_model_modality(app: tauri::State<'_, App>, sub_id: String, model_id: String, modality: String) -> String {
+fn toggle_model_modality(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    modality: String,
+) -> String {
     ops::toggle_model_modality(&app.inner().clone(), &sub_id, &model_id, &modality)
 }
 
 #[tauri::command]
-fn toggle_model_reasoning(app: tauri::State<'_, App>, sub_id: String, model_id: String, level: String) -> String {
+fn toggle_model_reasoning(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    level: String,
+) -> String {
     ops::toggle_model_reasoning(&app.inner().clone(), &sub_id, &model_id, &level)
 }
 
@@ -169,20 +210,33 @@ fn add_models_to_sub(app: tauri::State<'_, App>, sub_id: String, model_ids: Vec<
 }
 
 #[tauri::command]
-fn remove_models_from_sub(app: tauri::State<'_, App>, sub_id: String, model_ids: Vec<String>) -> String {
+fn remove_models_from_sub(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_ids: Vec<String>,
+) -> String {
     ops::remove_models_from_sub(&app.inner().clone(), &sub_id, &model_ids)
 }
 
 #[tauri::command]
-async fn fetch_remote_models_for_sub(app: tauri::State<'_, App>, sub_id: String) -> Result<Value, String> {
+async fn fetch_remote_models_for_sub(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+) -> Result<Value, String> {
     match ops::fetch_remote_models(&app.inner().clone(), &sub_id).await {
         Ok(toast) => Ok(serde_json::json!({"ok": true, "toast": toast})),
-        Err(e) => Ok(serde_json::json!({"ok": false, "toast": format!("⚠ 拉取 /models 失败: {}", e), "error": e})),
+        Err(e) => Ok(
+            serde_json::json!({"ok": false, "toast": format!("⚠ 拉取 /models 失败: {}", e), "error": e}),
+        ),
     }
 }
 
 #[tauri::command]
-async fn enrich_model_from_models_dev(app: tauri::State<'_, App>, sub_id: String, model_id: String) -> Result<String, String> {
+async fn enrich_model_from_models_dev(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+) -> Result<String, String> {
     Ok(ops::enrich_model_from_models_dev(&app.inner().clone(), &sub_id, &model_id).await)
 }
 
@@ -196,7 +250,13 @@ async fn refresh_models_dev_catalog(app: tauri::State<'_, App>) -> Result<String
 }
 
 #[tauri::command]
-fn save_mcp_server(app: tauri::State<'_, App>, mcp_id: String, name: String, transport: String, desc: String) -> String {
+fn save_mcp_server(
+    app: tauri::State<'_, App>,
+    mcp_id: String,
+    name: String,
+    transport: String,
+    desc: String,
+) -> String {
     ops::save_mcp_server(&app.inner().clone(), &mcp_id, &name, &transport, &desc)
 }
 
@@ -244,27 +304,36 @@ async fn search_skills_sh(query: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn install_skills_from_sh(app: tauri::State<'_, App>, items: Vec<Value>) -> Result<String, String> {
+async fn install_skills_from_sh(
+    app: tauri::State<'_, App>,
+    items: Vec<Value>,
+) -> Result<String, String> {
     let hub = app.inner().clone();
-    Ok(tauri::async_runtime::spawn_blocking(move || ops::install_skills(&hub, &items))
-        .await
-        .unwrap_or_default())
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || ops::install_skills(&hub, &items))
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
 async fn check_skill_updates(app: tauri::State<'_, App>) -> Result<String, String> {
     let hub = app.inner().clone();
-    Ok(tauri::async_runtime::spawn_blocking(move || ops::check_skill_updates(&hub))
-        .await
-        .unwrap_or_default())
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || ops::check_skill_updates(&hub))
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
 async fn update_skill(app: tauri::State<'_, App>, skill_id: String) -> Result<String, String> {
     let hub = app.inner().clone();
-    Ok(tauri::async_runtime::spawn_blocking(move || ops::update_skills(&hub, &[skill_id]))
-        .await
-        .unwrap_or_default())
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || ops::update_skills(&hub, &[skill_id]))
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -274,7 +343,11 @@ async fn update_all_skills(app: tauri::State<'_, App>) -> Result<String, String>
         let list = ops::skills_model(&hub);
         let ids: Vec<String> = list
             .iter()
-            .filter(|m| m.get("updateAvailable").and_then(|v| v.as_bool()).unwrap_or(false))
+            .filter(|m| {
+                m.get("updateAvailable")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
             .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(String::from))
             .collect();
         ops::update_skills(&hub, &ids)
@@ -334,21 +407,30 @@ async fn refresh_all_quotas(app: tauri::State<'_, App>) -> Result<String, String
 }
 
 #[tauri::command]
-async fn refresh_quota_for_sub(app: tauri::State<'_, App>, sub_id: String) -> Result<Value, String> {
+async fn refresh_quota_for_sub(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+) -> Result<Value, String> {
     let hub = app.inner().clone();
     let sub = match hub.find_sub(&sub_id) {
         Some(s) => s,
         None => return Ok(serde_json::json!({"ok": false, "toast": "未找到要刷新的订阅"})),
     };
     if sub.api_key.trim().is_empty() {
-        return Ok(serde_json::json!({"ok": false, "toast": format!("⚠ 「{}」未配置 API Key，无法刷新额度", sub.name)}));
+        return Ok(
+            serde_json::json!({"ok": false, "toast": format!("⚠ 「{}」未配置 API Key，无法刷新额度", sub.name)}),
+        );
     }
     if sub.quota_mode == model::QuotaMode::None {
-        return Ok(serde_json::json!({"ok": false, "toast": format!("「{}」已关闭额度查询", sub.name)}));
+        return Ok(
+            serde_json::json!({"ok": false, "toast": format!("「{}」已关闭额度查询", sub.name)}),
+        );
     }
     Ok(match state::fetch_quota_for(&hub, &sub).await {
         Ok(_) => serde_json::json!({"ok": true, "toast": format!("✓ 已刷新「{}」额度", sub.name)}),
-        Err(e) => serde_json::json!({"ok": false, "toast": format!("⚠ {} 额度刷新失败: {}", sub.name, e)}),
+        Err(e) => {
+            serde_json::json!({"ok": false, "toast": format!("⚠ {} 额度刷新失败: {}", sub.name, e)})
+        }
     })
 }
 
@@ -467,7 +549,8 @@ fn set_floating_always_on_top(
         if always_on_top { "1" } else { "0" },
     );
     if let Some(w) = app.get_webview_window("float") {
-        w.set_always_on_top(always_on_top).map_err(|e| e.to_string())?;
+        w.set_always_on_top(always_on_top)
+            .map_err(|e| e.to_string())?;
     }
     Ok(always_on_top)
 }
@@ -616,6 +699,7 @@ pub fn run() {
             set_default_model,
             preview_agent_config,
             sync_agent_config,
+            save_agent_env,
             save_subscription_account,
             delete_subscription_account,
             toggle_subscription_floating,

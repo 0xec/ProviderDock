@@ -77,10 +77,7 @@ impl ProtocolCodec for AnthropicCodec {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            stream: obj
-                .get("stream")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            stream: obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false),
             max_output_tokens: obj.get("max_tokens").and_then(|v| v.as_i64()),
             temperature: obj.get("temperature").and_then(|v| v.as_f64()),
             top_p: obj.get("top_p").and_then(|v| v.as_f64()),
@@ -504,7 +501,10 @@ impl ProtocolCodec for AnthropicCodec {
                 .iter()
                 .map(|t| {
                     let schema = if t.parameters.is_object()
-                        && t.parameters.as_object().map(|o| !o.is_empty()).unwrap_or(false)
+                        && t.parameters
+                            .as_object()
+                            .map(|o| !o.is_empty())
+                            .unwrap_or(false)
                     {
                         t.parameters.clone()
                     } else {
@@ -756,7 +756,11 @@ impl AnthropicStreamDecoder {
 }
 
 impl StreamDecoder for AnthropicStreamDecoder {
-    fn push_sse_event(&mut self, event_name: Option<&str>, data: &str) -> Vec<CanonicalStreamEvent> {
+    fn push_sse_event(
+        &mut self,
+        event_name: Option<&str>,
+        data: &str,
+    ) -> Vec<CanonicalStreamEvent> {
         let mut out = vec![];
         let trimmed = data.trim();
         if trimmed.is_empty() {

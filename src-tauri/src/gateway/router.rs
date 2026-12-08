@@ -1,5 +1,7 @@
 use crate::agents::Agent;
-use crate::model::{ordered_bindings_default_first, AgentConfigPlan, ModelSpec, SubscriptionAccount};
+use crate::model::{
+    ordered_bindings_default_first, AgentConfigPlan, ModelSpec, SubscriptionAccount,
+};
 use crate::providers::Provider;
 use std::sync::Arc;
 

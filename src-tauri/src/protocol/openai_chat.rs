@@ -26,10 +26,7 @@ impl ProtocolCodec for OpenAiChatCodec {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            stream: obj
-                .get("stream")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            stream: obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false),
             max_output_tokens: obj
                 .get("max_completion_tokens")
                 .or_else(|| obj.get("max_tokens"))
@@ -539,8 +536,7 @@ impl ProtocolCodec for OpenAiChatCodec {
             "total_tokens": prompt_tokens + completion_tokens,
         });
         if resp.usage.cache_read_tokens > 0 {
-            usage["prompt_tokens_details"] =
-                json!({"cached_tokens": resp.usage.cache_read_tokens});
+            usage["prompt_tokens_details"] = json!({"cached_tokens": resp.usage.cache_read_tokens});
         }
 
         Ok(json!({
@@ -591,10 +587,7 @@ impl ProtocolCodec for OpenAiChatCodec {
             );
             modified = true;
         }
-        let is_stream = obj
-            .get("stream")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let is_stream = obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
         if is_stream && obj.get("stream_options").is_none() {
             obj.insert("stream_options".into(), json!({"include_usage": true}));
             modified = true;
@@ -751,7 +744,11 @@ impl OpenAiChatStreamDecoder {
 }
 
 impl StreamDecoder for OpenAiChatStreamDecoder {
-    fn push_sse_event(&mut self, _event_name: Option<&str>, data: &str) -> Vec<CanonicalStreamEvent> {
+    fn push_sse_event(
+        &mut self,
+        _event_name: Option<&str>,
+        data: &str,
+    ) -> Vec<CanonicalStreamEvent> {
         let mut out = vec![];
         let trimmed = data.trim();
         if trimmed.is_empty() || trimmed == "[DONE]" {
@@ -856,11 +853,7 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
-                        out.push(CanonicalStreamEvent::ToolCallStart {
-                            index: i,
-                            id,
-                            name,
-                        });
+                        out.push(CanonicalStreamEvent::ToolCallStart { index: i, id, name });
                         i
                     }
                 };
@@ -924,7 +917,10 @@ struct OpenAiChatStreamEncoder {
 impl OpenAiChatStreamEncoder {
     fn new(model: &str) -> Self {
         Self {
-            id: format!("chatcmpl_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
+            id: format!(
+                "chatcmpl_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..16]
+            ),
             model: model.to_string(),
             sent_role: false,
             finished: false,
@@ -973,7 +969,9 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
             }
             CanonicalStreamEvent::ThinkingDelta { text, .. } => {
                 if !text.is_empty() {
-                    out.push(self.chunk_with_delta(json!({"reasoning_content": text}), Value::Null));
+                    out.push(
+                        self.chunk_with_delta(json!({"reasoning_content": text}), Value::Null),
+                    );
                 }
             }
             CanonicalStreamEvent::TextDelta { text, .. } => {
