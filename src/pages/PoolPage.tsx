@@ -22,7 +22,7 @@ import {
   Alert,
   theme as antdTheme,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useApp, useQuotaView } from "../store";
 import { isDarkMode } from "../theme";
 import { BrandAvatar } from "../ui";
@@ -91,7 +91,10 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const [addModelOpen, setAddModelOpen] = useState(false);
   const [paramModel, setParamModel] = useState<ModelSpec | null>(null);
 
-  const sub = subscriptions.find((s) => s.id === selectedSubId) ?? subscriptions[0];
+  const sortedSubscriptions = [...subscriptions].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true })
+  );
+  const sub = sortedSubscriptions.find((s) => s.id === selectedSubId) ?? sortedSubscriptions[0];
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
@@ -132,7 +135,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
               <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32 }} />
             ) : (
               <Flex vertical gap={2}>
-                {subscriptions.map((s) => {
+                {sortedSubscriptions.map((s) => {
                   const selected = s.id === sub?.id;
                   return (
                     <Flex
@@ -779,13 +782,13 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   const [remote, setRemote] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [custom, setCustom] = useState("");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
     setSelected([]);
-    setCustom("");
+    setQuery("");
     setErr("");
     api.remoteCatalog(sub.id).then(setRemote).catch(() => {});
   }, [open, sub.id]);
@@ -803,56 +806,123 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   };
 
   const existing = new Set(sub.models.map((m) => m.id));
-  const available = remote.filter((id) => !existing.has(id));
+  const trimmedQuery = query.trim();
+  const keyword = trimmedQuery.toLowerCase();
+  const filteredRemote = keyword
+    ? remote.filter((id) => id.toLowerCase().includes(keyword))
+    : remote;
+  const filteredAvailable = filteredRemote.filter((id) => !existing.has(id));
+  const selectedSet = new Set(selected);
+  const allFilteredSelected =
+    filteredAvailable.length > 0 &&
+    filteredAvailable.every((id) => selectedSet.has(id));
+  const someFilteredSelected =
+    filteredAvailable.some((id) => selectedSet.has(id)) && !allFilteredSelected;
 
   const add = async () => {
-    const ids = [...selected];
-    if (custom.trim()) ids.push(custom.trim());
-    if (ids.length === 0) return onClose();
-    onDone((await api.addModels(sub.id, ids)) || "已添加模型");
+    if (selected.length === 0) return onClose();
+    onDone((await api.addModels(sub.id, selected)) || "已添加模型");
+  };
+
+  const addCustom = async () => {
+    if (!trimmedQuery) return;
+    onDone((await api.addModels(sub.id, [trimmedQuery])) || "已添加模型");
   };
 
   const toggleAll = () => {
-    setSelected(selected.length === available.length ? [] : available);
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredAvailable);
+      setSelected((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelected((prev) => Array.from(new Set([...prev, ...filteredAvailable])));
+    }
   };
 
+  const toggleOne = (id: string, checked: boolean) => {
+    setSelected((prev) =>
+      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)
+    );
+  };
+
+  const canAddCustom =
+    Boolean(trimmedQuery) &&
+    !existing.has(trimmedQuery) &&
+    !remote.includes(trimmedQuery);
+
   return (
-    <Modal open={open} title={`向「${sub.name}」添加模型`} onCancel={onClose} onOk={add} okText="添加" cancelText="取消" width={600}>
-      <Space.Compact style={{ width: "100%", marginBottom: 12 }}>
-        <Input placeholder="搜索远端模型或输入自定义模型 ID..." value={custom} onChange={(e) => setCustom(e.target.value)} onPressEnter={add} />
-        <Button loading={loading} onClick={fetchRemote}>拉取 /models</Button>
-      </Space.Compact>
+    <Modal
+      open={open}
+      title={`向「${sub.name}」添加模型`}
+      onCancel={onClose}
+      onOk={add}
+      okText={selected.length > 0 ? `添加 (${selected.length})` : "添加"}
+      okButtonProps={{ disabled: selected.length === 0 }}
+      cancelText="取消"
+      width={600}
+    >
+      <Flex justify="space-between" align="center" style={{ marginBottom: 10 }}>
+        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchRemote}>
+          拉取远端模型 (/models)
+        </Button>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {remote.length > 0
+            ? `共 ${remote.length} 个远端模型${selected.length > 0 ? ` · 已选 ${selected.length}` : ""}`
+            : "点击左侧按钮拉取远端模型"}
+        </Text>
+      </Flex>
+      <Input
+        allowClear
+        prefix={<SearchOutlined />}
+        placeholder="输入关键词实时过滤模型 ID..."
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        style={{ marginBottom: 12 }}
+      />
       {err && <Alert type="warning" showIcon message={err} style={{ marginBottom: 12 }} />}
-      {remote.length > 0 && (
+      {filteredRemote.length > 0 && (
         <Flex justify="space-between" align="center" style={{ marginBottom: 8 }}>
           <Checkbox
-            checked={available.length > 0 && selected.length === available.length}
-            indeterminate={selected.length > 0 && selected.length < available.length}
-            disabled={available.length === 0}
+            checked={allFilteredSelected}
+            indeterminate={someFilteredSelected}
+            disabled={filteredAvailable.length === 0}
             onChange={toggleAll}
           >
-            全选可添加项（{available.length}）
+            全选当前可添加项（{filteredAvailable.length}）
           </Checkbox>
           <Text type="secondary" style={{ fontSize: 12 }}>已添加的模型会显示为「已存在」</Text>
         </Flex>
       )}
       <div style={{ maxHeight: 360, overflow: "auto" }}>
         {remote.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无远端列表，可拉取或直接输入自定义 ID" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无远端模型列表，请点击上方按钮拉取" />
+        ) : filteredRemote.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`未找到匹配「${trimmedQuery}」的模型`} />
         ) : (
-          <Checkbox.Group value={selected} onChange={(v) => setSelected(v as string[])} style={{ width: "100%" }}>
-            <Flex vertical gap={6}>
-              {remote.map((id) => (
-                <Checkbox key={id} value={id} disabled={existing.has(id)}>
-                  <Text code>{id}</Text>
-                  {existing.has(id) && <Tag style={{ marginLeft: 8 }}>已存在</Tag>}
-                </Checkbox>
-              ))}
-            </Flex>
-          </Checkbox.Group>
+          <Flex vertical gap={6}>
+            {filteredRemote.map((id) => (
+              <Checkbox
+                key={id}
+                checked={selectedSet.has(id)}
+                disabled={existing.has(id)}
+                onChange={(e) => toggleOne(id, e.target.checked)}
+              >
+                <Text code>{id}</Text>
+                {existing.has(id) && <Tag style={{ marginLeft: 8 }}>已存在</Tag>}
+              </Checkbox>
+            ))}
+          </Flex>
         )}
       </div>
-      {custom.trim() && <Text type="success" style={{ fontSize: 12 }}>将添加自定义模型：{custom.trim()}</Text>}
+      {canAddCustom && (
+        <Flex justify="space-between" align="center" style={{ marginTop: 10 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            列表外模型？可直接添加自定义 ID
+          </Text>
+          <Button size="small" icon={<PlusOutlined />} onClick={addCustom}>
+            添加自定义模型「{trimmedQuery}」
+          </Button>
+        </Flex>
+      )}
     </Modal>
   );
 }

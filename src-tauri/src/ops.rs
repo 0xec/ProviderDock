@@ -945,14 +945,16 @@ pub fn set_setting(app: &AppState, key: &str, value: &str) {
     if let Ok(db) = app.db.lock() {
         let _ = db.set_setting(key, value);
     }
-    if key == "quotaDisplayMode" {
-        crate::widget_sync::sync_widget_state(app);
+    if key == "quotaDisplayMode" || key == "widgetBarWidthStyle" || key == "widgetSubOrder" {
+        app.emit_subscriptions_updated();
     }
 }
 
 pub fn get_settings(app: &AppState) -> Value {
     json!({
         "quotaDisplayMode": setting(app, "quotaDisplayMode", "used"),
+        "widgetBarWidthStyle": setting(app, "widgetBarWidthStyle", "fullWidth"),
+        "widgetSubOrder": serde_json::from_str::<Value>(&setting(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
         "launchAtLogin": setting(app, "launchAtLogin", "false") == "true",
         "gatewayAutoStart": setting(app, "gatewayAutoStart", "true") == "true",
         "gatewayPort": setting(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),

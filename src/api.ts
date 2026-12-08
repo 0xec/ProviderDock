@@ -117,6 +117,8 @@ export type UsageLog = {
 
 export type Settings = {
   quotaDisplayMode: "used" | "remaining";
+  widgetBarWidthStyle: "fullWidth" | "halfWidth";
+  widgetSubOrder: string[];
   launchAtLogin: boolean;
   gatewayAutoStart: boolean;
   gatewayPort: number;

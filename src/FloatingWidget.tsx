@@ -134,7 +134,15 @@ function WidgetBody({ dark }: { dark: boolean }) {
   }, [snap?.settings.winWidgetMode]);
 
   const allSubs = snap?.subscriptions ?? [];
-  const visibleSubs = useMemo(() => allSubs.filter((s) => s.showInFloating !== false), [allSubs]);
+  const widgetSubOrder = snap?.settings.widgetSubOrder ?? [];
+  const visibleSubs = useMemo(() => {
+    const filtered = allSubs.filter((s) => s.showInFloating !== false);
+    if (widgetSubOrder.length === 0) return filtered;
+    const orderMap = new Map(widgetSubOrder.map((id, i) => [id, i]));
+    return [...filtered].sort(
+      (a, b) => (orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+    );
+  }, [allSubs, widgetSubOrder]);
   const subs = useMemo(() => visibleSubs.slice(0, 6), [visibleSubs]);
 
   // Keep the frameless window sized to whichever shape is showing.

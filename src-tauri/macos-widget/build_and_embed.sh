@@ -27,7 +27,8 @@ if [ -d "$APP_BUNDLE" ]; then
   mkdir -p "$PLUGINS_DIR"
   rm -rf "$PLUGINS_DIR/QuotaWidgetExtension.appex"
   cp -R "$APPEX_SRC" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
-  codesign --force --sign - --deep "$APP_BUNDLE"
+  codesign --force --sign - --entitlements "$SCRIPT_DIR/QuotaWidgetExtension/QuotaWidgetExtension.entitlements" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  codesign --force --sign - "$APP_BUNDLE"
   pluginkit -a "$PLUGINS_DIR/QuotaWidgetExtension.appex" || true
   echo "Embedded QuotaWidgetExtension.appex into $APP_BUNDLE"
 else

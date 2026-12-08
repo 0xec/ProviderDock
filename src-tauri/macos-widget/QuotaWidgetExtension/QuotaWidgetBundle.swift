@@ -422,7 +422,7 @@ struct AccountWidgetRow: View {
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.7)
                                 }
-                                if let pct = win.usedPercent {
+                                if let pct = win.barPercent ?? win.usedPercent {
                                     QuotaProgressBar(usedPercent: pct, color: win.statusColor)
                                 }
                                 // 进度条下方始终保留一行高度，即使无重置信息也渲染空行
@@ -506,7 +506,7 @@ struct CompactWindowRow: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            if let pct = window.usedPercent {
+            if let pct = window.barPercent ?? window.usedPercent {
                 QuotaProgressBar(usedPercent: pct, color: window.statusColor)
                 // 进度条下方保留一行高度，保持行距稳定
                 Text(" ")

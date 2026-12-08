@@ -1,20 +1,24 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
+  Card,
   ColorPicker,
   Flex,
   InputNumber,
   Layout,
+  List,
   Menu,
   Segmented,
   Space,
   Switch,
+  Tag,
   Typography,
   theme,
 } from "antd";
+import { HolderOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api } from "../api";
-import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
+import { accentPalette, notifyThemeChanged } from "../theme";
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
@@ -65,8 +69,44 @@ function SettingRow({
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { settings, agents, subscriptions, run, reload } = useApp();
+  const { token } = theme.useToken();
   const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
   const [port, setPort] = useState(settings.gatewayPort ?? 18080);
+
+  // Drag-and-drop reorder state for widget subscription order (mirrors AgentsPage).
+  const [draggingIdx, setDraggingIdx] = useState(-1);
+  const [dragOverIdx, setDragOverIdx] = useState(-1);
+  const dragFrom = useRef(-1);
+  const dragOver = useRef(-1);
+  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const dragCleanup = useRef<(() => void) | null>(null);
+
+  const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
+
+  useEffect(() => () => dragCleanup.current?.(), []);
+
+  useEffect(() => {
+    setOptimisticOrder(null);
+  }, [settings.widgetSubOrder]);
+
+  const orderedWidgetSubs = useMemo(() => {
+    const visible = subscriptions.filter((s) => s.showInFloating !== false);
+    const order = optimisticOrder ?? settings.widgetSubOrder ?? [];
+    if (order.length === 0) return visible;
+    const orderMap = new Map(order.map((id, i) => [id, i]));
+    return [...visible].sort(
+      (a, b) => (orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+    );
+  }, [subscriptions, settings.widgetSubOrder, optimisticOrder]);
+
+  const moveWidgetSub = async (from: number, to: number) => {
+    const next = [...orderedWidgetSubs];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    const nextIds = next.map((s) => s.id);
+    setOptimisticOrder(nextIds);
+    await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+  };
 
   const saveSetting = async (key: string, value: string) => {
     await api.setSetting(key, value);
@@ -244,20 +284,141 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         return (
           <>
             <Title level={4} style={{ marginTop: 0 }}>桌面伴侣</Title>
-            <Paragraph type="secondary">配置桌面悬浮窗与状态展示行为。</Paragraph>
-            <SettingRow label="默认形态" last>
+            <Paragraph type="secondary">配置 macOS 小组件与桌面悬浮窗的展示顺序及样式。</Paragraph>
+            <SettingRow
+              label="macOS 小组件单条进度条"
+              description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"
+              last
+            >
               <Segmented
-                value={settings.winWidgetMode}
-                onChange={(v) => {
-                  saveSetting("winWidgetMode", String(v));
-                  notifyWidgetModeChanged();
-                }}
+                value={settings.widgetBarWidthStyle}
+                onChange={(v) => saveSetting("widgetBarWidthStyle", String(v))}
                 options={[
-                  { label: "展开卡片", value: 0 },
-                  { label: "贴边胶囊", value: 1 },
+                  { label: "横向拉满", value: "fullWidth" },
+                  { label: "固定半宽", value: "halfWidth" },
                 ]}
               />
             </SettingRow>
+            <Card
+              title="小组件订阅顺序"
+              size="small"
+              style={{ marginTop: 12 }}
+              extra={
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  按住拖拽调整顺序
+                </Text>
+              }
+              styles={orderedWidgetSubs.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
+            >
+              {orderedWidgetSubs.length === 0 ? (
+                <Text type="secondary">暂无开启桌面小组件展示的订阅，可在「订阅池」中开启。</Text>
+              ) : (
+                <List
+                  size="small"
+                  dataSource={orderedWidgetSubs}
+                  renderItem={(s, index) => {
+                    const isDragging = draggingIdx === index;
+                    const isDropTarget = dragOverIdx === index && draggingIdx !== -1 && draggingIdx !== index;
+                    const showTopLine = isDropTarget && draggingIdx > index;
+                    const showBottomLine = isDropTarget && draggingIdx < index;
+                    return (
+                      <div
+                        key={s.id}
+                        ref={(el) => {
+                          rowRefs.current[index] = el;
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0 || orderedWidgetSubs.length < 2) return;
+                          e.preventDefault();
+                          const startY = e.clientY;
+                          let active = false;
+                          const count = orderedWidgetSubs.length;
+
+                          const findTargetIndex = (clientY: number) => {
+                            for (let i = 0; i < count; i++) {
+                              const el = rowRefs.current[i];
+                              if (!el) continue;
+                              const rect = el.getBoundingClientRect();
+                              if (clientY <= rect.bottom) {
+                                return i;
+                              }
+                            }
+                            return count - 1;
+                          };
+
+                          const onMove = (ev: MouseEvent) => {
+                            if (!active) {
+                              if (Math.abs(ev.clientY - startY) <= 4) return;
+                              active = true;
+                              dragFrom.current = index;
+                              dragOver.current = index;
+                              setDraggingIdx(index);
+                              setDragOverIdx(index);
+                            }
+                            const nextIdx = findTargetIndex(ev.clientY);
+                            if (dragOver.current !== nextIdx) {
+                              dragOver.current = nextIdx;
+                              setDragOverIdx(nextIdx);
+                            }
+                          };
+
+                          const finish = () => {
+                            window.removeEventListener("mousemove", onMove);
+                            window.removeEventListener("mouseup", finish);
+                            dragCleanup.current = null;
+                            if (active) {
+                              const from = dragFrom.current;
+                              const to = dragOver.current;
+                              setDraggingIdx(-1);
+                              setDragOverIdx(-1);
+                              dragFrom.current = -1;
+                              dragOver.current = -1;
+                              if (from >= 0 && to >= 0 && from !== to) {
+                                void moveWidgetSub(from, to);
+                              }
+                            }
+                          };
+
+                          dragCleanup.current = finish;
+                          window.addEventListener("mousemove", onMove);
+                          window.addEventListener("mouseup", finish);
+                        }}
+                        style={{
+                          cursor: draggingIdx >= 0 ? "grabbing" : "grab",
+                          userSelect: "none",
+                          WebkitUserSelect: "none",
+                          opacity: isDragging ? 0.45 : 1,
+                          boxShadow: showTopLine
+                            ? `inset 0 2px 0 0 ${token.colorPrimary}`
+                            : showBottomLine
+                            ? `inset 0 -2px 0 0 ${token.colorPrimary}`
+                            : undefined,
+                          transition: "opacity 0.12s ease",
+                        }}
+                      >
+                        <List.Item
+                          style={{ padding: "6px 0" }}
+                          extra={
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              #{index + 1}
+                            </Text>
+                          }
+                        >
+                          <Space size={8}>
+                            <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
+                            <Text>{s.name}</Text>
+                            <Tag style={{ marginInlineEnd: 0 }}>{s.providerId}</Tag>
+                            <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                              {s.quotaMode === "balance" ? "余额" : "窗口"}
+                            </Tag>
+                          </Space>
+                        </List.Item>
+                      </div>
+                    );
+                  }}
+                />
+              )}
+            </Card>
           </>
         );
       default:
