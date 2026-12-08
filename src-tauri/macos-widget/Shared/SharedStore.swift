@@ -147,6 +147,7 @@ public final class SharedStore: @unchecked Sendable {
 
         let updatedAt = Date(timeIntervalSince1970: TimeInterval(payload.updatedAtEpochMs) / 1000.0)
         let useRemaining = payload.quotaDisplayMode == "remaining"
+        let barWidthStyle = WidgetBarWidthStyle(rawValue: payload.widgetBarWidthStyle ?? "") ?? .fullWidth
         var accounts: [AccountConfig] = []
         var snapshots: [UUID: QuotaSnapshot] = [:]
 
@@ -168,7 +169,8 @@ public final class SharedStore: @unchecked Sendable {
                 quotaMode: quotaMode,
                 isEnabled: true,
                 sortOrder: index,
-                refreshIntervalMinutes: max(1, item.refreshIntervalMinutes)
+                refreshIntervalMinutes: max(1, item.refreshIntervalMinutes),
+                widgetBarWidthStyle: barWidthStyle
             )
             accounts.append(account)
 
@@ -178,10 +180,12 @@ public final class SharedStore: @unchecked Sendable {
                     let hasPct = w.remainingPercent >= 0
                     let rem = max(0, min(100, w.remainingPercent))
                     let used = 100 - rem
-                    let pctText = hasPct ? "\(useRemaining ? rem : used)%" : "--"
+                    let displayPct = useRemaining ? rem : used
+                    let pctText = hasPct ? "\(displayPct)%" : "--"
                     windows.append(QuotaWindow(
                         label: w.label,
                         usedPercent: hasPct ? Double(used) : nil,
+                        barPercent: hasPct ? Double(displayPct) : nil,
                         remainingText: pctText,
                         detailText: w.resetText.isEmpty ? nil : w.resetText,
                         resetDate: parseResetDate(w.resetText)
@@ -190,11 +194,14 @@ public final class SharedStore: @unchecked Sendable {
             } else if !item.cardMetrics.isEmpty {
                 for m in item.cardMetrics {
                     let isPct = m.kind == "percent" && m.remainingPercent >= 0
-                    let used = isPct ? Double(max(0, min(100, 100 - m.remainingPercent))) : nil
+                    let rem = max(0, min(100, m.remainingPercent))
+                    let used = 100 - rem
+                    let displayPct = useRemaining ? rem : used
                     windows.append(QuotaWindow(
                         label: m.label,
-                        usedPercent: used,
-                        remainingText: m.value,
+                        usedPercent: isPct ? Double(used) : nil,
+                        barPercent: isPct ? Double(displayPct) : nil,
+                        remainingText: isPct ? "\(displayPct)%" : m.value,
                         detailText: m.label
                     ))
                 }
@@ -278,6 +285,7 @@ public final class SharedStore: @unchecked Sendable {
 private struct ProviderDockWidgetPayload: Codable {
     let updatedAtEpochMs: Int64
     let quotaDisplayMode: String
+    let widgetBarWidthStyle: String?
     let items: [ProviderDockWidgetItem]
 }
 

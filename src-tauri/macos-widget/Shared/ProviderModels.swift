@@ -295,6 +295,7 @@ public struct QuotaWindow: Codable, Identifiable, Hashable, Sendable {
     public var id: String { label }
     public var label: String          // e.g. "5小时", "本周", "本月", "余额"
     public var usedPercent: Double?   // 0...100
+    public var barPercent: Double?    // 0...100，进度条展示比例（跟随已用/剩余口径）
     public var remainingText: String  // e.g. "剩余 58%", "¥110.00"
     public var detailText: String?    // e.g. "已用 42% · 2h后重置"
     public var resetDate: Date?
@@ -302,12 +303,14 @@ public struct QuotaWindow: Codable, Identifiable, Hashable, Sendable {
     public init(
         label: String,
         usedPercent: Double? = nil,
+        barPercent: Double? = nil,
         remainingText: String,
         detailText: String? = nil,
         resetDate: Date? = nil
     ) {
         self.label = label
         self.usedPercent = usedPercent
+        self.barPercent = barPercent
         self.remainingText = remainingText
         self.detailText = detailText
         self.resetDate = resetDate

@@ -32,6 +32,11 @@ pub fn sync_widget_state(app: &AppInner) {
         let subs = subscriptions_model(app);
         let quota_display_mode = crate::ops::get_setting(app, "quotaDisplayMode")
             .unwrap_or_else(|| "used".to_string());
+        let widget_bar_width_style = crate::ops::get_setting(app, "widgetBarWidthStyle")
+            .unwrap_or_else(|| "fullWidth".to_string());
+        let widget_sub_order: Vec<String> = crate::ops::get_setting(app, "widgetSubOrder")
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
         let mut items: Vec<Value> = Vec::new();
         for s in subs {
             let show = s.get("showInFloating").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -49,6 +54,15 @@ pub fn sync_widget_state(app: &AppInner) {
                 "cardMetrics": s.get("cardMetrics").cloned().unwrap_or_else(|| json!([])),
             }));
         }
+        if !widget_sub_order.is_empty() {
+            items.sort_by_key(|item| {
+                let id = item.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                widget_sub_order
+                    .iter()
+                    .position(|x| x == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -56,6 +70,7 @@ pub fn sync_widget_state(app: &AppInner) {
         let payload = json!({
             "updatedAtEpochMs": now_ms,
             "quotaDisplayMode": quota_display_mode,
+            "widgetBarWidthStyle": widget_bar_width_style,
             "items": items,
         });
         macos_bridge::sync_json(&payload.to_string());

@@ -46,6 +46,8 @@ const Ctx = createContext<AppCtx | null>(null);
 
 const EMPTY_SETTINGS: Settings = {
   quotaDisplayMode: "used",
+  widgetBarWidthStyle: "fullWidth",
+  widgetSubOrder: [],
   launchAtLogin: false,
   gatewayAutoStart: true,
   gatewayPort: 18080,
