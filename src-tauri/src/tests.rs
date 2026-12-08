@@ -20,7 +20,11 @@ fn provider_registry_has_unique_ids_and_valid_icons() {
     assert!(all.len() >= 9, "expected all built-in providers");
     let mut ids = HashSet::new();
     for p in all {
-        assert!(ids.insert(p.id().to_string()), "duplicate provider id {}", p.id());
+        assert!(
+            ids.insert(p.id().to_string()),
+            "duplicate provider id {}",
+            p.id()
+        );
         assert!(
             icons::load_icon(p.icon_file()).is_some(),
             "missing icon {} for provider {}",
@@ -43,7 +47,12 @@ fn deepseek_quota_snapshot_multi_currency_and_projection() {
     }"#;
     let snap = prov.parse_quota_response(200, body).unwrap();
     assert_eq!(snap.balances.len(), 2);
-    assert_eq!(snap.status, AccountQuotaStatus::Disabled { reason: "不可用".into() });
+    assert_eq!(
+        snap.status,
+        AccountQuotaStatus::Disabled {
+            reason: "不可用".into()
+        }
+    );
     // CNY should be ordered before USD
     assert_eq!(snap.balances[0].primary_text(), "¥42.50");
     assert_eq!(snap.balances[0].components.len(), 2);
@@ -74,7 +83,10 @@ fn glm_quota_snapshot_preserves_periods_and_epoch_ms() {
     assert_eq!(snap.windows.len(), 2);
     assert_eq!(snap.windows[0].period, WindowPeriod::FiveHour);
     assert_eq!(snap.windows[0].remaining_percent, 75);
-    assert_eq!(snap.windows[0].reset, ResetSchedule::AtEpochMs(1790000000000));
+    assert_eq!(
+        snap.windows[0].reset,
+        ResetSchedule::AtEpochMs(1790000000000)
+    );
     assert_eq!(snap.windows[1].period, WindowPeriod::Weekly);
     assert_eq!(snap.windows[1].remaining_percent, 60);
 
@@ -147,7 +159,10 @@ fn stepfun_plan_usage_and_balance_modes() {
     assert_eq!(snap.windows[1].period, WindowPeriod::Monthly);
     assert_eq!(snap.windows[1].remaining_percent, 60);
     assert!(matches!(snap.status, AccountQuotaStatus::Limited { .. }));
-    assert!(snap.extras.is_empty(), "single subscription bucket should not duplicate monthly usage");
+    assert!(
+        snap.extras.is_empty(),
+        "single subscription bucket should not duplicate monthly usage"
+    );
 
     let bal_body = r#"{"data": {"total_cash_balance": 15.5, "total_voucher_balance": 4.5}}"#;
     let bal_snap = prov.parse_quota_response(200, bal_body).unwrap();
@@ -158,7 +173,10 @@ fn stepfun_plan_usage_and_balance_modes() {
     let newapi_body = r#"{"code":true,"data":{"expires_at":0,"name":"test-token","object":"token_usage","total_available":0,"total_granted":23405,"total_used":156410,"unlimited_quota":true},"message":"ok"}"#;
     let newapi_snap = custom.parse_quota_response(200, newapi_body).unwrap();
     assert_eq!(newapi_snap.balances.len(), 1);
-    assert!(matches!(newapi_snap.balances[0].kind, BalanceKind::Unlimited));
+    assert!(matches!(
+        newapi_snap.balances[0].kind,
+        BalanceKind::Unlimited
+    ));
     assert_eq!(newapi_snap.extras.len(), 3);
 }
 
@@ -173,11 +191,27 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://api.stepfun.com/v1".into(),
         ..Default::default()
     };
-    assert_eq!(sf.resolve_endpoint(&sf_window, WireProtocol::OpenAiChat), "https://api.stepfun.com/step_plan/v1");
-    assert_eq!(sf.resolve_endpoint(&sf_window, WireProtocol::Anthropic), "https://api.stepfun.com/step_plan");
-    assert_eq!(sf.resolve_upstream_protocol(&sf_window, WireProtocol::Anthropic, "step-3.7-flash"), WireProtocol::Anthropic);
-    assert_eq!(sf.resolve_upstream_protocol(&sf_window, WireProtocol::OpenAiResponses, "step-3.7-flash"), WireProtocol::OpenAiResponses);
-    assert!(sf.build_quota_request(&sf_window).unwrap().url.contains("/step_plan/v1/usage"));
+    assert_eq!(
+        sf.resolve_endpoint(&sf_window, WireProtocol::OpenAiChat),
+        "https://api.stepfun.com/step_plan/v1"
+    );
+    assert_eq!(
+        sf.resolve_endpoint(&sf_window, WireProtocol::Anthropic),
+        "https://api.stepfun.com/step_plan"
+    );
+    assert_eq!(
+        sf.resolve_upstream_protocol(&sf_window, WireProtocol::Anthropic, "step-3.7-flash"),
+        WireProtocol::Anthropic
+    );
+    assert_eq!(
+        sf.resolve_upstream_protocol(&sf_window, WireProtocol::OpenAiResponses, "step-3.7-flash"),
+        WireProtocol::OpenAiResponses
+    );
+    assert!(sf
+        .build_quota_request(&sf_window)
+        .unwrap()
+        .url
+        .contains("/step_plan/v1/usage"));
 
     let sf_balance = SubscriptionAccount {
         id: "sf_b".into(),
@@ -186,9 +220,19 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://api.stepfun.com/step_plan/v1".into(),
         ..Default::default()
     };
-    assert_eq!(sf.resolve_endpoint(&sf_balance, WireProtocol::OpenAiChat), "https://api.stepfun.com/v1");
-    assert_eq!(sf.resolve_upstream_protocol(&sf_balance, WireProtocol::Anthropic, "step-2-16k"), WireProtocol::OpenAiChat);
-    assert!(sf.build_quota_request(&sf_balance).unwrap().url.contains("/v1/accounts"));
+    assert_eq!(
+        sf.resolve_endpoint(&sf_balance, WireProtocol::OpenAiChat),
+        "https://api.stepfun.com/v1"
+    );
+    assert_eq!(
+        sf.resolve_upstream_protocol(&sf_balance, WireProtocol::Anthropic, "step-2-16k"),
+        WireProtocol::OpenAiChat
+    );
+    assert!(sf
+        .build_quota_request(&sf_balance)
+        .unwrap()
+        .url
+        .contains("/v1/accounts"));
 
     // 2. GLM: Coding Plan vs Pay-as-you-go PaaS
     let glm = providers::registry().get("glm").unwrap();
@@ -199,8 +243,14 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
         ..Default::default()
     };
-    assert_eq!(glm.resolve_endpoint(&glm_window, WireProtocol::OpenAiChat), "https://open.bigmodel.cn/api/coding/paas/v4");
-    assert_eq!(glm.resolve_endpoint(&glm_window, WireProtocol::Anthropic), "https://open.bigmodel.cn/api/anthropic");
+    assert_eq!(
+        glm.resolve_endpoint(&glm_window, WireProtocol::OpenAiChat),
+        "https://open.bigmodel.cn/api/coding/paas/v4"
+    );
+    assert_eq!(
+        glm.resolve_endpoint(&glm_window, WireProtocol::Anthropic),
+        "https://open.bigmodel.cn/api/anthropic"
+    );
 
     let glm_balance = SubscriptionAccount {
         id: "glm_b".into(),
@@ -209,7 +259,10 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://open.bigmodel.cn/api/coding/paas/v4".into(),
         ..Default::default()
     };
-    assert_eq!(glm.resolve_endpoint(&glm_balance, WireProtocol::OpenAiChat), "https://open.bigmodel.cn/api/paas/v4");
+    assert_eq!(
+        glm.resolve_endpoint(&glm_balance, WireProtocol::OpenAiChat),
+        "https://open.bigmodel.cn/api/paas/v4"
+    );
 
     // 3. MiMo: Token Plan vs Balance
     let mimo = providers::registry().get("mimo").unwrap();
@@ -220,8 +273,15 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://api.xiaomimimo.com/v1".into(),
         ..Default::default()
     };
-    assert_eq!(mimo.resolve_endpoint(&mimo_window, WireProtocol::OpenAiChat), "https://token-plan-cn.xiaomimimo.com/v1");
-    assert!(mimo.build_quota_request(&mimo_window).unwrap().url.contains("token-plan-cn.xiaomimimo.com"));
+    assert_eq!(
+        mimo.resolve_endpoint(&mimo_window, WireProtocol::OpenAiChat),
+        "https://token-plan-cn.xiaomimimo.com/v1"
+    );
+    assert!(mimo
+        .build_quota_request(&mimo_window)
+        .unwrap()
+        .url
+        .contains("token-plan-cn.xiaomimimo.com"));
 
     let mimo_balance = SubscriptionAccount {
         id: "mimo_b".into(),
@@ -230,8 +290,15 @@ fn dual_mode_providers_switch_forwarding_and_quota_endpoints_by_quota_mode() {
         endpoint: "https://token-plan-cn.xiaomimimo.com/v1".into(),
         ..Default::default()
     };
-    assert_eq!(mimo.resolve_endpoint(&mimo_balance, WireProtocol::OpenAiChat), "https://api.xiaomimimo.com/v1");
-    assert!(mimo.build_quota_request(&mimo_balance).unwrap().url.contains("api.xiaomimimo.com/v1/platform/balance"));
+    assert_eq!(
+        mimo.resolve_endpoint(&mimo_balance, WireProtocol::OpenAiChat),
+        "https://api.xiaomimimo.com/v1"
+    );
+    assert!(mimo
+        .build_quota_request(&mimo_balance)
+        .unwrap()
+        .url
+        .contains("api.xiaomimimo.com/v1/platform/balance"));
 }
 
 #[test]
@@ -277,8 +344,14 @@ fn opencode_vendor_headers_endpoint_and_cost_extraction() {
         body: b"{}",
         upstream_protocol: WireProtocol::OpenAiChat,
     });
-    assert!(req.headers.iter().any(|(k, v)| k == "x-opencode-session" && v == "ses_abc123"));
-    assert!(req.headers.iter().any(|(k, v)| k == "x-opencode-client" && v == "cli"));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-opencode-session" && v == "ses_abc123"));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "x-opencode-client" && v == "cli"));
     assert_eq!(
         prov.extract_vendor_cost(&json!({"opencode": {"list_cost": 0.042}})),
         Some(0.042)
@@ -296,7 +369,11 @@ fn agent_registry_has_unique_ids_valid_icons_and_quirks() {
     assert!(all.len() >= 6);
     let mut ids = HashSet::new();
     for a in all {
-        assert!(ids.insert(a.id().to_string()), "duplicate agent id {}", a.id());
+        assert!(
+            ids.insert(a.id().to_string()),
+            "duplicate agent id {}",
+            a.id()
+        );
         assert!(
             icons::load_icon(a.icon_file()).is_some(),
             "missing icon {} for agent {}",
@@ -309,10 +386,16 @@ fn agent_registry_has_unique_ids_valid_icons_and_quirks() {
     assert_eq!(cd.default_ingress_protocol(), WireProtocol::Anthropic);
     assert_eq!(cd.public_model_id(0, "deepseek-chat"), "claude-sonnet-4-5");
     assert_eq!(cd.public_model_id(0, "claude-opus-4"), "claude-opus-4");
-    assert_eq!(cd.normalize_incoming_model("claude-sonnet-4-5[1m]"), "claude-sonnet-4-5");
+    assert_eq!(
+        cd.normalize_incoming_model("claude-sonnet-4-5[1m]"),
+        "claude-sonnet-4-5"
+    );
 
     let codex = reg.get("codex").unwrap();
-    assert_eq!(codex.default_ingress_protocol(), WireProtocol::OpenAiResponses);
+    assert_eq!(
+        codex.default_ingress_protocol(),
+        WireProtocol::OpenAiResponses
+    );
 
     let oc = reg.get("opencode").unwrap();
     let headers = vec![
@@ -345,9 +428,16 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
             model_id: "deepseek-chat".into(),
         }],
         default_binding: AgentBinding::default(),
+        env: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
-    let route = resolve_route(&[sub], &[plan], cd.as_ref(), "claude-desktop", "claude-sonnet-4-5[1m]");
+    let route = resolve_route(
+        &[sub],
+        &[plan],
+        cd.as_ref(),
+        "claude-desktop",
+        "claude-sonnet-4-5[1m]",
+    );
     assert!(route.found);
     assert_eq!(route.model_id, "deepseek-chat");
     assert_eq!(route.provider.unwrap().id(), "deepseek");
@@ -421,8 +511,14 @@ fn codec_openai_chat_to_anthropic_and_back_with_tools_and_images() {
     let ir_resp = anth.decode_response(&anth_resp).unwrap();
     let chat_resp = chat.encode_response(&ir_resp).unwrap();
     assert_eq!(chat_resp["choices"][0]["message"]["content"], "Done!");
-    assert_eq!(chat_resp["choices"][0]["message"]["reasoning_content"], "Let me check...");
-    assert_eq!(chat_resp["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read_file");
+    assert_eq!(
+        chat_resp["choices"][0]["message"]["reasoning_content"],
+        "Let me check..."
+    );
+    assert_eq!(
+        chat_resp["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "read_file"
+    );
     assert_eq!(chat_resp["choices"][0]["finish_reason"], "tool_calls");
     assert_eq!(chat_resp["usage"]["prompt_tokens"], 120);
     assert_eq!(chat_resp["usage"]["completion_tokens"], 40);
@@ -499,12 +595,7 @@ fn passthrough_fast_path_preserves_vendor_extensions_losslessly() {
     assert_eq!(raw_resp["reasoning"]["encrypted_content"], "enc_abc");
 }
 
-fn pipe_sse(
-    from: WireProtocol,
-    to: WireProtocol,
-    model: &str,
-    raw_sse: &[u8],
-) -> String {
+fn pipe_sse(from: WireProtocol, to: WireProtocol, model: &str, raw_sse: &[u8]) -> String {
     let mut parser = SseParser::default();
     let mut dec = codec_for(from).create_stream_decoder(model);
     let mut enc = codec_for(to).create_stream_encoder(model);
@@ -549,7 +640,12 @@ fn streaming_cross_protocol_all_pairs() {
     );
 
     // 1. OpenAI Chat SSE -> Anthropic SSE
-    let to_anth = pipe_sse(WireProtocol::OpenAiChat, WireProtocol::Anthropic, "m1", chat_sse.as_bytes());
+    let to_anth = pipe_sse(
+        WireProtocol::OpenAiChat,
+        WireProtocol::Anthropic,
+        "m1",
+        chat_sse.as_bytes(),
+    );
     assert!(to_anth.contains("event: message_start"));
     assert!(to_anth.contains("\"thinking_delta\""));
     assert!(to_anth.contains("\"text_delta\""));
@@ -559,7 +655,12 @@ fn streaming_cross_protocol_all_pairs() {
     assert!(to_anth.contains("event: message_stop"));
 
     // 2. Anthropic SSE -> OpenAI Responses SSE (e.g. Codex client talking to Anthropic provider)
-    let to_resp = pipe_sse(WireProtocol::Anthropic, WireProtocol::OpenAiResponses, "m1", to_anth.as_bytes());
+    let to_resp = pipe_sse(
+        WireProtocol::Anthropic,
+        WireProtocol::OpenAiResponses,
+        "m1",
+        to_anth.as_bytes(),
+    );
     assert!(to_resp.contains("event: response.created"));
     assert!(to_resp.contains("event: response.reasoning_summary_text.delta"));
     assert!(to_resp.contains("event: response.output_text.delta"));
@@ -567,7 +668,12 @@ fn streaming_cross_protocol_all_pairs() {
     assert!(to_resp.contains("event: response.completed"));
 
     // 3. OpenAI Responses SSE -> OpenAI Chat SSE (full 3-protocol round-trip!)
-    let back_to_chat = pipe_sse(WireProtocol::OpenAiResponses, WireProtocol::OpenAiChat, "m1", to_resp.as_bytes());
+    let back_to_chat = pipe_sse(
+        WireProtocol::OpenAiResponses,
+        WireProtocol::OpenAiChat,
+        "m1",
+        to_resp.as_bytes(),
+    );
     assert!(back_to_chat.contains("\"reasoning_content\":\"hmm \""));
     assert!(back_to_chat.contains("\"content\":\"Hello \""));
     assert!(back_to_chat.contains("\"name\":\"ls\""));
@@ -575,7 +681,12 @@ fn streaming_cross_protocol_all_pairs() {
     assert!(back_to_chat.contains("data: [DONE]"));
 
     // 4. OpenAI Responses SSE -> Anthropic SSE
-    let resp_to_anth = pipe_sse(WireProtocol::OpenAiResponses, WireProtocol::Anthropic, "m1", to_resp.as_bytes());
+    let resp_to_anth = pipe_sse(
+        WireProtocol::OpenAiResponses,
+        WireProtocol::Anthropic,
+        "m1",
+        to_resp.as_bytes(),
+    );
     assert!(resp_to_anth.contains("event: message_start"));
     assert!(resp_to_anth.contains("\"thinking_delta\""));
     assert!(resp_to_anth.contains("\"text_delta\""));
@@ -583,7 +694,12 @@ fn streaming_cross_protocol_all_pairs() {
     assert!(resp_to_anth.contains("event: message_stop"));
 
     // 5. OpenAI Chat SSE -> OpenAI Responses SSE
-    let chat_to_resp = pipe_sse(WireProtocol::OpenAiChat, WireProtocol::OpenAiResponses, "m1", chat_sse.as_bytes());
+    let chat_to_resp = pipe_sse(
+        WireProtocol::OpenAiChat,
+        WireProtocol::OpenAiResponses,
+        "m1",
+        chat_sse.as_bytes(),
+    );
     assert!(chat_to_resp.contains("event: response.output_text.delta"));
     assert!(chat_to_resp.contains("event: response.completed"));
 }
@@ -617,10 +733,7 @@ async fn start_mock_upstream(
     response_status: &'static str,
     content_type: &'static str,
     response_body: String,
-) -> (
-    u16,
-    tokio::sync::oneshot::Receiver<(String, String)>,
-) {
+) -> (u16, tokio::sync::oneshot::Receiver<(String, String)>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -642,7 +755,8 @@ async fn start_mock_upstream(
                     header_end = Some(pos);
                     let head = String::from_utf8_lossy(&buf[..pos]);
                     for l in head.split('\n') {
-                        if let Some(rest) = l.trim().to_lowercase().strip_prefix("content-length:") {
+                        if let Some(rest) = l.trim().to_lowercase().strip_prefix("content-length:")
+                        {
                             cl = rest.trim().parse().unwrap_or(0);
                         }
                     }
@@ -672,17 +786,16 @@ async fn start_mock_upstream(
     (port, rx)
 }
 
-async fn send_to_gateway_pipeline(
-    app: crate::state::AppState,
-    raw_http: &[u8],
-) -> String {
+async fn send_to_gateway_pipeline(app: crate::state::AppState, raw_http: &[u8]) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app_clone = app.clone();
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let req = crate::gateway::http::read_http_request(&mut sock).await.unwrap();
+        let req = crate::gateway::http::read_http_request(&mut sock)
+            .await
+            .unwrap();
         crate::gateway::pipeline::handle_request(
             sock,
             req,
@@ -736,6 +849,7 @@ async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
             model_id: "claude-sonnet-4".into(),
         }],
         default_binding: AgentBinding::default(),
+        env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -767,7 +881,10 @@ async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
     let resp_json: Value = serde_json::from_str(resp_body).unwrap();
     assert_eq!(resp_json["object"], "response");
     assert_eq!(resp_json["status"], "completed");
-    assert_eq!(resp_json["output"][0]["content"][0]["text"], "Hello from Anthropic");
+    assert_eq!(
+        resp_json["output"][0]["content"][0]["text"],
+        "Hello from Anthropic"
+    );
 }
 
 #[tokio::test]
@@ -801,6 +918,7 @@ async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
             model_id: "step-2-16k".into(),
         }],
         default_binding: AgentBinding::default(),
+        env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -867,6 +985,7 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
             model_id: "claude-sonnet-4".into(),
         }],
         default_binding: AgentBinding::default(),
+        env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -919,16 +1038,70 @@ async fn live_quota_smoke_from_dotenv() {
         }
     }
 
-    type LiveCase<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, QuotaMode);
+    type LiveCase<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        QuotaMode,
+    );
     let cases: Vec<LiveCase> = vec![
-        ("deepseek", "DEEPSEEK_API_KEY", Some("DEEPSEEK_BASE_URL"), None, QuotaMode::Balance),
-        ("mimo", "XIAOMI_MIMO_API_KEY", Some("XIAOMI_MIMO_BASE_URL"), None, QuotaMode::Balance),
-        ("minimax", "MINIMAX_API_KEY", Some("MINIMAX_BASE_URL"), None, QuotaMode::Window),
-        ("opencode", "OPENCODE_API_KEY", Some("OPENCODE_BASE_URL"), None, QuotaMode::Window),
-        ("command", "COMMAND_CODE_API_KEY", Some("COMMAND_CODE_BASE_URL"), None, QuotaMode::Window),
-        ("glm", "ZCODE_API_KEY", Some("ZCODE_BASE_URL"), None, QuotaMode::Window),
-        ("stepfun", "STEPFUN_API_KEY", Some("STEPFUN_BASE_URL"), None, QuotaMode::Window),
-        ("stepfun-balance", "STEPFUN_API_KEY", Some("STEPFUN_BASE_URL"), None, QuotaMode::Balance),
+        (
+            "deepseek",
+            "DEEPSEEK_API_KEY",
+            Some("DEEPSEEK_BASE_URL"),
+            None,
+            QuotaMode::Balance,
+        ),
+        (
+            "mimo",
+            "XIAOMI_MIMO_API_KEY",
+            Some("XIAOMI_MIMO_BASE_URL"),
+            None,
+            QuotaMode::Balance,
+        ),
+        (
+            "minimax",
+            "MINIMAX_API_KEY",
+            Some("MINIMAX_BASE_URL"),
+            None,
+            QuotaMode::Window,
+        ),
+        (
+            "opencode",
+            "OPENCODE_API_KEY",
+            Some("OPENCODE_BASE_URL"),
+            None,
+            QuotaMode::Window,
+        ),
+        (
+            "command",
+            "COMMAND_CODE_API_KEY",
+            Some("COMMAND_CODE_BASE_URL"),
+            None,
+            QuotaMode::Window,
+        ),
+        (
+            "glm",
+            "ZCODE_API_KEY",
+            Some("ZCODE_BASE_URL"),
+            None,
+            QuotaMode::Window,
+        ),
+        (
+            "stepfun",
+            "STEPFUN_API_KEY",
+            Some("STEPFUN_BASE_URL"),
+            None,
+            QuotaMode::Window,
+        ),
+        (
+            "stepfun-balance",
+            "STEPFUN_API_KEY",
+            Some("STEPFUN_BASE_URL"),
+            None,
+            QuotaMode::Balance,
+        ),
         ("grok", "XAI_API_KEY", None, None, QuotaMode::Balance),
         ("custom-fundeai-token", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/api/usage/token"), QuotaMode::Balance),
         ("custom-fundeai-sub", "FUNDEAI_API_KEY", Some("FUNDEAI_BASE_URL"), Some("https://newapi.fundeai.cn/v1/dashboard/billing/subscription"), QuotaMode::Balance),
@@ -951,7 +1124,10 @@ async fn live_quota_smoke_from_dotenv() {
             println!("SKIP {} (missing {})", name, key_var);
             continue;
         };
-        let endpoint = url_var.and_then(|u| vars.get(u)).cloned().unwrap_or_default();
+        let endpoint = url_var
+            .and_then(|u| vars.get(u))
+            .cloned()
+            .unwrap_or_default();
         let sub = SubscriptionAccount {
             id: format!("live_{}", name),
             provider_id: prov_id.to_string(),
@@ -970,9 +1146,16 @@ async fn live_quota_smoke_from_dotenv() {
                 continue;
             }
         };
-        println!("=== {} === {} {}", name, if req.post { "POST" } else { "GET" }, req.url);
+        println!(
+            "=== {} === {} {}",
+            name,
+            if req.post { "POST" } else { "GET" },
+            req.url
+        );
         let mut builder = if req.post {
-            client.post(&req.url).body(req.body.clone().unwrap_or_default())
+            client
+                .post(&req.url)
+                .body(req.body.clone().unwrap_or_default())
         } else {
             client.get(&req.url)
         };
@@ -989,7 +1172,10 @@ async fn live_quota_smoke_from_dotenv() {
                     match prov.parse_quota_response(status, &body) {
                         Ok(snap) => {
                             let proj = quota::project_snapshot(&snap, mode);
-                            println!("PARSED SNAPSHOT: {}", serde_json::to_string_pretty(&snap).unwrap());
+                            println!(
+                                "PARSED SNAPSHOT: {}",
+                                serde_json::to_string_pretty(&snap).unwrap()
+                            );
                             println!(
                                 "PROJECTED: balance={:?}, windows={}, status_metrics={}, card_metrics={}",
                                 proj.balance_text,
@@ -1016,6 +1202,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         gateway_port: 18080,
         bindings: vec![],
         default_binding: AgentBinding::default(),
+        env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(
         vec![],
@@ -1025,6 +1212,53 @@ fn model_edits_refresh_only_enabled_agent_configs() {
     let errors = crate::ops::refresh_enabled_agent_configs(&app);
 
     // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
-    assert_eq!(errors.len(), 1, "only enabled agents are refreshed: {:?}", errors);
-    assert!(errors[0].starts_with("fake-enabled:"), "unexpected error: {:?}", errors);
+    assert_eq!(
+        errors.len(),
+        1,
+        "only enabled agents are refreshed: {:?}",
+        errors
+    );
+    assert!(
+        errors[0].starts_with("fake-enabled:"),
+        "unexpected error: {:?}",
+        errors
+    );
+}
+
+#[test]
+fn agent_env_is_persisted_and_normalized() {
+    let mut plan = AgentConfigPlan {
+        agent_id: "claude".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![],
+        default_binding: AgentBinding::default(),
+        env: Default::default(),
+    };
+    plan.env.insert("FOO".into(), "bar".into());
+    let db = crate::storage::Db::open_in_memory().unwrap();
+    db.save_agent_plan(&plan).unwrap();
+    let loaded = db.load_agent_plans().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].env.get("FOO").map(String::as_str), Some("bar"));
+
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![plan]);
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("  API_MODE  ".into(), "strict".into());
+    env.insert("EMPTY_VALUE".into(), String::new());
+    crate::ops::save_agent_env(&app, "claude", env).unwrap();
+    let saved = app.find_plan("claude").unwrap();
+    assert_eq!(
+        saved.env.get("API_MODE").map(String::as_str),
+        Some("strict")
+    );
+    assert_eq!(saved.env.get("EMPTY_VALUE").map(String::as_str), Some(""));
+    assert!(!saved.env.contains_key("FOO"));
+
+    let mut duplicate = std::collections::BTreeMap::new();
+    duplicate.insert("FOO".into(), "a".into());
+    duplicate.insert(" FOO ".into(), "b".into());
+    assert!(crate::ops::save_agent_env(&app, "claude", duplicate).is_err());
+    assert!(crate::ops::save_agent_env(&app, "codex", Default::default()).is_err());
 }

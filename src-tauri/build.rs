@@ -37,7 +37,10 @@ fn compile_macos_widget_bridge() {
         ])
         .status()
         .expect("failed to invoke swiftc");
-    assert!(status.success(), "swiftc failed compiling widget_bridge.swift");
+    assert!(
+        status.success(),
+        "swiftc failed compiling widget_bridge.swift"
+    );
 
     let ar_status = Command::new("ar")
         .args([

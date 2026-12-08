@@ -4,8 +4,8 @@ pub mod deepseek;
 pub mod external;
 pub mod glm;
 pub mod grok;
-pub mod minimax;
 pub mod mimo;
+pub mod minimax;
 pub mod opencode;
 pub mod quota_common;
 pub mod stepfun;
@@ -344,7 +344,10 @@ pub fn has_header(headers: &[(String, String)], name: &str) -> bool {
     headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
 }
 
-pub fn default_build_upstream_request(base_endpoint: &str, ctx: &UpstreamBuildCtx<'_>) -> UpstreamRequest {
+pub fn default_build_upstream_request(
+    base_endpoint: &str,
+    ctx: &UpstreamBuildCtx<'_>,
+) -> UpstreamRequest {
     let mut req = UpstreamRequest {
         url: join_endpoint_path(base_endpoint, ctx.upstream_path),
         post: !ctx.body.is_empty(),
@@ -370,7 +373,8 @@ pub fn default_build_upstream_request(base_endpoint: &str, ctx: &UpstreamBuildCt
         if let Some((_, v)) = ctx.client_headers.iter().find(|(k, _)| k == from) {
             if !v.is_empty() {
                 if to.eq_ignore_ascii_case("Accept") {
-                    req.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Accept"));
+                    req.headers
+                        .retain(|(k, _)| !k.eq_ignore_ascii_case("Accept"));
                 }
                 req.headers.push((to.to_string(), v.clone()));
             }

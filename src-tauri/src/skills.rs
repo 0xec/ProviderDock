@@ -175,7 +175,9 @@ fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
                 if p.file_name().map(|n| n == ".git").unwrap_or(false) {
                     continue;
                 }
-                if p.file_name().map(|n| n.to_string_lossy() == skill_id).unwrap_or(false)
+                if p.file_name()
+                    .map(|n| n.to_string_lossy() == skill_id)
+                    .unwrap_or(false)
                     && (p.join("SKILL.md").exists() || p.join("skill.md").exists())
                 {
                     return Some(p);
@@ -197,10 +199,30 @@ fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
 
 fn resolve_remote_head(repo_dir: &Path) -> String {
     for args in [
-        vec!["-C", &*repo_dir.to_string_lossy().to_string(), "rev-parse", "@{u}"],
-        vec!["-C", &*repo_dir.to_string_lossy().to_string(), "rev-parse", "origin/HEAD"],
-        vec!["-C", &*repo_dir.to_string_lossy().to_string(), "rev-parse", "origin/main"],
-        vec!["-C", &*repo_dir.to_string_lossy().to_string(), "rev-parse", "origin/master"],
+        vec![
+            "-C",
+            &*repo_dir.to_string_lossy().to_string(),
+            "rev-parse",
+            "@{u}",
+        ],
+        vec![
+            "-C",
+            &*repo_dir.to_string_lossy().to_string(),
+            "rev-parse",
+            "origin/HEAD",
+        ],
+        vec![
+            "-C",
+            &*repo_dir.to_string_lossy().to_string(),
+            "rev-parse",
+            "origin/main",
+        ],
+        vec![
+            "-C",
+            &*repo_dir.to_string_lossy().to_string(),
+            "rev-parse",
+            "origin/master",
+        ],
     ] {
         let (ok, out, _) = run_git(&args, 15);
         if ok && !out.is_empty() {
@@ -231,7 +253,10 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
     let mut existing_by_id = std::collections::HashMap::new();
     for v in existing {
         existing_by_id.insert(
-            v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            v.get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
             v.clone(),
         );
     }
@@ -328,7 +353,11 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                         &["-C", &dir.to_string_lossy(), "remote", "get-url", "origin"],
                         10,
                     );
-                    source = if ok && !out.is_empty() { out } else { "git".into() };
+                    source = if ok && !out.is_empty() {
+                        out
+                    } else {
+                        "git".into()
+                    };
                 } else {
                     source = "local · ~/.ai-sub-switch/skills".into();
                 }
@@ -340,7 +369,9 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                     .symlink_metadata()
                     .map(|m| m.file_type().is_symlink())
                     .unwrap_or(false)
-                    && std::fs::read_link(&link_path).map(|t| t == dir).unwrap_or(false);
+                    && std::fs::read_link(&link_path)
+                        .map(|t| t == dir)
+                        .unwrap_or(false);
                 targets.insert(aid, json!(linked));
             }
             let prev_update = existing_by_id
@@ -393,9 +424,15 @@ pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> R
         std::fs::create_dir_all(&agent_dir)
             .map_err(|_| format!("无法创建目录: {}", agent_dir.display()))?;
         let meta = link_path.symlink_metadata().ok();
-        let is_link = meta.as_ref().map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        let is_link = meta
+            .as_ref()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
         if is_link {
-            if std::fs::read_link(&link_path).map(|t| t == central_path).unwrap_or(false) {
+            if std::fs::read_link(&link_path)
+                .map(|t| t == central_path)
+                .unwrap_or(false)
+            {
                 return Ok(());
             }
             let _ = std::fs::remove_file(&link_path);
@@ -426,7 +463,11 @@ pub fn delete_skill_files(skill_id: &str) -> Result<(), String> {
             .symlink_metadata()
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
-        if is_link && std::fs::read_link(&link_path).map(|t| t == central_path).unwrap_or(false) {
+        if is_link
+            && std::fs::read_link(&link_path)
+                .map(|t| t == central_path)
+                .unwrap_or(false)
+        {
             let _ = std::fs::remove_file(&link_path);
         }
     }
@@ -511,14 +552,24 @@ pub fn install_skills(items: &[Value]) -> (i32, Vec<String>) {
                 let _ = std::fs::remove_dir_all(&repo_dir);
             }
             let (ok, _out, err) = run_git(
-                &["clone", "--depth", "1", &repo_url, &repo_dir.to_string_lossy()],
+                &[
+                    "clone",
+                    "--depth",
+                    "1",
+                    &repo_url,
+                    &repo_dir.to_string_lossy(),
+                ],
                 90,
             );
             if !ok {
                 errors.push(format!(
                     "{}: {}",
                     skill_id,
-                    if err.is_empty() { "git clone 失败".into() } else { err }
+                    if err.is_empty() {
+                        "git clone 失败".into()
+                    } else {
+                        err
+                    }
                 ));
                 continue;
             }
@@ -614,10 +665,8 @@ pub fn check_updates(skills: &[Value]) -> (Vec<String>, String) {
             continue;
         }
         if !fetched.contains(&repo_dir) {
-            let (ok, _o, err) = run_git(
-                &["-C", &repo_dir.to_string_lossy(), "fetch", "origin"],
-                30,
-            );
+            let (ok, _o, err) =
+                run_git(&["-C", &repo_dir.to_string_lossy(), "fetch", "origin"], 30);
             if !ok {
                 last_error = err;
                 continue;

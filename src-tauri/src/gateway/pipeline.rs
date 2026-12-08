@@ -78,7 +78,8 @@ pub async fn handle_request(
     let (sub, provider) = match (&route.sub, &route.provider) {
         (Some(s), Some(p)) if !s.endpoint.is_empty() && route.found => (s.clone(), p.clone()),
         _ => {
-            let err = incoming_codec.encode_error(502, "No active subscription route found for model");
+            let err =
+                incoming_codec.encode_error(502, "No active subscription route found for model");
             write_simple(
                 &mut socket,
                 502,
@@ -214,8 +215,7 @@ pub async fn handle_request(
         Ok(r) => r,
         Err(e) => {
             crate::logger::warn("aisub.gateway", &format!("Upstream request failed: {}", e));
-            let err =
-                incoming_codec.encode_error(502, &format!("upstream request failed: {}", e));
+            let err = incoming_codec.encode_error(502, &format!("upstream request failed: {}", e));
             write_simple(
                 &mut socket,
                 502,
@@ -298,8 +298,7 @@ pub async fn handle_request(
         finish_chunked(&mut socket).await;
 
         let vendor_extractor = |u: &Value| provider.extract_vendor_cost(u);
-        let fallback_usage =
-            protocol::extract_usage_with_vendor(&raw_acc, Some(&vendor_extractor));
+        let fallback_usage = protocol::extract_usage_with_vendor(&raw_acc, Some(&vendor_extractor));
         captured_usage.merge_usage(&fallback_usage);
         record_usage(
             &app,
@@ -377,8 +376,10 @@ pub async fn handle_request(
                     usage.merge_usage(&canonical.usage);
                     match incoming_codec.encode_response(&canonical) {
                         Ok(encoded) => serde_json::to_vec(&encoded).unwrap_or_default(),
-                        Err(e) => serde_json::to_vec(&incoming_codec.encode_error(e.status, &e.message))
-                            .unwrap_or_default(),
+                        Err(e) => {
+                            serde_json::to_vec(&incoming_codec.encode_error(e.status, &e.message))
+                                .unwrap_or_default()
+                        }
                     }
                 }
                 Err(_) => bytes.to_vec(),
@@ -416,9 +417,7 @@ pub async fn handle_request(
 fn capture_stream_usage(ev: &CanonicalStreamEvent, acc: &mut Usage) {
     match ev {
         CanonicalStreamEvent::UsageUpdate(u) => acc.merge_usage(u),
-        CanonicalStreamEvent::MessageEnd {
-            usage: Some(u), ..
-        } => acc.merge_usage(u),
+        CanonicalStreamEvent::MessageEnd { usage: Some(u), .. } => acc.merge_usage(u),
         _ => {}
     }
 }
