@@ -85,7 +85,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
         if protocols.is_empty() {
             protocols.push("OpenAI".into());
         }
-        let remote_catalog: Vec<String> = obj
+        let model_ids: Vec<String> = obj
             .get("models")
             .and_then(|v| v.as_array())
             .map(|a| {
@@ -94,7 +94,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
                     .collect()
             })
             .unwrap_or_default();
-        let default_models = remote_catalog
+        let default_models = model_ids
             .iter()
             .map(|m| ModelSpec::new(m, 128, 16, &["text"], &[]))
             .collect();
@@ -125,7 +125,6 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
                     .unwrap_or("")
                     .to_string(),
                 default_models,
-                remote_catalog,
             },
         }));
     }
