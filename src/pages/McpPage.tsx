@@ -76,7 +76,8 @@ export default function McpPage() {
   };
 
   return (
-    <Flex vertical style={{ flex: 1, overflow: "auto", padding: "16px 20px" }} gap={16}>
+    <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "auto", padding: "16px 20px" }}>
+      <Flex vertical gap={16}>
       <Flex align="center" gap={12}>
         <Flex vertical flex={1} gap={2}>
           <Title level={4} style={{ margin: 0, fontWeight: 600 }}>统一 MCP 服务器池</Title>
@@ -272,7 +273,8 @@ export default function McpPage() {
           {error && <Alert type="error" showIcon message={error} />}
         </Form>
       </Modal>
-    </Flex>
+      </Flex>
+    </div>
   );
 }
 
