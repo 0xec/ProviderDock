@@ -367,5 +367,4 @@ pub struct ProviderDescriptor {
     pub quota_mode: String,
     pub default_endpoint: String,
     pub default_models: Vec<ModelSpec>,
-    pub remote_catalog: Vec<String>,
 }

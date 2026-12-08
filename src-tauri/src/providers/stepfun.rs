@@ -34,16 +34,6 @@ impl Provider for StepFunProvider {
                 ModelSpec::new("step-2-16k", 16, 4, &["text"], &[]),
                 ModelSpec::new("step-1o-turbo-vision", 32, 8, &["text", "image"], &[]),
             ],
-            remote_catalog: [
-                "step-3.7-flash",
-                "step-2-16k",
-                "step-2-mini",
-                "step-1o-turbo-vision",
-                "step-r1-v-mini",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
         }
     }
 

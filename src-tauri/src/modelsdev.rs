@@ -3,15 +3,24 @@ use crate::paths::models_dev_cache_path;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+const MODELS_DEV_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct ModelsDev {
-    index: Mutex<HashMap<String, ModelSpec>>,
+    index: Mutex<HashMap<String, (String, ModelSpec)>>,
+    by_provider: Mutex<HashMap<String, HashMap<String, ModelSpec>>>,
+    last_updated: Mutex<Option<SystemTime>>,
+    refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl ModelsDev {
     pub fn new() -> Self {
         let s = Self {
             index: Mutex::new(HashMap::new()),
+            by_provider: Mutex::new(HashMap::new()),
+            last_updated: Mutex::new(None),
+            refresh_lock: tokio::sync::Mutex::new(()),
         };
         s.load_cache();
         s
@@ -21,10 +30,44 @@ impl ModelsDev {
         self.index.lock().map(|i| i.len()).unwrap_or(0)
     }
 
-    pub fn load_cache(&self) {
-        if let Ok(data) = std::fs::read_to_string(models_dev_cache_path()) {
-            self.parse(&data);
+    pub fn is_stale(&self) -> bool {
+        if self.cached_count() == 0 {
+            return true;
         }
+        let updated = self.last_updated.lock().ok().and_then(|g| *g);
+        match updated {
+            Some(ts) => SystemTime::now()
+                .duration_since(ts)
+                .map(|age| age >= MODELS_DEV_TTL)
+                .unwrap_or(true),
+            None => true,
+        }
+    }
+
+    pub fn load_cache(&self) {
+        let path = models_dev_cache_path();
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            if self.parse(&data) {
+                let mtime = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .or_else(|| Some(SystemTime::now()));
+                if let Ok(mut guard) = self.last_updated.lock() {
+                    *guard = mtime;
+                }
+            }
+        }
+    }
+
+    pub async fn ensure_fresh(&self) -> Result<(), String> {
+        if !self.is_stale() {
+            return Ok(());
+        }
+        let _guard = self.refresh_lock.lock().await;
+        if !self.is_stale() {
+            return Ok(());
+        }
+        self.refresh_from_remote().await.map(|_| ())
     }
 
     pub async fn refresh_from_remote(&self) -> Result<usize, String> {
@@ -42,8 +85,12 @@ impl ModelsDev {
         }
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if self.parse(&text) {
-            let _ = std::fs::create_dir_all(models_dev_cache_path().parent().unwrap_or(std::path::Path::new(".")));
-            let _ = std::fs::write(models_dev_cache_path(), &text);
+            let path = models_dev_cache_path();
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
+            let _ = std::fs::write(&path, &text);
+            if let Ok(mut guard) = self.last_updated.lock() {
+                *guard = Some(SystemTime::now());
+            }
             Ok(self.cached_count())
         } else {
             Err("models.dev JSON 解析失败".into())
@@ -55,7 +102,8 @@ impl ModelsDev {
             Ok(v) => v,
             Err(_) => return false,
         };
-        let mut next: HashMap<String, ModelSpec> = HashMap::new();
+        let mut next: HashMap<String, (String, ModelSpec)> = HashMap::new();
+        let mut next_by_provider: HashMap<String, HashMap<String, ModelSpec>> = HashMap::new();
         let providers = match root.as_object() {
             Some(p) => p,
             None => return false,
@@ -65,6 +113,8 @@ impl ModelsDev {
                 Some(m) => m,
                 None => continue,
             };
+            let prov_lower = prov_key.to_lowercase();
+            let prov_map = next_by_provider.entry(prov_lower.clone()).or_default();
             for (m_key, m_obj) in models {
                 let mut spec = ModelSpec::new(
                     m_obj.get("id").and_then(|v| v.as_str()).unwrap_or(m_key),
@@ -131,7 +181,6 @@ impl ModelsDev {
                             .unwrap_or(spec.input_cost_per_m);
                     }
                 }
-                let prov_lower = prov_key.to_lowercase();
                 let should_replace = |cand: &ModelSpec, existing: &ModelSpec| -> bool {
                     const CANONICAL: &[&str] = &[
                         "anthropic", "openai", "deepseek", "google", "zai", "zhipuai", "opencode-go",
@@ -147,15 +196,20 @@ impl ModelsDev {
                     cand_canon && cand_paid
                 };
                 let key_lower = spec.id.to_lowercase();
-                let insert_if = |next: &mut HashMap<String, ModelSpec>, key: &str, spec: &ModelSpec| {
+                prov_map.entry(key_lower.clone()).or_insert_with(|| spec.clone());
+                if let Some(slash) = key_lower.rfind('/') {
+                    let short = &key_lower[slash + 1..];
+                    prov_map.entry(short.to_string()).or_insert_with(|| spec.clone());
+                }
+                let insert_if = |next: &mut HashMap<String, (String, ModelSpec)>, key: &str, spec: &ModelSpec| {
                     match next.get(key) {
-                        Some(existing) => {
+                        Some((_, existing)) => {
                             if should_replace(spec, existing) {
-                                next.insert(key.to_string(), spec.clone());
+                                next.insert(key.to_string(), (prov_key.clone(), spec.clone()));
                             }
                         }
                         None => {
-                            next.insert(key.to_string(), spec.clone());
+                            next.insert(key.to_string(), (prov_key.clone(), spec.clone()));
                         }
                     }
                 };
@@ -172,95 +226,143 @@ impl ModelsDev {
         if let Ok(mut idx) = self.index.lock() {
             *idx = next;
         }
+        if let Ok(mut by_p) = self.by_provider.lock() {
+            *by_p = next_by_provider;
+        }
         true
     }
 
     pub fn lookup(&self, model_id: &str) -> Option<ModelSpec> {
         let index = self.index.lock().ok()?;
-        let key = model_id.trim().to_lowercase();
-        if key.is_empty() || index.is_empty() {
-            return None;
-        }
-        if let Some(m) = index.get(&key) {
-            return Some(m.clone());
-        }
-        let short = match key.rfind('/') {
-            Some(i) => key[i + 1..].to_string(),
-            None => key.clone(),
-        };
-        if let Some(m) = index.get(&short) {
-            return Some(m.clone());
-        }
-        let norm_target = normalize(&short);
-        if let Some(m) = index.get(&norm_target) {
-            return Some(m.clone());
-        }
-        let target_tokens: Vec<&str> = norm_target
-            .split(['-', '_', '.', '/', ':'])
-            .filter(|s| !s.is_empty())
-            .collect();
-        if target_tokens.is_empty() {
-            return None;
-        }
-        let mut best: Option<(String, f64)> = None;
-        for (cand, spec) in index.iter() {
-            let c_short = match cand.rfind('/') {
-                Some(i) => &cand[i + 1..],
-                None => cand.as_str(),
-            };
-            let c_norm = normalize(c_short);
-            if c_norm == norm_target {
-                return Some(spec.clone());
-            }
-            let cand_tokens: Vec<&str> = c_norm
-                .split(['-', '_', '.', '/', ':'])
-                .filter(|s| !s.is_empty())
-                .collect();
-            if cand_tokens.is_empty() {
-                continue;
-            }
-            let t0 = target_tokens[0];
-            let c0 = cand_tokens[0];
-            let head_match = t0 == c0 || t0.starts_with(c0) || c0.starts_with(t0);
-            if !head_match {
-                continue;
-            }
-            let mut shared = 0;
-            for tt in &target_tokens {
-                for ct in &cand_tokens {
-                    if tt == ct || (tt.len() >= 3 && ct.starts_with(tt)) || (ct.len() >= 3 && tt.starts_with(ct)) {
-                        shared += 1;
-                        break;
+        let flat: HashMap<String, ModelSpec> =
+            index.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
+        lookup_in_map(&flat, model_id)
+    }
+
+    pub fn lookup_for_provider(&self, provider_id: &str, model_id: &str) -> Option<(String, ModelSpec)> {
+        let candidates = models_dev_provider_keys(provider_id);
+        if !candidates.is_empty() {
+            if let Ok(by_p) = self.by_provider.lock() {
+                for pk in candidates {
+                    if let Some(map) = by_p.get(pk) {
+                        if let Some(found) = lookup_in_map(map, model_id) {
+                            return Some((pk.to_string(), found));
+                        }
                     }
                 }
             }
-            let union = (target_tokens.len() + cand_tokens.len()).saturating_sub(shared).max(1);
-            let mut score = shared as f64 / union as f64;
-            if c_norm.contains(&norm_target) || norm_target.contains(&c_norm) {
-                score += 0.25;
-            }
-            score -= 0.01 * (c_norm.len() as i64 - norm_target.len() as i64).abs() as f64;
-            if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
-                best = Some((cand.clone(), score));
-            }
         }
-        if let Some((best_key, score)) = best {
-            if score >= 0.30 {
-                return index.get(&best_key).cloned();
-            }
-        }
-        None
+        let index = self.index.lock().ok()?;
+        let flat: HashMap<String, ModelSpec> =
+            index.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
+        let found = lookup_in_map(&flat, model_id)?;
+        let prov = index
+            .get(&found.id.to_lowercase())
+            .map(|(p, _)| p.clone())
+            .unwrap_or_default();
+        Some((prov, found))
     }
 
-    pub fn enrich(&self, spec: &mut ModelSpec) -> bool {
-        match self.lookup(&spec.id) {
-            Some(found) => {
+    pub fn enrich_for_provider(&self, provider_id: &str, spec: &mut ModelSpec) -> Option<(String, String)> {
+        match self.lookup_for_provider(provider_id, &spec.id) {
+            Some((prov, mut found)) => {
+                let matched_id = std::mem::replace(&mut found.id, std::mem::take(&mut spec.id));
                 *spec = found;
-                true
+                Some((prov, matched_id))
             }
-            None => false,
+            None => None,
         }
     }
+}
+
+fn models_dev_provider_keys(provider_id: &str) -> Vec<&'static str> {
+    match provider_id.trim().to_lowercase().as_str() {
+        "command" | "commandcode" => vec!["commandcode"],
+        "opencode" => vec!["opencode", "opencode-go"],
+        "deepseek" => vec!["deepseek"],
+        "stepfun" => vec!["stepfun", "stepfun-step-plan", "stepfun-ai", "stepfun-ai-step-plan"],
+        "glm" => vec!["zai-coding-plan", "zai", "zhipuai-coding-plan", "zhipuai"],
+        "minimax" => vec!["minimax-coding-plan", "minimax", "minimax-cn-coding-plan", "minimax-cn"],
+        "grok" | "xai" => vec!["xai"],
+        "mimo" => vec!["xiaomi", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp", "xiaomi-token-plan-ams"],
+        _ => vec![],
+    }
+}
+
+fn lookup_in_map(index: &HashMap<String, ModelSpec>, model_id: &str) -> Option<ModelSpec> {
+    let key = model_id.trim().to_lowercase();
+    if key.is_empty() || index.is_empty() {
+        return None;
+    }
+    if let Some(m) = index.get(&key) {
+        return Some(m.clone());
+    }
+    let short = match key.rfind('/') {
+        Some(i) => key[i + 1..].to_string(),
+        None => key.clone(),
+    };
+    if let Some(m) = index.get(&short) {
+        return Some(m.clone());
+    }
+    let norm_target = normalize(&short);
+    if let Some(m) = index.get(&norm_target) {
+        return Some(m.clone());
+    }
+    let target_tokens: Vec<&str> = norm_target
+        .split(['-', '_', '.', '/', ':'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if target_tokens.is_empty() {
+        return None;
+    }
+    let mut best: Option<(String, f64)> = None;
+    for (cand, spec) in index.iter() {
+        let c_short = match cand.rfind('/') {
+            Some(i) => &cand[i + 1..],
+            None => cand.as_str(),
+        };
+        let c_norm = normalize(c_short);
+        if c_norm == norm_target {
+            return Some(spec.clone());
+        }
+        let cand_tokens: Vec<&str> = c_norm
+            .split(['-', '_', '.', '/', ':'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cand_tokens.is_empty() {
+            continue;
+        }
+        let t0 = target_tokens[0];
+        let c0 = cand_tokens[0];
+        let head_match = t0 == c0 || t0.starts_with(c0) || c0.starts_with(t0);
+        if !head_match {
+            continue;
+        }
+        let mut shared = 0;
+        for tt in &target_tokens {
+            for ct in &cand_tokens {
+                if tt == ct || (tt.len() >= 3 && ct.starts_with(tt)) || (ct.len() >= 3 && tt.starts_with(ct)) {
+                    shared += 1;
+                    break;
+                }
+            }
+        }
+        let union = (target_tokens.len() + cand_tokens.len()).saturating_sub(shared).max(1);
+        let mut score = shared as f64 / union as f64;
+        if c_norm.contains(&norm_target) || norm_target.contains(&c_norm) {
+            score += 0.25;
+        }
+        score -= 0.01 * (c_norm.len() as i64 - norm_target.len() as i64).abs() as f64;
+        if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+            best = Some((cand.clone(), score));
+        }
+    }
+    if let Some((best_key, score)) = best {
+        if score >= 0.30 {
+            return index.get(&best_key).cloned();
+        }
+    }
+    None
 }
 
 fn normalize(s: &str) -> String {
@@ -278,4 +380,94 @@ fn normalize(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrich_preserves_original_model_id() {
+        let md = ModelsDev {
+            index: Mutex::new(HashMap::new()),
+            by_provider: Mutex::new(HashMap::new()),
+            last_updated: Mutex::new(None),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        };
+        assert!(md.is_stale());
+        let payload = r#"{
+            "openrouter": {
+                "models": {
+                    "openai/gpt-6-luna": {
+                        "id": "openai/gpt-6-luna",
+                        "limit": { "context": 400000, "output": 32768 },
+                        "modalities": { "input": ["text", "image"] },
+                        "reasoning": true,
+                        "cost": { "input": 2.5, "output": 10.0 }
+                    }
+                }
+            }
+        }"#;
+        assert!(md.parse(payload));
+        if let Ok(mut guard) = md.last_updated.lock() {
+            *guard = Some(SystemTime::now());
+        }
+        assert!(!md.is_stale());
+
+        if let Ok(mut guard) = md.last_updated.lock() {
+            *guard = Some(SystemTime::now() - Duration::from_secs(24 * 60 * 60 + 1));
+        }
+        assert!(md.is_stale());
+
+        let mut spec = ModelSpec::new("gpt-6-luna", 200, 16, &["text"], &[]);
+        assert_eq!(
+            md.enrich_for_provider("", &mut spec),
+            Some(("openrouter".to_string(), "openai/gpt-6-luna".to_string()))
+        );
+        assert_eq!(spec.id, "gpt-6-luna");
+        assert_eq!(spec.context_limit_k, 400);
+        assert_eq!(spec.max_output_tokens_k, 32);
+        assert!(spec.has_pricing);
+        assert_eq!(spec.reasoning_levels, vec!["low", "medium", "high"]);
+    }
+
+    #[test]
+    fn enrich_for_provider_prefers_subscription_provider() {
+        let md = ModelsDev {
+            index: Mutex::new(HashMap::new()),
+            by_provider: Mutex::new(HashMap::new()),
+            last_updated: Mutex::new(None),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        };
+        let payload = r#"{
+            "commandcode": {
+                "models": {
+                    "Qwen/Qwen3.8-27B": {
+                        "id": "Qwen/Qwen3.8-27B",
+                        "limit": { "context": 262144, "output": 131072 },
+                        "cost": { "input": 0.4, "output": 3.0 }
+                    }
+                }
+            },
+            "openrouter": {
+                "models": {
+                    "qwen/qwen3.8-27b": {
+                        "id": "qwen/qwen3.8-27b",
+                        "limit": { "context": 1024000, "output": 131072 },
+                        "cost": { "input": 0.06, "output": 1.96 }
+                    }
+                }
+            }
+        }"#;
+        assert!(md.parse(payload));
+
+        let mut spec = ModelSpec::new("Qwen/Qwen3.8-27B", 200, 16, &["text"], &[]);
+        let matched = md.enrich_for_provider("command", &mut spec);
+        assert_eq!(
+            matched,
+            Some(("commandcode".to_string(), "Qwen/Qwen3.8-27B".to_string()))
+        );
+        assert_eq!(spec.id, "Qwen/Qwen3.8-27B");
+        assert_eq!(spec.context_limit_k, 262);
+    }
 }
