@@ -23,8 +23,8 @@ import {
   CheckOutlined,
   HolderOutlined,
 } from "@ant-design/icons";
-import { useApp, useQuotaView } from "../store";
-import { BrandAvatar, SurfaceCard } from "../ui";
+import { useApp } from "../store";
+import { BrandAvatar, Pill, SurfaceCard } from "../ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type Subscription } from "../api";
 
@@ -157,9 +157,9 @@ export default function AgentsPage({
                 <Flex vertical flex={1} style={{ minWidth: 200 }}>
                   <Space>
                     <Title level={5} style={{ margin: 0 }}>{agent.name}</Title>
-                    <Tag color={enabled ? "success" : "default"}>
+                    <Pill tone={enabled ? "success" : "neutral"}>
                       {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
-                    </Tag>
+                    </Pill>
                   </Space>
                   <Tooltip title={agent.configPath}>
                     <Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 520 }}>
@@ -371,26 +371,27 @@ export default function AgentsPage({
                   renderItem={(m) => {
                     const on = !!m.targets?.[agent.id];
                     return (
-                      <List.Item key={m.id} style={{ padding: "6px 0" }}>
-                        <Flex align="center" gap={12} style={{ width: "100%" }}>
+                      <List.Item key={m.id} style={{ padding: "8px 0", opacity: enabled ? 1 : 0.5 }}>
+                        <Flex align="center" gap={12} style={{ width: "100%", minWidth: 0 }}>
                           <Checkbox
                             checked={on}
                             disabled={!enabled}
                             onChange={() => run(() => api.toggleMcpTarget(m.id, agent.id))}
-                            style={{ width: 156, flexShrink: 0 }}
-                          >
-                            <Text strong ellipsis style={{ whiteSpace: "nowrap", maxWidth: 128, display: "inline-block", verticalAlign: "bottom" }}>
-                              {m.name}
+                          />
+                          <Flex vertical style={{ flex: 1, minWidth: 0 }}>
+                            <Space size={6}>
+                              <Text strong>{m.name}</Text>
+                              {on && (
+                                <Pill tone="success">
+                                  <CheckOutlined style={{ fontSize: 10 }} />
+                                  已同步
+                                </Pill>
+                              )}
+                            </Space>
+                            <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
+                              {m.transport}
                             </Text>
-                          </Checkbox>
-                          <Text type="secondary" code ellipsis style={{ flex: 1, minWidth: 0, fontSize: 12 }}>
-                            {m.transport}
-                          </Text>
-                          {on && (
-                            <Tag icon={<CheckOutlined />} color="success" style={{ marginInlineEnd: 0, flexShrink: 0 }}>
-                              已同步
-                            </Tag>
-                          )}
+                          </Flex>
                         </Flex>
                       </List.Item>
                     );
@@ -432,11 +433,8 @@ function SubRow({
   onToggle: (modelId: string) => void;
   onToggleAll: () => void;
 }) {
-  const { display, label } = useQuotaView();
   const { token } = antdTheme.useToken();
   const total = sub.models.length;
-  const metrics = sub.cardMetrics ?? [];
-  const firstWindow = sub.windows?.[0];
 
   const items = sub.models.map((m) => ({
     key: m.id,
@@ -454,86 +452,65 @@ function SubRow({
         <Flex vertical style={{ minWidth: 160 }}>
           <Space size={6}>
             <Text strong>{sub.name}</Text>
-            <Tag color={bound.length > 0 ? "processing" : "default"} style={{ marginInlineEnd: 0 }}>
+            <Pill tone={bound.length > 0 ? "accent" : "neutral"}>
               {bound.length > 0 ? `${bound.length}/${total}` : `${total}`} 个模型
-            </Tag>
+            </Pill>
           </Space>
           <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-            {sub.isWindowMode
-              ? sub.protocol
-              : `${sub.protocol} · 按量计费 · ${sub.refreshText}自动刷新`}
+            {bound.length > 0
+              ? sub.models
+                  .filter((m) => bound.includes(m.id))
+                  .map((m) => m.id)
+                  .join(" · ")
+              : sub.isNoQuota
+              ? "自定义接口 · 尚未选择模型"
+              : `${sub.protocol} · 尚未选择模型`}
           </Text>
         </Flex>
 
-        <Flex vertical align="flex-end" style={{ flex: 1 }}>
-          <Space size={12}>
-            {metrics.length > 0 ? (
-              metrics.map((m, i) =>
-                m.kind === "percent" && m.remainingPercent >= 0 ? (
-                  <Text key={i} strong style={{ fontSize: 12 }}>
-                    {m.label ? `${m.label} ` : ""}{label} {display(m.remainingPercent)}%
-                  </Text>
+        <Flex align="center" gap={12} style={{ flex: 1, justifyContent: "flex-end" }}>
+          <Dropdown
+            trigger={["click"]}
+            disabled={disabled || total === 0}
+            dropdownRender={() => (
+              <SurfaceCard
+                size="small"
+                style={{
+                  minWidth: 240,
+                  maxHeight: 320,
+                  overflow: "auto",
+                  background: token.colorBgElevated,
+                  boxShadow: token.boxShadowSecondary,
+                }}
+              >
+                <Flex justify="space-between" align="center" style={{ marginBottom: 8 }}>
+                  <Button type="link" size="small" onClick={onToggleAll}>
+                    {bound.length < total ? "全选" : "取消全选"}
+                  </Button>
+                  <Text type="secondary" style={{ fontSize: 12 }}>{sub.name}</Text>
+                </Flex>
+                {items.length > 0 ? (
+                  <Flex vertical gap={6}>
+                    {items.map((it) => (
+                      <div key={it.key}>{it.label}</div>
+                    ))}
+                  </Flex>
                 ) : (
-                  <Text key={i} strong style={{ fontSize: 12 }}>
-                    {m.label ? `${m.label} ` : ""}{m.value}
-                  </Text>
-                )
-              )
-            ) : (
-              <Text type="secondary" strong style={{ fontSize: 12 }}>
-                {sub.isNoQuota
-                  ? "自定义接口"
-                  : sub.isWindowMode
-                  ? firstWindow && firstWindow.remainingPercent >= 0
-                    ? `${firstWindow.label}${label} ${display(firstWindow.remainingPercent)}%`
-                    : "待刷新"
-                  : sub.balanceText || "待查询"}
-              </Text>
+                  <Text type="secondary">无可用模型</Text>
+                )}
+              </SurfaceCard>
             )}
-          </Space>
-          {!sub.isNoQuota && sub.windows?.length > 0 && (
-            <Space size={8} style={{ fontSize: 12 }}>
-              {sub.windows.map((w, i) => (
-                <Text key={i} type="secondary">
-                  {w.label} {w.remainingPercent >= 0 ? `${display(w.remainingPercent)}%` : "--"}
-                </Text>
-              ))}
-            </Space>
-          )}
-        </Flex>
-
-        <Dropdown
-          trigger={["click"]}
-          disabled={disabled || total === 0}
-          dropdownRender={() => (
-            <SurfaceCard
+          >
+            <Button
               size="small"
-              style={{
-                minWidth: 240,
-                maxHeight: 320,
-                overflow: "auto",
-                background: token.colorBgElevated,
-                boxShadow: token.boxShadowSecondary,
-              }}
+              disabled={disabled || total === 0}
+              type={bound.length > 0 ? "primary" : "default"}
+              ghost={bound.length > 0}
             >
-              <Flex justify="space-between" align="center" style={{ marginBottom: 8 }}>
-                <Button type="link" size="small" onClick={onToggleAll}>
-                  {bound.length < total ? "全选" : "取消全选"}
-                </Button>
-                <Text type="secondary" style={{ fontSize: 12 }}>{sub.name}</Text>
-              </Flex>
-              {items.length > 0 ? (
-                <Flex vertical gap={6}>{items.map((it) => <div key={it.key}>{it.label}</div>)}</Flex>
-              ) : (
-                <Text type="secondary">无可用模型</Text>
-              )}
-            </SurfaceCard>
-          )}
-        >
-          <Button size="small" disabled={disabled || total === 0} type={bound.length > 0 ? "primary" : "default"} ghost={bound.length > 0}>
-            {total === 0 ? "无可用模型" : bound.length > 0 ? `已选 ${bound.length} 个模型` : "选择模型"}
-          </Button>
-        </Dropdown>
+              {total === 0 ? "无可用模型" : bound.length > 0 ? `已选 ${bound.length} 个模型` : "选择模型"}
+            </Button>
+          </Dropdown>
+        </Flex>
       </Flex>
     </List.Item>
   );

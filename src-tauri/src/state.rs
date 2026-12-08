@@ -19,7 +19,7 @@ pub struct AppInner {
     pub gateway: Arc<Gateway>,
     pub models_dev: Arc<ModelsDev>,
     pub router: RwLock<RouterState>,
-    pub fetched_models: Mutex<HashMap<String, Vec<String>>>,
+    pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
 
@@ -386,7 +386,7 @@ pub async fn fetch_quota_for(
 
 // ---------- remote model list ----------
 
-pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<String>, String> {
+pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelSpec>, String> {
     let base = providers::registry()
         .get(&sub.provider_id)
         .map(|p| p.resolve_endpoint(sub, WireProtocol::OpenAiChat))
@@ -417,10 +417,8 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<String
     let mut models = vec![];
     if let Some(arr) = root.get("data").and_then(|v| v.as_array()) {
         for item in arr {
-            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                if !id.is_empty() {
-                    models.push(id.to_string());
-                }
+            if let Some(spec) = parse_remote_model_spec(item) {
+                models.push(spec);
             }
         }
     }
@@ -428,6 +426,118 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<String
         return Err("服务端未返回可用模型列表".into());
     }
     Ok(models)
+}
+
+fn to_k_limit(raw: i64) -> i32 {
+    (if raw >= 1024 { raw / 1000 } else { raw }).max(1) as i32
+}
+
+fn first_positive_i64(candidates: &[Option<&Value>]) -> Option<i64> {
+    for c in candidates {
+        if let Some(v) = c.and_then(|v| v.as_i64()) {
+            if v > 0 {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_remote_model_spec(item: &Value) -> Option<ModelSpec> {
+    let id = item.get("id").and_then(|v| v.as_str())?.trim();
+    if id.is_empty() {
+        return None;
+    }
+
+    let ctx_raw = first_positive_i64(&[
+        item.get("context_length"),
+        item.get("context_window"),
+        item.get("max_context_length"),
+        item.get("max_model_len"),
+        item.get("input_token_limit"),
+        item.get("limits").and_then(|l| l.get("context")),
+        item.get("limit").and_then(|l| l.get("context")),
+        item.get("meta").and_then(|m| m.get("context_length")),
+        item.get("architecture").and_then(|a| a.get("context_length")),
+    ]);
+    let out_raw = first_positive_i64(&[
+        item.get("max_output_tokens"),
+        item.get("max_completion_tokens"),
+        item.get("output_token_limit"),
+        item.get("max_tokens"),
+        item.get("top_provider").and_then(|t| t.get("max_completion_tokens")),
+        item.get("limits").and_then(|l| l.get("output")),
+        item.get("limit").and_then(|l| l.get("output")),
+    ]);
+
+    let ctx_k = ctx_raw.map(to_k_limit).unwrap_or(200);
+    let out_k = out_raw.map(to_k_limit).unwrap_or(16);
+
+    let mut modalities: Vec<String> = vec![];
+    for arr_val in [
+        item.get("architecture").and_then(|a| a.get("input_modalities")),
+        item.get("modalities").and_then(|m| m.get("input")),
+        item.get("input_modalities"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(arr) = arr_val.as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    if !s.is_empty() && !modalities.iter().any(|x| x == s) {
+                        modalities.push(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if modalities.is_empty() {
+        modalities.push("text".into());
+        let has_vision = item
+            .get("capabilities")
+            .and_then(|c| c.get("vision"))
+            .and_then(|v| v.as_bool())
+            .or_else(|| item.get("supports_vision").and_then(|v| v.as_bool()))
+            .unwrap_or(true);
+        if has_vision {
+            modalities.push("image".into());
+        }
+    }
+
+    let mut reasoning_levels: Vec<String> = vec![];
+    if let Some(arr) = item
+        .get("reasoning_levels")
+        .or_else(|| item.get("reasoning_efforts"))
+        .and_then(|v| v.as_array())
+    {
+        for v in arr {
+            if let Some(s) = v.as_str() {
+                if !s.is_empty() && !reasoning_levels.iter().any(|x| x == s) {
+                    reasoning_levels.push(s.to_string());
+                }
+            }
+        }
+    }
+    if reasoning_levels.is_empty() {
+        let has_reasoning = item.get("reasoning").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item
+                .get("supported_parameters")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|p| {
+                        matches!(p.as_str(), Some("reasoning" | "include_reasoning"))
+                    })
+                })
+                .unwrap_or(false);
+        if has_reasoning {
+            reasoning_levels = vec!["low".into(), "medium".into(), "high".into()];
+        }
+    }
+
+    let mod_refs: Vec<&str> = modalities.iter().map(|s| s.as_str()).collect();
+    let r_refs: Vec<&str> = reasoning_levels.iter().map(|s| s.as_str()).collect();
+    Some(ModelSpec::new(id, ctx_k, out_k, &mod_refs, &r_refs))
 }
 
 // ---------- subscription save/delete ----------
@@ -614,4 +724,32 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
         r.plans = plans;
     }
     format!("已删除订阅「{}」", name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_remote_model_spec_uses_provider_limits_when_present() {
+        let item = json!({
+            "id": "Qwen/Qwen3.8-27B",
+            "context_length": 262144,
+            "max_output_tokens": 131072,
+            "architecture": { "input_modalities": ["text", "image"] },
+            "supported_parameters": ["reasoning"]
+        });
+        let spec = parse_remote_model_spec(&item).unwrap();
+        assert_eq!(spec.id, "Qwen/Qwen3.8-27B");
+        assert_eq!(spec.context_limit_k, 262);
+        assert_eq!(spec.max_output_tokens_k, 131);
+        assert_eq!(spec.input_modalities, vec!["text", "image"]);
+        assert_eq!(spec.reasoning_levels, vec!["low", "medium", "high"]);
+
+        let plain = json!({ "id": "custom-model" });
+        let fallback = parse_remote_model_spec(&plain).unwrap();
+        assert_eq!(fallback.context_limit_k, 200);
+        assert_eq!(fallback.max_output_tokens_k, 16);
+    }
 }
