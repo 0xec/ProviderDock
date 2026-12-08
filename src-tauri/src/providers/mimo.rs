@@ -27,7 +27,6 @@ impl Provider for MimoProvider {
                 ModelSpec::new("mimo-v2-flash", 128, 8, &["text"], &[]),
                 ModelSpec::new("mimo-pro", 128, 16, &["text", "image"], &["low", "high"]),
             ],
-            remote_catalog: vec!["mimo-v2-flash".into(), "mimo-pro".into()],
         }
     }
 

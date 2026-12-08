@@ -34,6 +34,14 @@ export function accentPalette() {
   return ACCENTS;
 }
 
+// "Enabled" chip palette (输入 text, image / 已同步): a tinted green rather than
+// Ant Design's colorSuccessBg, which reads as a flat block next to the other pills.
+export function successPill(dark: boolean) {
+  return dark
+    ? { background: "rgba(48, 209, 88, 0.14)", color: "#4ADE80" }
+    : { background: "rgba(52, 199, 89, 0.12)", color: "#15803D" };
+}
+
 export const THEME_EVENT = "providerdock-theme";
 
 export function notifyThemeChanged() {
