@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::skills;
 use crate::state::{self, AppState};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 pub fn gateway_port(app: &AppState) -> u16 {
@@ -33,7 +34,11 @@ fn update_sub(app: &AppState, sub: &SubscriptionAccount) {
     }
 }
 
-fn plan_ctx<'a>(app: &'a AppState, plan: &'a AgentConfigPlan, subs: &'a [SubscriptionAccount]) -> PlanCtx<'a> {
+fn plan_ctx<'a>(
+    app: &'a AppState,
+    plan: &'a AgentConfigPlan,
+    subs: &'a [SubscriptionAccount],
+) -> PlanCtx<'a> {
     let _ = app;
     PlanCtx {
         plan,
@@ -105,8 +110,46 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
     }
     Ok(format!(
         "✓ 已切换为「{}」模式并写入配置",
-        if mode == "proxy" { "本地路由" } else { "直写配置" }
+        if mode == "proxy" {
+            "本地路由"
+        } else {
+            "直写配置"
+        }
     ))
+}
+
+pub fn save_agent_env(
+    app: &AppState,
+    agent_id: &str,
+    env: BTreeMap<String, String>,
+) -> Result<String, String> {
+    if agent_id != "claude" {
+        return Err("仅 Claude Code 支持自定义 ENV".into());
+    }
+    let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    let mut normalized = BTreeMap::new();
+    for (raw_key, value) in env {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return Err("ENV 名称不能为空".into());
+        }
+        if normalized.insert(key.to_string(), value).is_some() {
+            return Err(format!("ENV 名称重复：{}", key));
+        }
+    }
+
+    let previous = plan.env.clone();
+    if plan.enabled {
+        crate::agents::claude_code::write_custom_env(&previous, &normalized)?;
+    }
+    plan.env = normalized;
+    save_plan(app, &plan);
+    if plan.enabled {
+        setup_copy(app, agent_id, &plan)?;
+        Ok("✓ 已保存 ENV 并写入配置".into())
+    } else {
+        Ok("✓ 已保存 ENV（启用 Agent 后写入配置）".into())
+    }
 }
 
 pub fn toggle_model_binding(
@@ -164,12 +207,20 @@ pub fn toggle_all_models_for_sub(
     let selected = sub
         .models
         .iter()
-        .filter(|m| plan.bindings.iter().any(|b| b.sub_id == sub_id && b.model_id == m.id))
+        .filter(|m| {
+            plan.bindings
+                .iter()
+                .any(|b| b.sub_id == sub_id && b.model_id == m.id)
+        })
         .count();
     let msg;
     if selected < sub.models.len() {
         for m in &sub.models {
-            if !plan.bindings.iter().any(|b| b.sub_id == sub_id && b.model_id == m.id) {
+            if !plan
+                .bindings
+                .iter()
+                .any(|b| b.sub_id == sub_id && b.model_id == m.id)
+            {
                 plan.bindings.push(AgentBinding {
                     sub_id: sub_id.to_string(),
                     model_id: m.id.clone(),
@@ -198,7 +249,12 @@ pub fn toggle_all_models_for_sub(
     Ok(msg)
 }
 
-pub fn move_model_binding(app: &AppState, agent_id: &str, from: usize, to: usize) -> Result<String, String> {
+pub fn move_model_binding(
+    app: &AppState,
+    agent_id: &str,
+    from: usize,
+    to: usize,
+) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     if !plan.enabled || from >= plan.bindings.len() || to >= plan.bindings.len() || from == to {
         return Ok(String::new());
@@ -213,7 +269,12 @@ pub fn move_model_binding(app: &AppState, agent_id: &str, from: usize, to: usize
     Ok(format!("✓ 已调整 {} 顺序并写入配置", model_id))
 }
 
-pub fn set_default_model(app: &AppState, agent_id: &str, sub_id: &str, model_id: &str) -> Result<String, String> {
+pub fn set_default_model(
+    app: &AppState,
+    agent_id: &str,
+    sub_id: &str,
+    model_id: &str,
+) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     if !plan.enabled {
         return Ok(String::new());
@@ -271,8 +332,19 @@ pub fn save_subscription(
     show_in_floating: bool,
 ) -> (Option<String>, String) {
     state::save_subscription(
-        app, sub_id, provider_id, name, endpoint, quota_endpoint, api_key, team_id, project_id,
-        refresh_minutes, quota_mode_str, protocol_str, show_in_floating,
+        app,
+        sub_id,
+        provider_id,
+        name,
+        endpoint,
+        quota_endpoint,
+        api_key,
+        team_id,
+        project_id,
+        refresh_minutes,
+        quota_mode_str,
+        protocol_str,
+        show_in_floating,
     )
 }
 
@@ -284,7 +356,13 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
     state::toggle_subscription_floating(app, sub_id)
 }
 
-pub fn update_model_limits(app: &AppState, sub_id: &str, model_id: &str, ctx_k: i32, out_k: i32) -> String {
+pub fn update_model_limits(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+    ctx_k: i32,
+    out_k: i32,
+) -> String {
     let mut sub = match app.find_sub(sub_id) {
         Some(s) => s,
         None => return String::new(),
@@ -298,7 +376,12 @@ pub fn update_model_limits(app: &AppState, sub_id: &str, model_id: &str, ctx_k: 
     String::new()
 }
 
-pub fn toggle_model_modality(app: &AppState, sub_id: &str, model_id: &str, modality: &str) -> String {
+pub fn toggle_model_modality(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+    modality: &str,
+) -> String {
     let mut sub = match app.find_sub(sub_id) {
         Some(s) => s,
         None => return String::new(),
@@ -410,7 +493,9 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
             }
             !hit
         });
-        if plan.default_binding.sub_id == sub_id && model_ids.contains(&plan.default_binding.model_id) {
+        if plan.default_binding.sub_id == sub_id
+            && model_ids.contains(&plan.default_binding.model_id)
+        {
             plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
             changed = true;
         }
@@ -506,7 +591,13 @@ fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
     agents::sync_mcp(agent_id, &enabled_mcp_for(app, agent_id))
 }
 
-pub fn save_mcp_server(app: &AppState, mcp_id: &str, name: &str, transport: &str, desc: &str) -> String {
+pub fn save_mcp_server(
+    app: &AppState,
+    mcp_id: &str,
+    name: &str,
+    transport: &str,
+    desc: &str,
+) -> String {
     let name = name.trim();
     let transport = transport.trim();
     let desc = desc.trim();
@@ -515,10 +606,7 @@ pub fn save_mcp_server(app: &AppState, mcp_id: &str, name: &str, transport: &str
     }
     let mut list = mcp_list(app);
     if mcp_id.trim().is_empty() {
-        let id = format!(
-            "mcp-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        );
+        let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let map = json!({
             "id": id, "name": name, "transport": transport, "desc": desc, "targets": {}
         });
@@ -555,7 +643,10 @@ pub fn save_mcp_server(app: &AppState, mcp_id: &str, name: &str, transport: &str
 
 pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     let list = mcp_list(app);
-    let target = match list.iter().find(|m| m.get("id").and_then(|v| v.as_str()) == Some(mcp_id)) {
+    let target = match list
+        .iter()
+        .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(mcp_id))
+    {
         Some(t) => t.clone(),
         None => return String::new(),
     };
@@ -600,7 +691,11 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
         if let Ok(db) = app.db.lock() {
             let _ = db.save_mcp_server(map);
         }
-        let name = map.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = map
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let plan_enabled = app.find_plan(agent_id).map(|p| p.enabled).unwrap_or(false);
         if plan_enabled {
             match sync_mcp_to_agent(app, agent_id) {
@@ -638,7 +733,10 @@ pub fn scan_mcp(app: &AppState) -> String {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let enabled = item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let enabled = item
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             if name.is_empty() || transport.is_empty() {
                 continue;
             }
@@ -680,7 +778,10 @@ pub fn scan_mcp(app: &AppState) -> String {
     if discovered == 0 {
         "未在各 Agent 配置中发现 MCP 服务器".into()
     } else {
-        format!("✓ 扫描完成：共发现 {} 项（新增 {} 个 MCP）", discovered, added)
+        format!(
+            "✓ 扫描完成：共发现 {} 项（新增 {} 个 MCP）",
+            discovered, added
+        )
     }
 }
 
@@ -718,7 +819,11 @@ fn skills_list(app: &AppState) -> Vec<Value> {
         .and_then(|db| db.load_skills().ok())
         .unwrap_or_default();
     for item in &mut list {
-        if let Some(id) = item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+        if let Some(id) = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+        {
             let ver = skills::skill_version(&id);
             if !ver.is_empty() {
                 item["version"] = json!(ver);
@@ -784,7 +889,11 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
         if let Ok(db) = app.db.lock() {
             let _ = db.save_skill(map);
         }
-        let name = map.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = map
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         return if next {
             format!("✓ 已为该 Agent 链接 Skill「{}」", name)
         } else {
@@ -856,10 +965,8 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
     }
     let (updated, errors) = skills::update_skills(ids);
     let _ = scan_skills(app);
-    let failed_ids: std::collections::HashSet<&str> = errors
-        .iter()
-        .filter_map(|e| e.split(':').next())
-        .collect();
+    let failed_ids: std::collections::HashSet<&str> =
+        errors.iter().filter_map(|e| e.split(':').next()).collect();
     let updated_set: std::collections::HashSet<&str> = ids
         .iter()
         .map(String::as_str)
@@ -908,7 +1015,11 @@ pub fn logs_page(
         "all" => None,
         other => {
             let d = other.parse::<i64>().unwrap_or(30).max(1);
-            Some((today - chrono::Duration::days(d - 1)).format("%Y-%m-%d").to_string())
+            Some(
+                (today - chrono::Duration::days(d - 1))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            )
         }
     };
 

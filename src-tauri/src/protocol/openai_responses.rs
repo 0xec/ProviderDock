@@ -35,10 +35,7 @@ impl ProtocolCodec for OpenAiResponsesCodec {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            stream: obj
-                .get("stream")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            stream: obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false),
             max_output_tokens: obj.get("max_output_tokens").and_then(|v| v.as_i64()),
             temperature: obj.get("temperature").and_then(|v| v.as_f64()),
             top_p: obj.get("top_p").and_then(|v| v.as_f64()),
@@ -739,7 +736,11 @@ impl OpenAiResponsesStreamDecoder {
 }
 
 impl StreamDecoder for OpenAiResponsesStreamDecoder {
-    fn push_sse_event(&mut self, event_name: Option<&str>, data: &str) -> Vec<CanonicalStreamEvent> {
+    fn push_sse_event(
+        &mut self,
+        event_name: Option<&str>,
+        data: &str,
+    ) -> Vec<CanonicalStreamEvent> {
         let mut out = vec![];
         let trimmed = data.trim();
         if trimmed.is_empty() || trimmed == "[DONE]" {
@@ -1171,7 +1172,8 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
             CanonicalStreamEvent::ThinkingDelta { index, text } => {
                 self.ensure_started(&mut out);
                 if !self.active_items.contains_key(index) {
-                    let evs = self.encode_event(&CanonicalStreamEvent::ThinkingStart { index: *index });
+                    let evs =
+                        self.encode_event(&CanonicalStreamEvent::ThinkingStart { index: *index });
                     out.extend(evs);
                 }
                 if let Some(RespEncItem::Reasoning {

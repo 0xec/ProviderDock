@@ -11,6 +11,7 @@ export type QuotaWindow = {
   label: string;
   remainingPercent: number;
   resetText: string;
+  period?: string;
 };
 
 export type ModelSpec = {
@@ -63,6 +64,7 @@ export type AgentInfo = {
   supportsMultiProvider: boolean;
   enabled: boolean;
   routeMode: string;
+  env: Record<string, string>;
   bindings: Binding[];
   bindingCount: number;
 };
@@ -184,6 +186,8 @@ export const api = {
     invoke<string>("preview_agent_config", { agentId }),
   syncAgentConfig: (agentId: string) =>
     invoke<string>("sync_agent_config", { agentId }),
+  saveAgentEnv: (agentId: string, env: Record<string, string>) =>
+    invoke<string>("save_agent_env", { agentId, env }),
 
   saveSubscription: (p: {
     subId: string;

@@ -2,7 +2,10 @@ use chrono::Timelike;
 use serde_json::{json, Value};
 
 fn parse_num(s: &str) -> f64 {
-    let cleaned: String = s.chars().filter(|c| *c != '$' && *c != '%' && *c != ',').collect();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| *c != '$' && *c != '%' && *c != ',')
+        .collect();
     cleaned.trim().parse::<f64>().unwrap_or(0.0)
 }
 
@@ -73,7 +76,12 @@ fn agent_matches(ag: &str, filter: &str) -> bool {
     false
 }
 
-pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, range: &str) -> Value {
+pub fn compute_analytics(
+    logs: &[Value],
+    agent_filter: &str,
+    metric_idx: i32,
+    range: &str,
+) -> Value {
     let mut total_cost = 0.0;
     let mut total_reqs = 0i64;
     let mut total_tokens = 0i64;
@@ -91,7 +99,11 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
         "all" => None,
         other => Some(other.parse::<i64>().unwrap_or(30).max(1)),
     };
-    let cutoff_str = days.map(|d| (today - chrono::Duration::days(d - 1)).format("%Y-%m-%d").to_string());
+    let cutoff_str = days.map(|d| {
+        (today - chrono::Duration::days(d - 1))
+            .format("%Y-%m-%d")
+            .to_string()
+    });
 
     for row in logs {
         let ag = row.get("agent").and_then(|v| v.as_str()).unwrap_or("");
@@ -100,7 +112,11 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
         }
         let date = {
             let d = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
-            if d.is_empty() { today_str.clone() } else { d.to_string() }
+            if d.is_empty() {
+                today_str.clone()
+            } else {
+                d.to_string()
+            }
         };
         if let Some(ref cutoff) = cutoff_str {
             if date < *cutoff {
@@ -119,7 +135,11 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
 
         let sub_name = {
             let n = row.get("sub").and_then(|v| v.as_str()).unwrap_or("");
-            if n.is_empty() { "未知订阅".to_string() } else { n.to_string() }
+            if n.is_empty() {
+                "未知订阅".to_string()
+            } else {
+                n.to_string()
+            }
         };
         {
             let e = by_sub.entry(sub_name);
@@ -131,7 +151,11 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
         }
         let model_name = {
             let n = row.get("model").and_then(|v| v.as_str()).unwrap_or("");
-            if n.is_empty() { "未知模型".to_string() } else { n.to_string() }
+            if n.is_empty() {
+                "未知模型".to_string()
+            } else {
+                n.to_string()
+            }
         };
         {
             let e = by_model.entry(model_name);
@@ -206,7 +230,11 @@ pub fn compute_analytics(logs: &[Value], agent_filter: &str, metric_idx: i32, ra
                 (t as f64, format_tokens(t))
             }
             _ => {
-                let p = if a.reqs > 0 { a.cache_sum / a.reqs as f64 } else { 0.0 };
+                let p = if a.reqs > 0 {
+                    a.cache_sum / a.reqs as f64
+                } else {
+                    0.0
+                };
                 (p, format!("{:.1}%", p))
             }
         };
