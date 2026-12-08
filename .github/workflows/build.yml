@@ -20,6 +20,9 @@ jobs:
           - platform: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
 
     runs-on: ${{ matrix.os }}
 
@@ -57,18 +60,22 @@ jobs:
             "ProviderDock-macos-arm64.dmg"
 
       - name: Build Windows installers & portable zip
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         shell: pwsh
         run: |
-          bun run tauri build --target ${{ matrix.target }}
+          if ("${{ matrix.platform }}" -eq "windows-arm64") {
+            bun run tauri build --bundles nsis --target ${{ matrix.target }}
+          } else {
+            bun run tauri build --target ${{ matrix.target }}
+          }
           $releaseDir = "src-tauri/target/${{ matrix.target }}/release"
-          $portableDir = "portable-windows-x64"
+          $portableDir = "portable-${{ matrix.platform }}"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item "$releaseDir/providerdock.exe" "$portableDir/ProviderDock.exe"
           if (Test-Path "$releaseDir/*.dll") {
             Copy-Item "$releaseDir/*.dll" $portableDir
           }
-          Compress-Archive -Path "$portableDir/*" -DestinationPath "ProviderDock-windows-x64-portable.zip" -Force
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "ProviderDock-${{ matrix.platform }}-portable.zip" -Force
 
       - name: Upload macOS artifact
         if: matrix.platform == 'macos-arm64'
@@ -78,12 +85,12 @@ jobs:
           path: ProviderDock-macos-arm64.dmg
 
       - name: Upload Windows artifacts
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         uses: actions/upload-artifact@v7
         with:
-          name: ProviderDock-windows-x64
+          name: ProviderDock-${{ matrix.platform }}
           path: |
-            ProviderDock-windows-x64-portable.zip
+            ProviderDock-${{ matrix.platform }}-portable.zip
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
 
