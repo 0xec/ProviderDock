@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>AI额度助手</string>
+	<string>ProviderDock</string>
 	<key>LSHasLocalizedDisplayName</key>
 	<true/>
 	<key>CFBundleExecutable</key>

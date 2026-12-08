@@ -73,7 +73,7 @@
 		200000000000000000000801 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		200000000000000000000802 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		200000000000000000000803 /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
-		200000000000000000000901 /* AI额度助手.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "AI额度助手.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000901 /* ProviderDock.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "ProviderDock.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000902 /* QuotaWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QuotaWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -158,7 +158,7 @@
 		600000000000000000000006 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				200000000000000000000901 /* AI额度助手.app */,
+				200000000000000000000901 /* ProviderDock.app */,
 				200000000000000000000902 /* QuotaWidgetExtension.appex */,
 			);
 			name = Products;
@@ -182,8 +182,8 @@
 				800000000000000000000001 /* PBXTargetDependency */,
 			);
 			name = QuotaWidgetApp;
-			productName = "AI额度助手";
-			productReference = 200000000000000000000901 /* AI额度助手.app */;
+			productName = "ProviderDock";
+			productReference = 200000000000000000000901 /* ProviderDock.app */;
 			productType = "com.apple.product-type.application";
 		};
 		500000000000000000000002 /* QuotaWidgetExtension */ = {
@@ -362,8 +362,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.quota.strawberry.bear;
-				PRODUCT_NAME = "AI额度助手";
+				PRODUCT_BUNDLE_IDENTIFIER = com.agent.provider.dock.host;
+				PRODUCT_NAME = "ProviderDock";
 			};
 			name = Debug;
 		};
@@ -377,8 +377,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.quota.strawberry.bear;
-				PRODUCT_NAME = "AI额度助手";
+				PRODUCT_BUNDLE_IDENTIFIER = com.agent.provider.dock.host;
+				PRODUCT_NAME = "ProviderDock";
 			};
 			name = Release;
 		};

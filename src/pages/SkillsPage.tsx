@@ -17,13 +17,15 @@ import { useApp } from "../store";
 import { api, type SkillSearchResult } from "../api";
 import { Icon } from "../Icon";
 import { toHex } from "../ui";
+import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
 
 export default function SkillsPage() {
   const { token } = theme.useToken();
-  const offIconColor = toHex(token.colorTextSecondary, token.colorBgContainer);
-  const { skills, skillAgents, centralSkillsDir, run, reload, toast } = useApp();
+  const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
+  const { settings, skills, skillAgents, centralSkillsDir, run, reload, toast } = useApp();
+  const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SkillSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -147,9 +149,7 @@ export default function SkillsPage() {
         {searched && (
           <div
             style={{
-              background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 10,
+              ...surface,
               padding: "12px 16px",
             }}
           >
@@ -269,9 +269,7 @@ export default function SkillsPage() {
       {skills.length === 0 ? (
         <div
           style={{
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            borderRadius: 10,
+            ...surface,
             padding: "20px 16px",
           }}
         >
@@ -288,9 +286,7 @@ export default function SkillsPage() {
       ) : (
         <div
           style={{
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            borderRadius: 10,
+            ...surface,
             overflow: "hidden",
           }}
         >
