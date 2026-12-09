@@ -287,3 +287,78 @@ pub fn merge_json_mcp_and_write(
     root[key] = mcp_json_map(servers, opencode_format);
     atomic_write(agent_id, path_template, &json_pretty(&root))
 }
+
+/// Records which MCP server names a sync wrote, so a later sync can remove the
+/// entries it owns without touching entries written by another tool.
+fn mcp_owned_manifest_path(agent_id: &str) -> PathBuf {
+    backups_dir().join(agent_id).join("mcp_owned.json")
+}
+
+fn read_mcp_owned_names(agent_id: &str) -> Vec<String> {
+    let text = match fs::read_to_string(mcp_owned_manifest_path(agent_id)) {
+        Ok(t) => t,
+        Err(_) => return vec![],
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn write_mcp_owned_names(agent_id: &str, names: &[String]) {
+    let path = mcp_owned_manifest_path(agent_id);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, json_pretty(&json!(names)));
+}
+
+/// Like [`merge_json_mcp_and_write`], but for a config file that other writers
+/// (e.g. the Antigravity app's own MCP settings UI) also edit: only servers this
+/// agent previously owned are added/removed, all foreign entries are kept.
+pub fn merge_json_mcp_and_write_preserving(
+    agent_id: &str,
+    path_template: &str,
+    key: &str,
+    servers: &[Value],
+    opencode_format: bool,
+) -> Result<(), String> {
+    let real = expand_home(path_template);
+    let mut root = if real.exists() {
+        let text = fs::read_to_string(&real).unwrap_or_default();
+        serde_json::from_str::<Value>(&strip_jsonc(&text)).unwrap_or(json!({}))
+    } else {
+        json!({})
+    };
+    if !root.is_object() {
+        root = json!({});
+    }
+    let mut merged: Map<String, Value> = root
+        .get(key)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let fresh = mcp_json_map(servers, opencode_format);
+    let fresh_map = fresh.as_object().cloned().unwrap_or_default();
+    for name in read_mcp_owned_names(agent_id) {
+        if !fresh_map.contains_key(&name) {
+            merged.remove(&name);
+        }
+    }
+    for (name, entry) in &fresh_map {
+        merged.insert(name.clone(), entry.clone());
+    }
+    let owned: Vec<String> = fresh_map.keys().cloned().collect();
+    root[key] = Value::Object(merged);
+    let res = atomic_write(agent_id, path_template, &json_pretty(&root));
+    if res.is_ok() {
+        write_mcp_owned_names(agent_id, &owned);
+    }
+    res
+}

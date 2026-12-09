@@ -135,15 +135,17 @@ impl Agent for AntigravityAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("antigravity_mcp", "~/.gemini/antigravity/mcp_config.json")?;
+        restore_backup_if_exists("antigravity", "~/.gemini/config/mcp_config.json")?;
         restore_backup_if_exists("antigravity_prompt", "~/.gemini/GEMINI.md")?;
         restore_backup("antigravity", "~/.gemini/config/config.json")
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write(
+        // Antigravity keeps its MCP servers in the shared global config, which its
+        // own settings UI also edits, so preserve entries this app does not own.
+        merge_json_mcp_and_write_preserving(
             "antigravity",
-            "~/.gemini/antigravity/mcp_config.json",
+            "~/.gemini/config/mcp_config.json",
             "mcpServers",
             servers,
             false,
@@ -151,6 +153,6 @@ impl Agent for AntigravityAgent {
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        read_json_mcp("~/.gemini/antigravity/mcp_config.json", "mcpServers")
+        read_json_mcp("~/.gemini/config/mcp_config.json", "mcpServers")
     }
 }
