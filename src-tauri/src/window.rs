@@ -11,6 +11,8 @@
 use crate::state::{self, AppState};
 use tauri::Emitter;
 use tauri::Manager;
+// Import widget sync function for desktop companion visibility
+use crate::widget_sync::sync_widget_state;
 
 // ---------- Settings accessors (window-preference keys) ----------
 
@@ -68,14 +70,33 @@ pub fn toggle_floating_widget(app: &tauri::AppHandle, state: &AppState) -> Resul
         let visible = w.is_visible().unwrap_or(false);
         if visible {
             let _ = w.hide();
+            // Sync with floatVisible setting and sync widget state
+            set_setting(&**state, "floatVisible", "false");
+            sync_widget_visibility(state, false);
+            if let Some(handle) = state.app_handle.get() {
+                let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
+            }
             Ok(false)
         } else {
             let _ = w.show();
             let _ = w.set_focus();
+            // Sync with floatVisible setting and sync widget state
+            set_setting(&**state, "floatVisible", "true");
+            sync_widget_visibility(state, true);
+            if let Some(handle) = state.app_handle.get() {
+                let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
+            }
             Ok(true)
         }
     } else {
-        create_float_window(app, state).map(|_| true)
+        create_float_window(app, state)?;
+        // When opening for the first time, update settings
+        set_setting(&**state, "floatVisible", "true");
+        sync_widget_visibility(state, true);
+        if let Some(handle) = state.app_handle.get() {
+            let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
+        }
+        Ok(true)
     }
 }
 
@@ -120,9 +141,23 @@ pub fn set_float_widget_visible(app: &tauri::AppHandle, state: &AppState, value:
                 let _ = w.show();
             }
         }
+        // Also sync widget visibility to show desktop companion
+        sync_widget_visibility(state, true);
     } else if let Some(w) = app.get_webview_window("float") {
         let _ = w.hide();
+        // Also sync widget visibility to hide desktop companion
+        sync_widget_visibility(state, false);
     }
+}
+
+/// Notify the macOS WidgetKit extension about the current visibility state.
+/// This ensures both the floating window and desktop widget respect the same
+/// "floatVisible" setting.
+#[cfg(target_os = "macos")]
+fn sync_widget_visibility(state: &AppState, _visible: bool) {
+    // Update both the float widget window AND notify the WidgetKit extension
+    // Deref the Arc<AppInner> to get &AppInner
+    sync_widget_state(&**state);
 }
 
 pub fn set_floating_always_on_top(
