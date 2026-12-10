@@ -168,6 +168,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         else unlisten = fn;
       })
       .catch(() => {});
+    // Listen for float widget changes to update settings UI
+    listen("float-widget-changed", () => {
+      reload();
+    })
     return () => {
       disposed = true;
       window.clearInterval(t);

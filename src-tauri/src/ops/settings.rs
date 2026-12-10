@@ -4,6 +4,7 @@
 use super::common::{gateway_port, with_refreshed_agents};
 use super::hooks;
 use crate::state::AppState;
+use tauri::Emitter;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
@@ -83,6 +84,8 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     if key == "floatVisible" {
         if let Some(handle) = app.app_handle.get() {
             hooks::set_float_widget_visible(handle, app, value);
+            // Emit event to sync all windows and frontend UI
+            let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
         }
     }
     // Theme-affecting settings must refresh every window (float widget lives

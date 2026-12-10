@@ -121,6 +121,10 @@ function WidgetBody({ dark }: { dark: boolean }) {
         else unlisten = fn;
       })
       .catch(() => {});
+    // Also listen for float-widget-changed to sync visibility
+    listen("float-widget-changed", () => {
+      if (!disposed) reload();
+    });
     return () => {
       disposed = true;
       window.removeEventListener(WIDGET_MODE_EVENT, apply);
@@ -292,7 +296,15 @@ function WidgetBody({ dark }: { dark: boolean }) {
               type="text"
               size="small"
               icon={<CloseOutlined style={{ color: textMuted }} />}
-              onClick={() => win.hide()}
+              onClick={async () => {
+                await win.hide();
+                // Sync with floatVisible setting so settings page toggle updates
+                try {
+                  await api.setSetting("floatVisible", "false");
+                } catch {
+                  // Ignore errors
+                }
+              }}
             />
           </Tooltip>
         </Space>
