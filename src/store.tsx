@@ -49,6 +49,7 @@ const EMPTY_SETTINGS: Settings = {
   widgetBarWidthStyle: "fullWidth",
   widgetSubOrder: [],
   launchAtLogin: false,
+  silentStart: false,
   gatewayAutoStart: true,
   gatewayPort: 18080,
   settingsCategory: 1,

@@ -590,6 +590,19 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+fn apply_silent_start(app: &tauri::AppHandle, state: &state::AppState) {
+    if crate::ops::get_setting(state, "silentStart")
+        .map(|v| v == "true")
+        .unwrap_or(false)
+    {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+        #[cfg(target_os = "macos")]
+        set_dock_icon_visible(app, false);
+    }
+}
+
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id("tray_open", "打开窗口").build(app)?;
     let quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
@@ -665,6 +678,9 @@ pub fn run() {
                         .start(port, state.clone(), state.models_dev.clone());
                 }
             }
+
+            // Silent start: keep the app in the menu bar only, no main window.
+            apply_silent_start(app.handle(), &state);
 
             // Background quota refresh: shortly after startup, then every 5 minutes,
             // matching the reference app so balances stay current without user action.

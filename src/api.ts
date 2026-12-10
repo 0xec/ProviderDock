@@ -128,6 +128,7 @@ export type Settings = {
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
   widgetSubOrder: string[];
   launchAtLogin: boolean;
+  silentStart: boolean;
   gatewayAutoStart: boolean;
   gatewayPort: number;
   settingsCategory: number;
