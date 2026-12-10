@@ -1,6 +1,6 @@
 use crate::model::{ModelSpec, ProviderDescriptor, QuotaMode, SubscriptionAccount, WireProtocol};
 use crate::providers::quota_common::{
-    classify_period_str, epoch_to_ms, js_i64, js_num_or, parse_generic_quota, pct_clamp,
+    classify_period_str, js_num_or, parse_generic_quota, parse_reset_value, pct_clamp,
 };
 use crate::providers::{strip_bearer, Provider, QuotaRequest};
 use crate::quota::*;
@@ -90,12 +90,14 @@ impl Provider for StepFunProvider {
 
         if is_official_or_empty {
             return match (sub.quota_mode, protocol) {
-                (QuotaMode::Balance, WireProtocol::Anthropic) => {
+                (QuotaMode::Balance | QuotaMode::None, WireProtocol::Anthropic) => {
                     "https://api.stepfun.com".to_string()
                 }
-                (QuotaMode::Balance, _) => "https://api.stepfun.com/v1".to_string(),
-                (_, WireProtocol::Anthropic) => "https://api.stepfun.com/step_plan".to_string(),
-                (_, _) => "https://api.stepfun.com/step_plan/v1".to_string(),
+                (QuotaMode::Balance | QuotaMode::None, _) => "https://api.stepfun.com/v1".to_string(),
+                (QuotaMode::Window, WireProtocol::Anthropic) => {
+                    "https://api.stepfun.com/step_plan".to_string()
+                }
+                (QuotaMode::Window, _) => "https://api.stepfun.com/step_plan/v1".to_string(),
             };
         }
 
@@ -219,9 +221,9 @@ impl Provider for StepFunProvider {
 fn reset_from_keys(obj: &Value, keys: &[&str]) -> ResetSchedule {
     for key in keys {
         if let Some(v) = obj.get(*key) {
-            let n = js_i64(v, 0);
-            if n > 0 {
-                return ResetSchedule::AtEpochMs(epoch_to_ms(n));
+            let parsed = parse_reset_value(v);
+            if parsed != ResetSchedule::Unknown {
+                return parsed;
             }
         }
     }
@@ -404,27 +406,33 @@ fn parse_step_plan_usage(root: &Value) -> Result<QuotaSnapshot, String> {
 
 fn parse_stepfun_dashboard(root: &Value) -> Result<QuotaSnapshot, String> {
     let mut snap = QuotaSnapshot::now();
-    let five = js_num_or(
-        root.get("five_hour_usage_left_rate").unwrap_or(&json!(-1)),
-        -1.0,
-    );
-    if five >= 0.0 {
-        snap.windows.push(RateWindow::new(
-            WindowPeriod::FiveHour,
-            pct_clamp((five * 100.0).round() as i64),
-            reset_from_keys(root, &["five_hour_usage_reset_time"]),
-        ));
-    }
-    let weekly = js_num_or(
-        root.get("weekly_usage_left_rate").unwrap_or(&json!(-1)),
-        -1.0,
-    );
-    if weekly >= 0.0 {
-        snap.windows.push(RateWindow::new(
-            WindowPeriod::Weekly,
-            pct_clamp((weekly * 100.0).round() as i64),
-            reset_from_keys(root, &["weekly_usage_reset_time"]),
-        ));
+    let plan_family = root
+        .get("plan_family")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if plan_family != 2 {
+        let five = js_num_or(
+            root.get("five_hour_usage_left_rate").unwrap_or(&json!(-1)),
+            -1.0,
+        );
+        if five >= 0.0 {
+            snap.windows.push(RateWindow::new(
+                WindowPeriod::FiveHour,
+                pct_clamp((five * 100.0).round() as i64),
+                reset_from_keys(root, &["five_hour_usage_reset_time"]),
+            ));
+        }
+        let weekly = js_num_or(
+            root.get("weekly_usage_left_rate").unwrap_or(&json!(-1)),
+            -1.0,
+        );
+        if weekly >= 0.0 {
+            snap.windows.push(RateWindow::new(
+                WindowPeriod::Weekly,
+                pct_clamp((weekly * 100.0).round() as i64),
+                reset_from_keys(root, &["weekly_usage_reset_time"]),
+            ));
+        }
     }
     let credit = root
         .get("plan_credit_rate_limit")

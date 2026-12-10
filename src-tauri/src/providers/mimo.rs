@@ -1,5 +1,5 @@
 use crate::model::{ModelSpec, ProviderDescriptor, QuotaMode, SubscriptionAccount, WireProtocol};
-use crate::providers::quota_common::{js_num_or, parse_generic_quota, pct_clamp};
+use crate::providers::quota_common::{js_num, js_num_or, parse_generic_quota, parse_reset_value, pct_clamp};
 use crate::providers::{strip_bearer, Provider, QuotaRequest};
 use crate::quota::*;
 use serde_json::{json, Value};
@@ -94,7 +94,17 @@ impl Provider for MimoProvider {
             serde_json::from_str(body).map_err(|_| "响应不是有效 JSON".to_string())?;
         let mut snap = QuotaSnapshot::now();
 
-        if let Some(infos) = root.get("balance_infos").and_then(|v| v.as_array()) {
+        let data = if root.get("data").map(|v| v.is_object()).unwrap_or(false) {
+            &root["data"]
+        } else {
+            &root
+        };
+
+        let infos_opt = data
+            .get("balance_infos")
+            .and_then(|v| v.as_array())
+            .or_else(|| root.get("balance_infos").and_then(|v| v.as_array()));
+        if let Some(infos) = infos_opt {
             if !infos.is_empty() {
                 for info in infos {
                     let code = info
@@ -102,13 +112,14 @@ impl Provider for MimoProvider {
                         .and_then(|v| v.as_str())
                         .unwrap_or("CNY");
                     let currency = Currency::from_code(code);
-                    let total_avail = if let Some(v) = info.get("total_available") {
-                        js_num_or(v, 0.0)
-                    } else {
-                        js_num_or(info.get("cash_balance").unwrap_or(&json!(0)), 0.0)
-                            + js_num_or(info.get("gift_balance").unwrap_or(&json!(0)), 0.0)
-                            + js_num_or(info.get("credit_available").unwrap_or(&json!(0)), 0.0)
-                    };
+                    let total_avail = info
+                        .get("total_available")
+                        .and_then(js_num)
+                        .unwrap_or_else(|| {
+                            js_num_or(info.get("cash_balance").unwrap_or(&json!(0)), 0.0)
+                                + js_num_or(info.get("gift_balance").unwrap_or(&json!(0)), 0.0)
+                                + js_num_or(info.get("credit_available").unwrap_or(&json!(0)), 0.0)
+                        });
 
                     let mut components = vec![];
                     for (key, label, show_if_zero) in [
@@ -118,10 +129,9 @@ impl Provider for MimoProvider {
                         ("credit_available", "授信可用", false),
                         ("credit_limit", "授信总额", false),
                     ] {
-                        let Some(raw) = info.get(key) else {
+                        let Some(val) = info.get(key).and_then(js_num) else {
                             continue;
                         };
-                        let val = js_num_or(raw, 0.0);
                         if !show_if_zero && val <= 0.0 {
                             continue;
                         }
@@ -143,12 +153,13 @@ impl Provider for MimoProvider {
                     });
                 }
 
-                if root
+                let is_unavailable = data
                     .get("is_available")
+                    .or_else(|| root.get("is_available"))
                     .and_then(|v| v.as_bool())
                     .map(|b| !b)
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                if is_unavailable {
                     snap.status = AccountQuotaStatus::Disabled {
                         reason: "不可用".into(),
                     };
@@ -160,27 +171,21 @@ impl Provider for MimoProvider {
             }
         }
 
-        let data = if root.get("data").map(|v| v.is_object()).unwrap_or(false) {
-            &root["data"]
-        } else {
-            &root
-        };
         let quota = match data.get("quota").filter(|q| q.is_object()) {
             Some(q) => q,
             None => return parse_generic_quota(body),
         };
 
-        let total = js_num_or(quota.get("total_credits").unwrap_or(&json!(0)), 0.0);
-        let used = js_num_or(quota.get("used_credits").unwrap_or(&json!(0)), 0.0);
-        let remaining = if let Some(r) = quota.get("remaining_credits") {
-            js_num_or(r, 0.0)
-        } else {
-            (total - used).max(0.0)
+        let total = quota.get("total_credits").and_then(js_num).unwrap_or(0.0);
+        let used_opt = quota.get("used_credits").and_then(js_num);
+        let rem_opt = quota.get("remaining_credits").and_then(js_num);
+        let remaining = match rem_opt {
+            Some(r) => r.max(0.0),
+            None => (total - used_opt.unwrap_or(0.0)).max(0.0),
         };
-        let computed_used = if quota.get("used_credits").is_some() {
-            used
-        } else {
-            (total - remaining).max(0.0)
+        let computed_used = match used_opt {
+            Some(u) => u.max(0.0),
+            None => (total - remaining).max(0.0),
         };
         let percent = if total > 0.0 {
             pct_clamp((remaining / total * 100.0).round() as i64)
@@ -188,7 +193,16 @@ impl Provider for MimoProvider {
             100
         };
 
-        let mut rw = RateWindow::new(WindowPeriod::Monthly, percent, ResetSchedule::EndOfMonth);
+        let reset = data
+            .get("period")
+            .and_then(|p| p.get("end_at"))
+            .or_else(|| data.get("end_at"))
+            .or_else(|| quota.get("end_at"))
+            .map(parse_reset_value)
+            .filter(|s| *s != ResetSchedule::Unknown)
+            .unwrap_or(ResetSchedule::EndOfMonth);
+
+        let mut rw = RateWindow::new(WindowPeriod::Monthly, percent, reset);
         if total > 0.0 {
             rw = rw.with_quantity(QuotaQuantity::new(
                 computed_used,
