@@ -3,7 +3,6 @@ use crate::agents::{application_exists, command_exists, config_dir_exists, Agent
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
-use std::fs;
 
 pub struct AntigravityAgent;
 
@@ -40,12 +39,7 @@ impl Agent for AntigravityAgent {
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
         let real = expand_home("~/.gemini/config/config.json");
-        let mut root = if real.exists() {
-            serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
-                .unwrap_or(json!({}))
-        } else {
-            json!({})
-        };
+        let mut root = read_jsonc(&real);
         if !root.is_object() {
             root = json!({});
         }
@@ -130,14 +124,29 @@ impl Agent for AntigravityAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let path = "~/.gemini/config/config.json";
+        let real = expand_home(path);
+        let _ = read_jsonc_strict(&real)?;
         atomic_write("antigravity", path, &self.preview_config(ctx))?;
         Ok(format!("已写入 {}", path))
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("antigravity", "~/.gemini/config/mcp_config.json")?;
+        // Remove only ProviderDock-owned MCP entries so user-added MCP servers stay intact.
+        remove_owned_mcp_entries("antigravity", "~/.gemini/config/mcp_config.json", "mcpServers")?;
         restore_backup_if_exists("antigravity_prompt", "~/.gemini/GEMINI.md")?;
-        restore_backup("antigravity", "~/.gemini/config/config.json")
+        let real = expand_home("~/.gemini/config/config.json");
+        if backup_file_path("antigravity", &real).exists() {
+            restore_backup("antigravity", "~/.gemini/config/config.json")
+        } else if real.exists() {
+            let mut root = read_jsonc_strict(&real)?;
+            if let Some(obj) = root.as_object_mut() {
+                obj.remove("gateway");
+            }
+            write_atomic(&real, json_pretty(&root).as_bytes())
+                .map_err(|e| format!("还原 Antigravity 配置失败：{}", e))
+        } else {
+            Ok(())
+        }
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
