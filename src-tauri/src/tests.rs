@@ -1289,7 +1289,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         vec![plan("fake-enabled", true), plan("fake-disabled", false)],
     );
 
-    let errors = crate::ops::refresh_enabled_agent_configs(&app);
+    let errors = crate::ops::common::refresh_enabled_agent_configs(&app);
 
     // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
     assert_eq!(
@@ -1327,7 +1327,7 @@ fn agent_env_is_persisted_and_normalized() {
     let mut env = std::collections::BTreeMap::new();
     env.insert("  API_MODE  ".into(), "strict".into());
     env.insert("EMPTY_VALUE".into(), String::new());
-    crate::ops::save_agent_env(&app, "claude", env).unwrap();
+    crate::ops::agents_ops::save_agent_env(&app, "claude", env).unwrap();
     let saved = app.find_plan("claude").unwrap();
     assert_eq!(
         saved.env.get("API_MODE").map(String::as_str),
@@ -1339,8 +1339,8 @@ fn agent_env_is_persisted_and_normalized() {
     let mut duplicate = std::collections::BTreeMap::new();
     duplicate.insert("FOO".into(), "a".into());
     duplicate.insert(" FOO ".into(), "b".into());
-    assert!(crate::ops::save_agent_env(&app, "claude", duplicate).is_err());
-    assert!(crate::ops::save_agent_env(&app, "codex", Default::default()).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "claude", duplicate).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "codex", Default::default()).is_err());
 }
 
 #[test]
