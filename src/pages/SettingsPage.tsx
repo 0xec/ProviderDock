@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
+  Checkbox,
   ColorPicker,
   Flex,
   InputNumber,
@@ -71,15 +72,10 @@ function SettingRow({
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { settings, agents, subscriptions, run, reload, toast } = useApp();
   const { token } = theme.useToken();
-  const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
+  const [category, setCategory] = useState("0");
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
   const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
 
-  useEffect(() => {
-    if (settings.settingsCategory !== undefined) {
-      setCategory(String(settings.settingsCategory));
-    }
-  }, [settings.settingsCategory]);
 
   useEffect(() => {
     if (settings.gatewayPort !== undefined) {
@@ -102,6 +98,21 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   useEffect(() => {
     setOptimisticOrder(null);
   }, [settings.widgetSubOrder]);
+
+  // 小组件订阅勾选状态：widgetSubSelected 保存被取消勾选（排除）的 id 列表，空数组 = 全部选中
+  const excludedSubs = useMemo(
+    () => new Set(settings.widgetSubSelected ?? []),
+    [settings.widgetSubSelected]
+  );
+
+  const toggleWidgetSubSelected = async (id: string, checked: boolean) => {
+    const current = new Set(settings.widgetSubSelected ?? []);
+    if (checked) current.delete(id);
+    else current.add(id);
+    const nextIds = [...current];
+    const ok = await saveSetting("widgetSubSelected", JSON.stringify(nextIds));
+    if (!ok) return;
+  };
 
   const orderedWidgetSubs = useMemo(() => {
     const visible = subscriptions.filter((s) => s.showInFloating !== false);
@@ -165,6 +176,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             >
               <Switch
                 checked={settings.silentStart}
+                onChange={(v) => saveSetting("silentStart", String(v))}
               />
             </SettingRow>
             <SettingRow
@@ -415,7 +427,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               style={{ marginTop: 12 }}
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  按住拖拽调整顺序
+                  按住拖拽调整顺序；取消勾选的供应商不会出现在 AI 额度总览与小组件中
                 </Text>
               }
               styles={orderedWidgetSubs.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
@@ -499,7 +511,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                           cursor: draggingIdx >= 0 ? "grabbing" : "grab",
                           userSelect: "none",
                           WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : 1,
+                          opacity: excludedSubs.has(s.id) ? 0.5 : isDragging ? 0.45 : 1,
                           boxShadow: showTopLine
                             ? `inset 0 2px 0 0 ${token.colorPrimary}`
                             : showBottomLine
@@ -517,6 +529,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                           }
                         >
                           <Space size={8}>
+                            <span onMouseDown={(e) => e.stopPropagation()}>
+                              <Checkbox
+                                checked={!excludedSubs.has(s.id)}
+                                onChange={(e) => void toggleWidgetSubSelected(s.id, e.target.checked)}
+                              />
+                            </span>
                             <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
                             <Text>{s.name}</Text>
                             <Tag style={{ marginInlineEnd: 0 }}>{s.providerId}</Tag>
@@ -569,7 +587,6 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             selectedKeys={[category]}
             onClick={({ key }) => {
               setCategory(key);
-              saveSetting("settingsCategory", key);
             }}
             items={CATEGORIES}
             style={{ borderInlineEnd: "none", background: "transparent" }}

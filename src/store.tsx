@@ -49,6 +49,7 @@ const EMPTY_SETTINGS: Settings = {
   quotaDisplayMode: "used",
   widgetBarWidthStyle: "fullWidth",
   widgetSubOrder: [],
+  widgetSubSelected: [],
   launchAtLogin: false,
   silentStart: false,
   gatewayAutoStart: false,

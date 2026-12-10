@@ -16,6 +16,8 @@ export type QuotaWindow = {
 
 export type ModelSpec = {
   id: string;
+  /** 面向用户的显示名称，缺省时回退为模型 ID；仅用于展示。 */
+  displayName: string;
   contextLimitK: number;
   maxOutputTokensK: number;
   inputModalities: string[];
@@ -53,6 +55,7 @@ export type Binding = {
   subId: string;
   subName: string;
   modelId: string;
+  modelDisplayName: string;
   isDefault: boolean;
 };
 
@@ -127,6 +130,7 @@ export type Settings = {
   quotaDisplayMode: "used" | "remaining";
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
   widgetSubOrder: string[];
+  widgetSubSelected: string[];
   launchAtLogin: boolean;
   silentStart: boolean;
   gatewayAutoStart: boolean;
@@ -228,6 +232,8 @@ export const api = {
 
   updateModelLimits: (subId: string, modelId: string, ctxK: number, outK: number) =>
     invoke<string>("update_model_limits", { subId, modelId, ctxK, outK }),
+  updateModelDisplayName: (subId: string, modelId: string, displayName: string) =>
+    invoke<string>("update_model_display_name", { subId, modelId, displayName }),
   toggleModelModality: (subId: string, modelId: string, modality: string) =>
     invoke<string>("toggle_model_modality", { subId, modelId, modality }),
   toggleModelReasoning: (subId: string, modelId: string, level: string) =>
