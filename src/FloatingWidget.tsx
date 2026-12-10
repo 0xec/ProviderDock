@@ -75,12 +75,32 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const [mini, setMini] = useState(false);
   const [ready, setReady] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
+  const [opacity, setOpacity] = useState(1);
   const win = getCurrentWindow();
+
+  // Apply opacity changes broadcast by the backend immediately.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<number>("float-opacity-changed", (e) => {
+      setOpacity(Math.min(1, Math.max(0.2, e.payload)));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!snap) return;
     setAlwaysOnTop(snap.settings.floatAlwaysOnTop !== "0" && snap.settings.floatAlwaysOnTop !== "false");
-  }, [snap?.settings.floatAlwaysOnTop]);
+    setOpacity(Math.min(1, Math.max(0.2, snap.settings.floatOpacity ?? 1)));
+  }, [snap?.settings.floatAlwaysOnTop, snap?.settings.floatOpacity]);
 
   // Adopt the configured default shape (0 = expanded card, 1 = edge pill).
   useEffect(() => {
@@ -142,7 +162,9 @@ function WidgetBody({ dark }: { dark: boolean }) {
     }
   };
 
-  const surfaceBg = dark ? "rgba(24, 24, 26, 0.56)" : "rgba(248, 248, 250, 0.72)";
+  const surfaceBg = dark
+    ? `rgba(24, 24, 26, ${(0.56 * opacity).toFixed(3)})`
+    : `rgba(248, 248, 250, ${(0.72 * opacity).toFixed(3)})`;
   const surfaceBorder = dark ? "1px solid rgba(255, 255, 255, 0.14)" : "1px solid rgba(0, 0, 0, 0.08)";
   const textPrimary = dark ? "rgba(255, 255, 255, 0.92)" : "rgba(0, 0, 0, 0.88)";
   const textMuted = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.52)";
@@ -418,8 +440,26 @@ function SubRow({
 }
 
 export default function FloatingWidget() {
-  const { config, settings } = useThemeSettings();
+  const { config, settings, refresh } = useThemeSettings();
   const dark = isDarkMode(settings);
+
+  // The float widget is a separate webview: it never receives the main
+  // window's local THEME_EVENT, so listen to the backend broadcast instead.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen("theme-changed", () => refresh())
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refresh]);
+
   return (
     <ConfigProvider locale={zhCN} theme={config}>
       <AntApp style={{ height: "100%" }}>
