@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -99,9 +100,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [message]
   );
 
+  const reloadSeqRef = useRef(0);
+
   const reload = useCallback(async () => {
+    const seq = ++reloadSeqRef.current;
     try {
       const s = await api.snapshot();
+      if (seq < reloadSeqRef.current) return;
       setSnap(s);
       setSelectedSubId((prev) => {
         if (prev && s.subscriptions.some((x) => x.id === prev)) return prev;
@@ -110,7 +115,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (seq >= reloadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 

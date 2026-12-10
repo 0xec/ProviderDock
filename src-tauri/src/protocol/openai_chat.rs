@@ -710,7 +710,10 @@ struct OpenAiChatStreamDecoder {
     next_index: usize,
     active_thinking: Option<usize>,
     active_text: Option<usize>,
+    active_tool: Option<usize>,
     tool_indices: HashMap<i64, usize>,
+    closed_tools: std::collections::HashSet<usize>,
+    next_synthetic_tool_raw: i64,
     stop_reason: StopReason,
     usage: Usage,
 }
@@ -724,7 +727,10 @@ impl OpenAiChatStreamDecoder {
             next_index: 0,
             active_thinking: None,
             active_text: None,
+            active_tool: None,
             tool_indices: HashMap::new(),
+            closed_tools: std::collections::HashSet::new(),
+            next_synthetic_tool_raw: -1,
             stop_reason: StopReason::EndTurn,
             usage: Usage::default(),
         }
@@ -835,14 +841,37 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
             self.close_thinking(&mut out);
             self.close_text(&mut out);
             for tc in tcs {
-                let raw_idx = tc.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+                let raw_idx = match tc.get("index").and_then(|v| v.as_i64()) {
+                    Some(idx) => idx,
+                    None => {
+                        // Some OpenAI-compatible streams omit `index` on subsequent tool calls.
+                        let has_new_id = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        if has_new_id || self.tool_indices.is_empty() {
+                            let syn = self.next_synthetic_tool_raw;
+                            self.next_synthetic_tool_raw -= 1;
+                            syn
+                        } else {
+                            self.next_synthetic_tool_raw + 1
+                        }
+                    }
+                };
                 let f = tc.get("function").unwrap_or(&Value::Null);
                 let blk = match self.tool_indices.get(&raw_idx) {
                     Some(&i) => i,
                     None => {
+                        if let Some(prev) = self.active_tool.take() {
+                            if self.closed_tools.insert(prev) {
+                                out.push(CanonicalStreamEvent::ToolCallEnd { index: prev });
+                            }
+                        }
                         let i = self.next_index;
                         self.next_index += 1;
                         self.tool_indices.insert(raw_idx, i);
+                        self.active_tool = Some(i);
                         let id = tc
                             .get("id")
                             .and_then(|v| v.as_str())
@@ -891,11 +920,18 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
         self.close_text(&mut out);
         let mut tool_idxs: Vec<usize> = self.tool_indices.values().copied().collect();
         tool_idxs.sort();
+        let has_tools = !tool_idxs.is_empty();
         for idx in tool_idxs {
-            out.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+            if self.closed_tools.insert(idx) {
+                out.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+            }
         }
+        let stop_reason = match &self.stop_reason {
+            StopReason::EndTurn if has_tools => StopReason::ToolUse,
+            other => other.clone(),
+        };
         out.push(CanonicalStreamEvent::MessageEnd {
-            stop_reason: self.stop_reason.clone(),
+            stop_reason,
             usage: Some(self.usage.clone()),
         });
         out
@@ -910,6 +946,7 @@ struct OpenAiChatStreamEncoder {
     sent_role: bool,
     finished: bool,
     tool_slot_map: HashMap<usize, usize>,
+    tool_has_args: std::collections::HashSet<usize>,
     next_tool_slot: usize,
     last_usage: Option<Usage>,
 }
@@ -925,6 +962,7 @@ impl OpenAiChatStreamEncoder {
             sent_role: false,
             finished: false,
             tool_slot_map: HashMap::new(),
+            tool_has_args: std::collections::HashSet::new(),
             next_tool_slot: 0,
             last_usage: None,
         }
@@ -1009,6 +1047,9 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
                     self.next_tool_slot += 1;
                     s
                 });
+                if !partial_json.is_empty() {
+                    self.tool_has_args.insert(*index);
+                }
                 out.push(self.chunk_with_delta(
                     json!({
                         "tool_calls": [{
@@ -1020,6 +1061,24 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
                     }),
                     Value::Null,
                 ));
+            }
+            CanonicalStreamEvent::ToolCallEnd { index } => {
+                if let Some(&slot) = self.tool_slot_map.get(index) {
+                    if !self.tool_has_args.contains(index) {
+                        self.tool_has_args.insert(*index);
+                        out.push(self.chunk_with_delta(
+                            json!({
+                                "tool_calls": [{
+                                    "index": slot,
+                                    "function": {
+                                        "arguments": "{}"
+                                    }
+                                }]
+                            }),
+                            Value::Null,
+                        ));
+                    }
+                }
             }
             CanonicalStreamEvent::UsageUpdate(u) => {
                 self.last_usage = Some(u.clone());

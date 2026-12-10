@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   App as AntApp,
   Badge,
@@ -57,26 +57,34 @@ function TitleBar({
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
 }) {
-  const { settings, reload } = useApp();
+  const { settings, reload, toast } = useApp();
   const { token } = antdTheme.useToken();
   const [busy, setBusy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const win = getCurrentWindow();
+  const win = useMemo(() => getCurrentWindow(), []);
   const isMacOS =
     typeof navigator !== "undefined" &&
     /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
   useEffect(() => {
     if (!isMacOS) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     const syncFullscreen = () => {
-      win.isFullscreen().then(setIsFullscreen).catch(() => {});
+      win.isFullscreen().then((v) => {
+        if (!disposed) setIsFullscreen(v);
+      }).catch(() => {});
     };
     syncFullscreen();
     win.onResized(syncFullscreen).then((fn) => {
-      unlisten = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     }).catch(() => {});
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [isMacOS, win]);
@@ -84,8 +92,11 @@ function TitleBar({
   const refresh = async () => {
     setBusy(true);
     try {
-      await api.refreshAllQuotas();
+      const msg = await api.refreshAllQuotas();
+      if (msg) toast(msg);
       await reload();
+    } catch (e) {
+      toast(`⚠ 刷新额度失败: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -142,7 +153,14 @@ function TitleBar({
             <span>{settings.gatewayAutoStart ? "路由已开启" : "路由未启动"}</span>
           </Space>
           <Tooltip title="悬浮窗总览">
-            <Button size="small" type="text" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
+            <Button
+              size="small"
+              type="text"
+              icon={<AppstoreOutlined />}
+              onClick={() => {
+                api.toggleFloatingWidget().catch((e) => toast(`⚠ 打开悬浮窗失败: ${String(e)}`));
+              }}
+            />
           </Tooltip>
           <Tooltip title="刷新全部额度">
             <Button
@@ -186,18 +204,18 @@ function TitleBar({
 
 function Shell() {
   const [tab, setTab] = useState("0");
-  const [prevTab, setPrevTab] = useState("0");
+  const prevTabRef = useRef("0");
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const hasSidebar = tab === "0" || tab === "1" || tab === "settings";
 
-  const toggleSettings = () => {
+  const toggleSettings = useCallback(() => {
     setTab((cur) => {
-      if (cur === "settings") return prevTab;
-      setPrevTab(cur);
+      if (cur === "settings") return prevTabRef.current;
+      prevTabRef.current = cur;
       return "settings";
     });
-  };
+  }, []);
 
   // Preferences shortcut (⌘, / Ctrl+,), matching the reference app.
   useEffect(() => {
@@ -209,7 +227,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [prevTab]);
+  }, [toggleSettings]);
 
   return (
     <Layout style={{ height: "100vh", overflow: "hidden" }}>

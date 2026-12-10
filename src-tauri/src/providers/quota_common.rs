@@ -52,11 +52,12 @@ pub fn parse_reset_str_ms(raw: &str) -> Option<i64> {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
         return Some(dt.timestamp_millis());
     }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.fZ", "%Y-%m-%d %H:%M:%S"] {
-        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw, fmt) {
-            if let Some(local) = Local.from_local_datetime(&ndt).single() {
-                return Some(local.timestamp_millis());
-            }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.fZ") {
+        return Some(ndt.and_utc().timestamp_millis());
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
+        if let Some(local) = Local.from_local_datetime(&ndt).single() {
+            return Some(local.timestamp_millis());
         }
     }
     if let Ok(n) = raw.parse::<i64>() {
@@ -174,8 +175,8 @@ pub fn remaining_percent_from_window_obj(obj: &Value) -> Option<i32> {
     }
     let first = |keys: &[&str]| -> Option<f64> {
         for k in keys {
-            if let Some(v) = obj.get(*k) {
-                return js_num(v);
+            if let Some(n) = obj.get(*k).and_then(js_num) {
+                return Some(n);
             }
         }
         None
@@ -343,13 +344,11 @@ pub fn parse_generic_quota(body: &str) -> Result<QuotaSnapshot, String> {
     }
 
     for key in ["balance", "credits", "remaining_credits"] {
-        if let Some(v) = data.get(key) {
-            if let Some(amount) = v.as_f64() {
-                let mut bucket = BalanceBucket::available(Currency::Usd, amount);
-                bucket.label = Some("余额".into());
-                snap.balances.push(bucket);
-                return Ok(snap);
-            }
+        if let Some(amount) = data.get(key).and_then(js_num) {
+            let mut bucket = BalanceBucket::available(Currency::Usd, amount);
+            bucket.label = Some("余额".into());
+            snap.balances.push(bucket);
+            return Ok(snap);
         }
     }
 

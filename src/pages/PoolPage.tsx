@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   App as AntApp,
   Button,
@@ -355,7 +355,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                           </span>
                           <Flex align="center" gap={8} wrap>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              上下文 {m.contextLimitK >= 1000 ? "1M" : `${m.contextLimitK}K`}
+                              上下文 {m.contextLimitK >= 1000 ? `${+(m.contextLimitK / 1000).toFixed(1)}M` : `${m.contextLimitK}K`}
                             </Text>
                             <Text type="secondary" style={{ fontSize: 12 }}>
                               输出 {m.maxOutputTokensK}K
@@ -640,15 +640,30 @@ function MacFormRow({
   );
 }
 
+function protocolLabelToOption(protocol: string | undefined, providerDefault: string | undefined): string {
+  const p = (protocol || "").trim();
+  if (!p || p.includes("/") || (providerDefault && p === providerDefault)) {
+    return "__default__";
+  }
+  const low = p.toLowerCase();
+  if (low === "openai chat" || low === "openai-completions") return "openai-completions";
+  if (low === "openai responses" || low === "openai-responses") return "openai-responses";
+  if (low === "anthropic" || low === "anthropic-messages") return "anthropic-messages";
+  return "__default__";
+}
+
 function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscription | null; onClose: () => void; onSaved: (msg: string) => void }) {
-  const { providers } = useApp();
+  const { providers, toast } = useApp();
   const { groupStyle } = useMacSurface();
   const [form] = Form.useForm();
+  const [saving, setSaving] = useState(false);
   const subIdKey = sub?.id ?? "";
 
   useEffect(() => {
     if (!open) return;
     if (sub) {
+      const prov = providers.find((p) => p.id === sub.providerId);
+      const provDefaultProto = prov?.protocols;
       form.setFieldsValue({
         providerId: sub.providerId,
         name: sub.name,
@@ -659,7 +674,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         projectId: sub.projectId,
         refreshMinutes: sub.refreshIntervalMinutes,
         quotaMode: sub.quotaMode,
-        protocol: "",
+        protocol: protocolLabelToOption(sub.protocol, provDefaultProto),
         showInFloating: sub.showInFloating,
       });
     } else {
@@ -670,7 +685,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         endpoint: prov?.endpoint ?? "",
         refreshMinutes: 15,
         quotaMode: prov?.defaultQuotaMode ?? "balance",
-        protocol: "",
+        protocol: "__default__",
         showInFloating: true,
       });
     }
@@ -684,22 +699,31 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
     prov?.endpointsByMode?.[selectedQuotaMode as "window" | "balance" | "none"] || prov?.endpoint;
 
   const submit = async () => {
-    const v = await form.validateFields();
-    const res = await api.saveSubscription({
-      subId: sub?.id ?? "",
-      providerId: v.providerId,
-      name: v.name ?? "",
-      endpoint: v.endpoint ?? "",
-      quotaEndpoint: v.quotaEndpoint ?? "",
-      apiKey: v.apiKey ?? "",
-      teamId: v.teamId ?? "",
-      projectId: v.projectId ?? "",
-      refreshMinutes: v.refreshMinutes ?? 15,
-      quotaMode: v.quotaMode ?? "balance",
-      protocol: v.protocol ?? "",
-      showInFloating: v.showInFloating ?? true,
-    });
-    onSaved(res.toast);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const v = await form.validateFields();
+      const res = await api.saveSubscription({
+        subId: sub?.id ?? "",
+        providerId: v.providerId,
+        name: v.name ?? "",
+        endpoint: v.endpoint ?? "",
+        quotaEndpoint: v.quotaEndpoint ?? "",
+        apiKey: v.apiKey ?? "",
+        teamId: v.teamId ?? "",
+        projectId: v.projectId ?? "",
+        refreshMinutes: v.refreshMinutes ?? 15,
+        quotaMode: v.quotaMode ?? "balance",
+        protocol: v.protocol ?? "__default__",
+        showInFloating: v.showInFloating ?? true,
+      });
+      onSaved(res.toast);
+    } catch (e: any) {
+      if (e?.errorFields) return;
+      toast(`⚠ 保存订阅失败: ${String(e?.message ?? e)}`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -708,6 +732,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
       title={sub ? "编辑订阅" : "添加模型 Plan Token"}
       onCancel={onClose}
       onOk={submit}
+      confirmLoading={saving}
       okText="保存"
       cancelText="取消"
       width={520}
@@ -780,7 +805,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
                 <Segmented
                   size="small"
                   options={[
-                    { label: "默认", value: "" },
+                    { label: "默认", value: "__default__" },
                     { label: "Chat", value: "openai-completions" },
                     { label: "Responses", value: "openai-responses" },
                     { label: "Anthropic", value: "anthropic-messages" },
@@ -853,12 +878,18 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     setSelected((prev) => prev.filter((id) => remoteSet.has(id)));
   }, [remote]);
 
+  const fetchSeqRef = useRef(0);
+  const [submitting, setSubmitting] = useState(false);
+
   const fetchRemote = async () => {
+    const reqId = ++fetchSeqRef.current;
+    const targetSubId = sub.id;
     setLoading(true);
     setErr("");
     try {
-      const r = await api.fetchRemoteModels(sub.id);
-      const list = await api.remoteCatalog(sub.id);
+      const r = await api.fetchRemoteModels(targetSubId);
+      const list = await api.remoteCatalog(targetSubId);
+      if (reqId !== fetchSeqRef.current) return;
       setRemote(list);
       const clean = (r.toast || "").replace(/^[✓⟳★↺⚠]\s*/u, "").trim();
       if (r.ok) {
@@ -869,11 +900,14 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
         message.error(`拉取 /models 失败: ${reason}`);
       }
     } catch (e) {
+      if (reqId !== fetchSeqRef.current) return;
       const reason = e instanceof Error ? e.message : String(e);
       setErr(reason);
       message.error(`拉取 /models 失败: ${reason}`);
     } finally {
-      setLoading(false);
+      if (reqId === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -895,13 +929,28 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     filteredAvailable.some((id) => selectedSet.has(id)) && !allFilteredSelected;
 
   const add = async () => {
+    if (submitting) return;
     if (validSelected.length === 0) return onClose();
-    onDone((await api.addModels(sub.id, validSelected)) || "已添加模型");
+    setSubmitting(true);
+    try {
+      onDone((await api.addModels(sub.id, validSelected)) || "已添加模型");
+    } catch (e) {
+      message.error(`添加模型失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const addCustom = async () => {
-    if (!trimmedQuery) return;
-    onDone((await api.addModels(sub.id, [trimmedQuery])) || "已添加模型");
+    if (submitting || !trimmedQuery) return;
+    setSubmitting(true);
+    try {
+      onDone((await api.addModels(sub.id, [trimmedQuery])) || "已添加模型");
+    } catch (e) {
+      message.error(`添加模型失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const toggleAll = () => {
@@ -930,6 +979,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
       title={`向「${sub.name}」添加模型`}
       onCancel={onClose}
       onOk={add}
+      confirmLoading={submitting}
       okText={validSelected.length > 0 ? `添加 (${validSelected.length})` : "添加"}
       okButtonProps={{ disabled: validSelected.length === 0 }}
       cancelText="取消"
@@ -1005,46 +1055,72 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
 }
 
 function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model: ModelSpec; onClose: () => void; onDone: (msg: string) => void }) {
-  const [ctx, setCtx] = useState(model.contextLimitK);
-  const [out, setOut] = useState(model.maxOutputTokensK);
+  const { message } = AntApp.useApp();
+  const [ctx, setCtx] = useState<number | null>(model.contextLimitK);
+  const [out, setOut] = useState<number | null>(model.maxOutputTokensK);
   const [modalities, setModalities] = useState<string[]>(model.inputModalities);
   const [reasoning, setReasoning] = useState<string[]>(model.reasoningLevels);
+  const [saving, setSaving] = useState(false);
 
   const save = async () => {
-    let msg = await api.updateModelLimits(sub.id, model.id, ctx, out);
-    for (const md of ["text", "image", "pdf", "video"]) {
-      if (model.inputModalities.includes(md) !== modalities.includes(md)) {
-        msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
-      }
+    if (saving) return;
+    if (modalities.length === 0) {
+      message.warning("至少保留一个输入模态");
+      return;
     }
-    for (const lv of ["low", "medium", "high", "xhigh", "max"]) {
-      if (model.reasoningLevels.includes(lv) !== reasoning.includes(lv)) {
-        msg = (await api.toggleModelReasoning(sub.id, model.id, lv)) || msg;
+    const finalCtx = ctx && ctx >= 1 ? Math.round(ctx) : model.contextLimitK || 200;
+    const finalOut = out && out >= 1 ? Math.round(out) : model.maxOutputTokensK || 16;
+    setSaving(true);
+    try {
+      let msg = await api.updateModelLimits(sub.id, model.id, finalCtx, finalOut);
+      // Apply modality additions BEFORE removals so backend's "keep at least 1 modality" guard never blocks replacements.
+      const allMods = ["text", "image", "pdf", "video"];
+      for (const md of allMods) {
+        if (!model.inputModalities.includes(md) && modalities.includes(md)) {
+          msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
+        }
       }
+      for (const md of allMods) {
+        if (model.inputModalities.includes(md) && !modalities.includes(md)) {
+          msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
+        }
+      }
+      for (const lv of ["low", "medium", "high", "xhigh", "max"]) {
+        if (model.reasoningLevels.includes(lv) !== reasoning.includes(lv)) {
+          msg = (await api.toggleModelReasoning(sub.id, model.id, lv)) || msg;
+        }
+      }
+      onDone(msg || "已保存参数");
+      onClose();
+    } catch (e) {
+      message.error(`保存参数失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSaving(false);
     }
-    onDone(msg || "已保存参数");
-    onClose();
   };
 
   return (
-    <Modal open title={`模型参数 · ${model.id}`} onCancel={onClose} onOk={save} okText="保存" width={520}>
+    <Modal open title={`模型参数 · ${model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
       <Form layout="vertical" style={{ marginTop: 12 }}>
         <Row gutter={12}>
           <Col span={12}>
             <Form.Item label="上下文 (K)">
-              <InputNumber min={1} value={ctx} onChange={(v) => setCtx(Number(v) || 200)} style={{ width: "100%" }} />
+              <InputNumber min={1} precision={0} value={ctx} onChange={(v) => setCtx(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
             </Form.Item>
           </Col>
           <Col span={12}>
             <Form.Item label="输出 (K)">
-              <InputNumber min={1} value={out} onChange={(v) => setOut(Number(v) || 16)} style={{ width: "100%" }} />
+              <InputNumber min={1} precision={0} value={out} onChange={(v) => setOut(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
             </Form.Item>
           </Col>
         </Row>
         <Form.Item label="输入模态">
           <Checkbox.Group
             value={modalities}
-            onChange={(v) => setModalities(v as string[])}
+            onChange={(v) => {
+              const next = v as string[];
+              if (next.length > 0) setModalities(next);
+            }}
             options={["text", "image", "pdf", "video"]}
           />
         </Form.Item>

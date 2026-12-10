@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { theme as antdTheme, type ThemeConfig } from "antd";
+import { emit, listen } from "@tauri-apps/api/event";
 import { api, type Settings } from "./api";
 
 export const ACCENTS = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#30D158", "#FF9F0A"];
@@ -46,12 +47,14 @@ export const THEME_EVENT = "providerdock-theme";
 
 export function notifyThemeChanged() {
   window.dispatchEvent(new Event(THEME_EVENT));
+  emit(THEME_EVENT).catch(() => {});
 }
 
 export const WIDGET_MODE_EVENT = "providerdock-widget-mode";
 
 export function notifyWidgetModeChanged() {
   window.dispatchEvent(new Event(WIDGET_MODE_EVENT));
+  emit(WIDGET_MODE_EVENT).catch(() => {});
 }
 
 function systemPrefersDark() {
@@ -90,6 +93,8 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
       : "#141414"
     : lightPreset === "warm"
     ? "#FAF8F5"
+    : lightPreset === "pure"
+    ? "#FFFFFF"
     : "#F5F5F7";
 
   return {
@@ -132,6 +137,8 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
             : "#212124"
           : lightPreset === "warm"
           ? "#F3F0EA"
+          : lightPreset === "pure"
+          ? "#F7F7F8"
           : "#EBEBF0",
         bodyBg: bgBase,
       },
@@ -177,8 +184,18 @@ export function useThemeSettings() {
 
   useEffect(() => {
     refresh();
-    const onTheme = () => refresh();
+    let disposed = false;
+    const onTheme = () => {
+      if (!disposed) refresh();
+    };
     window.addEventListener(THEME_EVENT, onTheme);
+    let unlisten: (() => void) | undefined;
+    listen(THEME_EVENT, onTheme)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onMq = () => {
       setDarkPref(mq.matches);
@@ -186,7 +203,9 @@ export function useThemeSettings() {
     };
     mq.addEventListener?.("change", onMq);
     return () => {
+      disposed = true;
       window.removeEventListener(THEME_EVENT, onTheme);
+      unlisten?.();
       mq.removeEventListener?.("change", onMq);
     };
   }, [refresh]);

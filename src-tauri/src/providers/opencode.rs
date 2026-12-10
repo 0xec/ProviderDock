@@ -45,12 +45,20 @@ impl Provider for OpenCodeProvider {
     }
 
     fn resolve_endpoint(&self, sub: &SubscriptionAccount, protocol: WireProtocol) -> String {
+        let ep_owned = {
+            let raw = sub.endpoint.trim().trim_end_matches('/');
+            if raw.is_empty() {
+                self.default_endpoint_for_mode(sub.quota_mode)
+            } else {
+                raw.to_string()
+            }
+        };
         if protocol == WireProtocol::Anthropic
-            && sub.endpoint.to_lowercase().contains("opencode.ai/zen/go")
+            && ep_owned.to_lowercase().contains("opencode.ai/zen/go")
         {
             return "https://opencode.ai/inference/go/anthropic".to_string();
         }
-        let ep = sub.endpoint.trim().trim_end_matches('/').to_string();
+        let ep = ep_owned.trim_end_matches('/').to_string();
         if protocol == WireProtocol::Anthropic {
             return ep.strip_suffix("/v1").unwrap_or(&ep).to_string();
         }

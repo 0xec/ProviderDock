@@ -1,8 +1,9 @@
 use crate::agents;
 use crate::paths::{central_skills_dir, expand_home};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn meta_path(dir: &Path) -> PathBuf {
     dir.join(".ai-sub-switch-meta.json")
@@ -22,7 +23,119 @@ fn write_meta(dir: &Path, v: &Value) {
     }
 }
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn validate_skill_id(skill_id: &str) -> Result<&str, String> {
+    let trimmed = skill_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(format!("非法的 Skill ID: {}", skill_id));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed),
+        _ => Err(format!("非法的 Skill ID: {}", skill_id)),
+    }
+}
+
+fn validate_rel_subpath(subpath: &str) -> Result<(), String> {
+    if subpath.is_empty() || subpath == "." {
+        return Ok(());
+    }
+    if subpath.contains('\0') || Path::new(subpath).is_absolute() {
+        return Err(format!("非法的子路径: {}", subpath));
+    }
+    for comp in Path::new(subpath).components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return Err(format!("非法的子路径: {}", subpath)),
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_repo_slug(source: &str) -> Result<String, String> {
+    let slug: String = source
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('.').to_string();
+    if slug.is_empty() || slug == "." || slug == ".." || slug.contains("..") {
+        return Err(format!("非法的仓库来源: {}", source));
+    }
+    Ok(slug)
+}
+
+fn remove_symlink(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(path)
+    }
+}
+
+fn replace_dir_safely(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    let parent = dst_dir
+        .parent()
+        .ok_or_else(|| format!("无效目标目录: {}", dst_dir.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("无法创建目录 {}: {}", parent.display(), e))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let base_name = dst_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "skill".to_string());
+    let stage_dir = parent.join(format!(".stage_{}_{}_{}", base_name, pid, seq));
+    let backup_dir = parent.join(format!(".bak_{}_{}_{}", base_name, pid, seq));
+
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    if !copy_dir_recursive(src_dir, &stage_dir) {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err("复制文件失败".into());
+    }
+    if stage_dir.join(".git").exists() {
+        let _ = std::fs::remove_dir_all(stage_dir.join(".git"));
+    }
+
+    let had_existing = dst_dir.exists();
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        if let Err(e) = std::fs::rename(dst_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return Err(format!("替换目录失败: {}", e));
+        }
+    }
+    if let Err(e) = std::fs::rename(&stage_dir, dst_dir) {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        if had_existing && backup_dir.exists() {
+            let _ = std::fs::rename(&backup_dir, dst_dir);
+        }
+        return Err(format!("替换目录失败: {}", e));
+    }
+    if had_existing && backup_dir.exists() {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+    Ok(())
+}
+
 fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String) {
+    use std::io::Read;
     let mut cmd = Command::new("git");
     cmd.args(args);
     #[cfg(windows)]
@@ -38,22 +151,49 @@ fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String) {
         Ok(c) => c,
         Err(e) => return (false, String::new(), e.to_string()),
     };
+
+    // Drain stdout and stderr concurrently to avoid pipe-buffer deadlock.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
     let start = std::time::Instant::now();
-    loop {
-        if start.elapsed().as_secs() > timeout_secs {
-            return (false, String::new(), "git command timed out".into());
-        }
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => break,
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if start.elapsed().as_secs() >= timeout_secs {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return (false, String::new(), "git command timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => break Err(e),
         }
-    }
-    match child.wait_with_output() {
-        Ok(out) => (
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    };
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    match status {
+        Ok(st) => (
+            st.success(),
+            String::from_utf8_lossy(&stdout_bytes).trim().to_string(),
+            String::from_utf8_lossy(&stderr_bytes).trim().to_string(),
         ),
         Err(e) => (false, String::new(), e.to_string()),
     }
@@ -74,11 +214,19 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> bool {
         let name = entry.file_name();
         let from = entry.path();
         let to = dst.join(&name);
-        if from.is_dir() {
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if ft.is_symlink() {
+            // Do not traverse symlinks recursively to avoid symlink cycles.
+            continue;
+        }
+        if ft.is_dir() {
             if !copy_dir_recursive(&from, &to) {
                 return false;
             }
-        } else if std::fs::copy(&from, &to).is_err() {
+        } else if ft.is_file() && std::fs::copy(&from, &to).is_err() {
             return false;
         }
     }
@@ -130,6 +278,9 @@ fn parse_frontmatter(skill_dir: &Path) -> (String, String) {
 }
 
 pub fn skill_version(skill_id: &str) -> String {
+    let Ok(skill_id) = validate_skill_id(skill_id) else {
+        return String::new();
+    };
     let dir = central_skills_dir().join(skill_id);
     if !dir.exists() {
         return String::new();
@@ -170,21 +321,26 @@ fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
     fn walk(dir: &Path, skill_id: &str) -> Option<PathBuf> {
         let entries = std::fs::read_dir(dir).ok()?;
         for e in entries.flatten() {
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
             let p = e.path();
-            if p.is_dir() {
-                if p.file_name().map(|n| n == ".git").unwrap_or(false) {
-                    continue;
-                }
-                if p.file_name()
-                    .map(|n| n.to_string_lossy() == skill_id)
-                    .unwrap_or(false)
-                    && (p.join("SKILL.md").exists() || p.join("skill.md").exists())
-                {
-                    return Some(p);
-                }
-                if let Some(f) = walk(&p, skill_id) {
-                    return Some(f);
-                }
+            if p.file_name().map(|n| n == ".git").unwrap_or(false) {
+                continue;
+            }
+            if p.file_name()
+                .map(|n| n.to_string_lossy() == skill_id)
+                .unwrap_or(false)
+                && (p.join("SKILL.md").exists() || p.join("skill.md").exists())
+            {
+                return Some(p);
+            }
+            if let Some(f) = walk(&p, skill_id) {
+                return Some(f);
             }
         }
         None
@@ -285,34 +441,66 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                 .map(|m| m.file_type().is_symlink())
                 .unwrap_or(false);
             if is_link {
-                let target = std::fs::read_link(&entry_path).unwrap_or_default();
+                let raw_target = std::fs::read_link(&entry_path).unwrap_or_default();
+                let target = if raw_target.is_relative() {
+                    entry_path
+                        .parent()
+                        .map(|p| p.join(&raw_target))
+                        .unwrap_or(raw_target)
+                } else {
+                    raw_target
+                };
                 if target == central_path {
                     continue;
                 }
                 if target.exists() && target.is_dir() {
-                    if !central_path.exists() {
-                        copy_dir_recursive(&target, &central_path);
+                    if !central_path.exists() && !copy_dir_recursive(&target, &central_path) {
+                        let _ = std::fs::remove_dir_all(&central_path);
+                        continue;
                     }
-                    let _ = std::fs::remove_file(&entry_path);
-                    if link_dir(&central_path, &entry_path).is_ok() {
-                        migrated += 1;
+                    if remove_symlink(&entry_path).is_ok() {
+                        if link_dir(&central_path, &entry_path).is_ok() {
+                            migrated += 1;
+                        } else {
+                            let _ = link_dir(&target, &entry_path);
+                        }
                     }
                 }
                 continue;
             }
             if !central_path.exists() {
-                if std::fs::rename(&entry_path, &central_path).is_err() {
-                    if copy_dir_recursive(&entry_path, &central_path) {
-                        let _ = std::fs::remove_dir_all(&entry_path);
+                if std::fs::rename(&entry_path, &central_path).is_ok() {
+                    if link_dir(&central_path, &entry_path).is_ok() {
+                        migrated += 1;
                     } else {
-                        continue;
+                        // Roll back move if symlink creation fails (e.g. Windows without dev mode)
+                        let _ = std::fs::rename(&central_path, &entry_path);
                     }
+                } else if copy_dir_recursive(&entry_path, &central_path) {
+                    let backup_local = entry_path.with_extension("migrating_bak");
+                    if std::fs::rename(&entry_path, &backup_local).is_ok() {
+                        if link_dir(&central_path, &entry_path).is_ok() {
+                            let _ = std::fs::remove_dir_all(&backup_local);
+                            migrated += 1;
+                        } else {
+                            let _ = std::fs::rename(&backup_local, &entry_path);
+                            let _ = std::fs::remove_dir_all(&central_path);
+                        }
+                    } else {
+                        let _ = std::fs::remove_dir_all(&central_path);
+                    }
+                } else {
+                    let _ = std::fs::remove_dir_all(&central_path);
                 }
             } else {
-                let _ = std::fs::remove_dir_all(&entry_path);
-            }
-            if link_dir(&central_path, &entry_path).is_ok() {
-                migrated += 1;
+                // Do NOT destroy an existing local skill directory on name collision.
+                crate::logger::warn(
+                    "aisub.skills",
+                    &format!(
+                        "跳过迁移 {}：中央目录已存在同名 Skill，保留本地目录",
+                        entry_path.display()
+                    ),
+                );
             }
         }
     }
@@ -409,6 +597,7 @@ fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> Result<(), String> {
+    let skill_id = validate_skill_id(skill_id)?;
     let ag = agents::agent_by_id(agent_id).ok_or_else(|| "未知 Agent".to_string())?;
     if ag.skills_dir.is_empty() {
         return Err("该 Agent 不支持本地 Skill 目录".into());
@@ -435,7 +624,7 @@ pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> R
             {
                 return Ok(());
             }
-            let _ = std::fs::remove_file(&link_path);
+            let _ = remove_symlink(&link_path);
         } else if link_path.exists() {
             return Err("目标位置已存在非符号链接目录，请先点击「扫描本地」迁移".into());
         }
@@ -449,13 +638,14 @@ pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> R
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        std::fs::remove_file(&link_path)
+        remove_symlink(&link_path)
             .map_err(|_| format!("移除符号链接失败: {}", link_path.display()))?;
     }
     Ok(())
 }
 
 pub fn delete_skill_files(skill_id: &str) -> Result<(), String> {
+    let skill_id = validate_skill_id(skill_id)?;
     let central_path = central_skills_dir().join(skill_id);
     for (_aid, _an, sdir) in agents_with_skills() {
         let link_path = expand_home(&sdir).join(skill_id);
@@ -468,7 +658,7 @@ pub fn delete_skill_files(skill_id: &str) -> Result<(), String> {
                 .map(|t| t == central_path)
                 .unwrap_or(false)
         {
-            let _ = std::fs::remove_file(&link_path);
+            let _ = remove_symlink(&link_path);
         }
     }
     if central_path.exists() {
@@ -540,9 +730,19 @@ pub fn install_skills(items: &[Value]) -> (i32, Vec<String>) {
         if source.is_empty() || skill_id.is_empty() {
             continue;
         }
-        let repo_slug = source.replace('/', "__").replace(':', "_");
+        if let Err(e) = validate_skill_id(&skill_id) {
+            errors.push(e);
+            continue;
+        }
+        let repo_slug = match sanitize_repo_slug(&source) {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(format!("{}: {}", skill_id, e));
+                continue;
+            }
+        };
         let repo_dir = repos_root.join(&repo_slug);
-        let repo_url = if source.starts_with("http") {
+        let repo_url = if source.starts_with("http://") || source.starts_with("https://") {
             source.clone()
         } else {
             format!("https://github.com/{}.git", source)
@@ -584,21 +784,19 @@ pub fn install_skills(items: &[Value]) -> (i32, Vec<String>) {
             errors.push(format!("{}: 仓库中未找到 SKILL.md", skill_id));
             continue;
         }
+        if let Err(e) = validate_rel_subpath(&subpath) {
+            errors.push(format!("{}: {}", skill_id, e));
+            continue;
+        }
         let src_dir = if subpath == "." {
             repo_dir.clone()
         } else {
             repo_dir.join(&subpath)
         };
         let dst_dir = central.join(&skill_id);
-        if dst_dir.exists() {
-            let _ = std::fs::remove_dir_all(&dst_dir);
-        }
-        if !copy_dir_recursive(&src_dir, &dst_dir) {
-            errors.push(format!("{}: 复制文件失败", skill_id));
+        if let Err(e) = replace_dir_safely(&src_dir, &dst_dir) {
+            errors.push(format!("{}: {}", skill_id, e));
             continue;
-        }
-        if dst_dir.join(".git").exists() {
-            let _ = std::fs::remove_dir_all(dst_dir.join(".git"));
         }
         let (_, commit_sha, _) = run_git(
             &["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"],
@@ -686,7 +884,14 @@ pub fn update_skills(skill_ids: &[String]) -> (i32, Vec<String>) {
     let mut updated = 0;
     let mut errors = vec![];
     for skill_id in skill_ids {
-        let skill_dir = central.join(skill_id);
+        let valid_id = match validate_skill_id(skill_id) {
+            Ok(id) => id,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        let skill_dir = central.join(valid_id);
         if skill_dir.join(".git").exists() {
             let (ok, _o, err) = run_git(
                 &["-C", &skill_dir.to_string_lossy(), "pull", "--ff-only"],
@@ -695,7 +900,7 @@ pub fn update_skills(skill_ids: &[String]) -> (i32, Vec<String>) {
             if ok {
                 updated += 1;
             } else {
-                errors.push(format!("{}: {}", skill_id, err));
+                errors.push(format!("{}: {}", valid_id, err));
             }
             continue;
         }
@@ -711,11 +916,16 @@ pub fn update_skills(skill_ids: &[String]) -> (i32, Vec<String>) {
             .unwrap_or("")
             .to_string();
         if repo_dir.is_empty() || !Path::new(&repo_dir).join(".git").exists() {
+            errors.push(format!("{}: 找不到关联的 Git 仓库", valid_id));
+            continue;
+        }
+        if let Err(e) = validate_rel_subpath(&subpath) {
+            errors.push(format!("{}: {}", valid_id, e));
             continue;
         }
         let (ok, _o, err) = run_git(&["-C", &repo_dir, "pull", "--ff-only"], 45);
         if !ok {
-            errors.push(format!("{}: {}", skill_id, err));
+            errors.push(format!("{}: {}", valid_id, err));
             continue;
         }
         let src_dir = if subpath.is_empty() || subpath == "." {
@@ -723,18 +933,19 @@ pub fn update_skills(skill_ids: &[String]) -> (i32, Vec<String>) {
         } else {
             PathBuf::from(&repo_dir).join(&subpath)
         };
-        if src_dir.exists() {
-            let _ = std::fs::remove_dir_all(&skill_dir);
-            copy_dir_recursive(&src_dir, &skill_dir);
-            if skill_dir.join(".git").exists() {
-                let _ = std::fs::remove_dir_all(skill_dir.join(".git"));
-            }
-            let (_, sha, _) = run_git(&["-C", &repo_dir, "rev-parse", "HEAD"], 10);
-            let mut next = meta;
-            next["commitSha"] = json!(sha);
-            write_meta(&skill_dir, &next);
-            updated += 1;
+        if !src_dir.exists() {
+            errors.push(format!("{}: 仓库中已不存在对应子目录", valid_id));
+            continue;
         }
+        if let Err(e) = replace_dir_safely(&src_dir, &skill_dir) {
+            errors.push(format!("{}: {}", valid_id, e));
+            continue;
+        }
+        let (_, sha, _) = run_git(&["-C", &repo_dir, "rev-parse", "HEAD"], 10);
+        let mut next = meta;
+        next["commitSha"] = json!(sha);
+        write_meta(&skill_dir, &next);
+        updated += 1;
     }
     (updated, errors)
 }
