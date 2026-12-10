@@ -80,17 +80,22 @@ fn with_refreshed_agents(app: &AppState, msg: String) -> String {
 
 pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    plan.enabled = !plan.enabled;
-    save_plan(app, &plan);
+    let next_enabled = !plan.enabled;
     let name = agents::agent_by_id(agent_id)
         .map(|a| a.display_name)
         .unwrap_or_else(|| agent_id.to_string());
-    if plan.enabled {
+    if next_enabled {
+        plan.enabled = true;
         match setup_copy(app, agent_id, &plan) {
-            Ok(_) => Ok(format!("✓ 已启用 {}（已备份原配置）", name)),
-            Err(e) => Ok(e),
+            Ok(_) => {
+                save_plan(app, &plan);
+                Ok(format!("✓ 已启用 {}（已备份原配置）", name))
+            }
+            Err(e) => Err(e),
         }
     } else {
+        plan.enabled = false;
+        save_plan(app, &plan);
         match agents::restore(agent_id) {
             Ok(_) => Ok(format!("↺ 已停用 {} 并还原原配置", name)),
             Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
@@ -483,30 +488,37 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
         return String::new();
     }
     update_sub(app, &sub);
-    let mut plans = app.plans();
-    for plan in plans.iter_mut() {
-        let mut changed = false;
-        plan.bindings.retain(|b| {
-            let hit = b.sub_id == sub_id && model_ids.contains(&b.model_id);
-            if hit {
-                changed = true;
+    let changed_plans = {
+        let mut changed_out = vec![];
+        if let Ok(mut r) = app.router.write() {
+            for plan in r.plans.iter_mut() {
+                let mut changed = false;
+                plan.bindings.retain(|b| {
+                    let hit = b.sub_id == sub_id && model_ids.contains(&b.model_id);
+                    if hit {
+                        changed = true;
+                    }
+                    !hit
+                });
+                if plan.default_binding.sub_id == sub_id
+                    && model_ids.contains(&plan.default_binding.model_id)
+                {
+                    plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
+                    changed = true;
+                }
+                if changed {
+                    changed_out.push(plan.clone());
+                }
             }
-            !hit
-        });
-        if plan.default_binding.sub_id == sub_id
-            && model_ids.contains(&plan.default_binding.model_id)
-        {
-            plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
-            changed = true;
         }
-        if changed {
-            if let Ok(db) = app.db.lock() {
-                let _ = db.save_agent_plan(plan);
+        changed_out
+    };
+    if let Ok(db) = app.db.lock() {
+        for plan in &changed_plans {
+            if let Err(e) = db.save_agent_plan(plan) {
+                crate::logger::warn("aisub.db", &format!("保存 Agent 绑定失败: {}", e));
             }
         }
-    }
-    if let Ok(mut r) = app.router.write() {
-        r.plans = plans;
     }
     let msg = if removed == 1 {
         format!("✓ 已从 {} 移除模型 {}", sub.name, last_removed)
@@ -904,19 +916,29 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
 }
 
 pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
+    let valid_id = match skills::validate_skill_id(skill_id) {
+        Ok(id) => id,
+        Err(e) => return format!("⚠ {}", e),
+    };
     let list = skills_list(app);
-    let name = list
+    let Some(found) = list
         .iter()
-        .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(skill_id))
-        .and_then(|m| m.get("name"))
+        .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(valid_id))
+    else {
+        return format!("⚠ 未找到 Skill「{}」", valid_id);
+    };
+    let name = found
+        .get("name")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
+        .unwrap_or(valid_id)
         .to_string();
-    if let Err(e) = skills::delete_skill_files(skill_id) {
+    if let Err(e) = skills::delete_skill_files(valid_id) {
         return format!("⚠ {}", e);
     }
     if let Ok(db) = app.db.lock() {
-        let _ = db.delete_skill(skill_id);
+        if let Err(e) = db.delete_skill(valid_id) {
+            crate::logger::warn("aisub.db", &format!("删除 Skill 记录失败: {}", e));
+        }
     }
     format!("已删除 Skill「{}」", name)
 }
@@ -1041,7 +1063,7 @@ pub fn logs_page(
 
     let safe_size = page_size.clamp(1, 200);
     let safe_page = page.max(1);
-    let offset = (safe_page - 1) * safe_size;
+    let offset = (safe_page - 1).saturating_mul(safe_size);
 
     let (items, total) = app
         .db
@@ -1142,7 +1164,7 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     if key == "gatewayAutoStart" {
         if value == "true" {
             if !app.gateway.is_running() {
-                let port = app.gateway.port.load(Ordering::SeqCst).max(1024);
+                let port = gateway_port(app);
                 app.gateway.start(port, app.clone(), app.models_dev.clone());
             }
         } else {
@@ -1153,7 +1175,7 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
 }
 
 pub fn set_gateway_port(app: &AppState, port: u16) -> String {
-    let port = if port == 0 { 18080 } else { port };
+    let port = if port < 1024 { 18080 } else { port };
     let was_running = app.gateway.is_running();
     app.gateway.port.store(port, Ordering::SeqCst);
     set_setting(app, "gatewayPort", &port.to_string());
@@ -1161,7 +1183,7 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
         app.gateway.stop();
         let _ = app.gateway.start(port, app.clone(), app.models_dev.clone());
     }
-    format!("✓ 路由端口已设为 {}", port)
+    with_refreshed_agents(app, format!("✓ 路由端口已设为 {}", port))
 }
 
 pub fn gateway_toggle(app: &AppState) -> String {
