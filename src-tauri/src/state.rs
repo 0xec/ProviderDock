@@ -138,6 +138,12 @@ impl AppInner {
         crate::widget_sync::sync_widget_state(self);
     }
 
+    pub fn emit_theme_changed(&self) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("theme-changed", &json!({}));
+        }
+    }
+
     pub fn record_usage(&self, mut entry: Value) {
         let inserted_id = if let Ok(db) = self.db.lock() {
             db.insert_usage_log(&entry).ok()

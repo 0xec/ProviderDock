@@ -496,8 +496,6 @@ async fn toggle_floating_widget(
     app: tauri::AppHandle,
     state: tauri::State<'_, App>,
 ) -> Result<bool, String> {
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-
     if let Some(w) = app.get_webview_window("float") {
         let visible = w.is_visible().unwrap_or(false);
         if visible {
@@ -509,30 +507,157 @@ async fn toggle_floating_widget(
             Ok(true)
         }
     } else {
-        let pill = crate::ops::get_setting(&state.inner().clone(), "winWidgetMode")
-            .map(|v| v == "1")
-            .unwrap_or(false);
-        let always_on_top = crate::ops::get_setting(&state.inner().clone(), "floatAlwaysOnTop")
-            .map(|v| v != "0" && v != "false")
-            .unwrap_or(true);
-        let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
-        let mut builder =
-            WebviewWindowBuilder::new(&app, "float", WebviewUrl::App("index.html?float=1".into()))
-                .title("AI 额度总览")
-                .inner_size(w, h)
-                .decorations(false)
-                .transparent(true)
-                .resizable(true)
-                .always_on_top(always_on_top)
-                .skip_taskbar(true)
-                .shadow(false);
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.visible_on_all_workspaces(true);
+        create_float_window(&app, &state.inner().clone()).map(|_| true)
+    }
+}
+
+pub fn create_float_window(app: &tauri::AppHandle, state: &state::AppState) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let pill = crate::ops::get_setting(state, "winWidgetMode")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let always_on_top = crate::ops::get_setting(state, "floatAlwaysOnTop")
+        .map(|v| v != "0" && v != "false")
+        .unwrap_or(true);
+    let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
+    let opacity = crate::ops::get_setting(state, "floatOpacity")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(1.0)
+        .clamp(0.2, 1.0);
+    let mut builder =
+        WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
+            .title("AI 额度总览")
+            .inner_size(w, h)
+            .decorations(false)
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, (opacity * 255.0).round() as u8))
+            .resizable(true)
+            .always_on_top(always_on_top)
+            .skip_taskbar(true)
+            .shadow(false);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.visible_on_all_workspaces(true);
+    }
+    let win = builder.build().map_err(|e| e.to_string())?;
+    restore_float_position(app, state, &win);
+    let _ = win.show();
+    Ok(())
+}
+
+/// Restores the float window position saved at the last close. Falls back to
+/// (0, 0) when the saved point is off every connected monitor (e.g. a display
+/// was disconnected since the last session).
+fn restore_float_position(
+    app: &tauri::AppHandle,
+    state: &state::AppState,
+    win: &tauri::WebviewWindow,
+) {
+    let (Some(raw_x), Some(raw_y)) = (
+        crate::ops::get_setting(state, "floatPosX")
+            .and_then(|v| v.parse::<f64>().ok()),
+        crate::ops::get_setting(state, "floatPosY")
+            .and_then(|v| v.parse::<f64>().ok()),
+    ) else {
+        return; // No saved position: keep the default placement.
+    };
+    // Older builds stored physical pixels; values far outside the primary
+    // display's logical bounds are treated as physical and divided by scale.
+    let (x, y) = {
+        let primary = app.primary_monitor().ok().flatten();
+        let (pw, ph) = primary
+            .as_ref()
+            .map(|m| {
+                let s = m.size().to_logical::<f64>(m.scale_factor());
+                (s.width, s.height)
+            })
+            .unwrap_or((1920.0, 1080.0));
+        let scale = primary.map(|m| m.scale_factor()).unwrap_or(1.0);
+        let looks_physical = raw_x > pw * 1.5 || raw_y > ph * 1.5;
+        if looks_physical {
+            (raw_x / scale, raw_y / scale)
+        } else {
+            (raw_x, raw_y)
         }
-        let win = builder.build().map_err(|e| e.to_string())?;
-        let _ = win.show();
-        Ok(true)
+    };
+
+    let monitors = app.available_monitors().unwrap_or_default();
+    let on_screen = monitors.iter().any(|m| {
+        let p = m.position().to_logical::<f64>(m.scale_factor());
+        let s = m.size().to_logical::<f64>(m.scale_factor());
+        x >= p.x
+            && y >= p.y
+            && x <= p.x + s.width - 1.0
+            && y <= p.y + s.height - 1.0
+    });
+    if on_screen {
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+    } else {
+        let _ = win.set_position(tauri::LogicalPosition::new(0.0, 0.0));
+    }
+}
+
+fn save_float_position(win: &tauri::Window) {
+    // Store logical pixels: restore_float_position() parses them as logical
+    // and set_position() takes logical coordinates. Saving raw physical
+    // values breaks restore on scaled (Retina) displays.
+    if let Ok(p) = win.outer_position() {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let lx = p.x as f64 / scale;
+        let ly = p.y as f64 / scale;
+        crate::ops::set_setting(&win.state::<App>().inner().clone(), "floatPosX", &format!("{:.1}", lx));
+        crate::ops::set_setting(&win.state::<App>().inner().clone(), "floatPosY", &format!("{:.1}", ly));
+    }
+}
+
+fn save_main_position(win: &tauri::Window) {
+    // Same logical-pixel convention as the float widget (see save_float_position).
+    if let Ok(p) = win.outer_position() {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let lx = p.x as f64 / scale;
+        let ly = p.y as f64 / scale;
+        crate::ops::set_setting(&win.state::<App>().inner().clone(), "mainPosX", &format!("{:.1}", lx));
+        crate::ops::set_setting(&win.state::<App>().inner().clone(), "mainPosY", &format!("{:.1}", ly));
+    }
+}
+
+fn restore_main_position(app: &tauri::AppHandle, state: &state::AppState, win: &tauri::WebviewWindow) {
+    let (Some(raw_x), Some(raw_y)) = (
+        crate::ops::get_setting(state, "mainPosX")
+            .and_then(|v| v.parse::<f64>().ok()),
+        crate::ops::get_setting(state, "mainPosY")
+            .and_then(|v| v.parse::<f64>().ok()),
+    ) else {
+        return; // No saved position: keep the configured default (centered).
+    };
+    let (x, y) = {
+        let primary = app.primary_monitor().ok().flatten();
+        let (pw, ph) = primary
+            .as_ref()
+            .map(|m| {
+                let s = m.size().to_logical::<f64>(m.scale_factor());
+                (s.width, s.height)
+            })
+            .unwrap_or((1920.0, 1080.0));
+        let scale = primary.map(|m| m.scale_factor()).unwrap_or(1.0);
+        let looks_physical = raw_x > pw * 1.5 || raw_y > ph * 1.5;
+        if looks_physical {
+            (raw_x / scale, raw_y / scale)
+        } else {
+            (raw_x, raw_y)
+        }
+    };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let on_screen = monitors.iter().any(|m| {
+        let p = m.position().to_logical::<f64>(m.scale_factor());
+        let s = m.size().to_logical::<f64>(m.scale_factor());
+        x >= p.x
+            && y >= p.y
+            && x <= p.x + s.width - 1.0
+            && y <= p.y + s.height - 1.0
+    });
+    if on_screen {
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
     }
 }
 
@@ -553,6 +678,24 @@ fn set_floating_always_on_top(
             .map_err(|e| e.to_string())?;
     }
     Ok(always_on_top)
+}
+
+#[tauri::command]
+fn set_floating_opacity(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, App>,
+    opacity: f64,
+) -> Result<f64, String> {
+    use tauri::Emitter;
+    let opacity = opacity.clamp(0.2, 1.0);
+    crate::ops::set_setting(
+        &state.inner().clone(),
+        "floatOpacity",
+        &format!("{:.2}", opacity),
+    );
+    // Broadcast so the float widget applies the new opacity immediately.
+    let _ = app.emit("float-opacity-changed", opacity);
+    Ok(opacity)
 }
 
 fn open_path(path: &str) {
@@ -603,11 +746,26 @@ fn apply_silent_start(app: &tauri::AppHandle, state: &state::AppState) {
     }
 }
 
+fn toggle_float_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("float") {
+        let visible = w.is_visible().unwrap_or(false);
+        if visible {
+            let _ = w.hide();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id("tray_open", "打开窗口").build(app)?;
+    let float_toggle = MenuItemBuilder::with_id("tray_float_toggle", "显示/隐藏悬浮窗总览").build(app)?;
     let quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&open)
+        .item(&float_toggle)
         .separator()
         .item(&quit)
         .build()?;
@@ -625,6 +783,7 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .tooltip("ProviderDock")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_open" => show_main_window(app),
+            "tray_float_toggle" => toggle_float_window(app),
             "tray_quit" => {
                 if let Some(state) = app.try_state::<App>() {
                     state.gateway.stop();
@@ -650,9 +809,27 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    save_main_position(window);
                     let _ = window.hide();
                     #[cfg(target_os = "macos")]
                     set_dock_icon_visible(window.app_handle(), false);
+                }
+                if let tauri::WindowEvent::Focused(false) = event {
+                    save_main_position(window);
+                }
+            }
+            if window.label() == "float" {
+                // Remember where the float widget was closed so the next open
+                // restores the position (validated against monitors on create).
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    save_float_position(window);
+                }
+                // Also persist on focus loss (e.g. user drags the widget, then
+                // clicks elsewhere / switches apps): dragging moves the window
+                // without any close event, so the position would otherwise be
+                // lost when the app is quit or killed.
+                if let tauri::WindowEvent::Focused(false) = event {
+                    save_float_position(window);
                 }
             }
         })
@@ -679,8 +856,21 @@ pub fn run() {
                 }
             }
 
+            // Restore the main window position saved at the last close/quit.
+            if let Some(w) = app.get_webview_window("main") {
+                restore_main_position(app.handle(), &state, &w);
+            }
+
             // Silent start: keep the app in the menu bar only, no main window.
             apply_silent_start(app.handle(), &state);
+
+            // Float widget visibility follows the user's setting (desktop companion page).
+            let float_visible = crate::ops::get_setting(&state, "floatVisible")
+                .map(|v| v == "true")
+                .unwrap_or(true);
+            if float_visible {
+                let _ = create_float_window(app.handle(), &state);
+            }
 
             // Background quota refresh: shortly after startup, then every 5 minutes,
             // matching the reference app so balances stay current without user action.
@@ -758,6 +948,7 @@ pub fn run() {
             gateway_running,
             toggle_floating_widget,
             set_floating_always_on_top,
+            set_floating_opacity,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -765,6 +956,17 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 show_main_window(app);
+            }
+            if let tauri::RunEvent::Exit = event {
+                // Persist window positions before the process dies so the next
+                // launch restores them (close-event saving alone misses apps
+                // quit while the windows are still open).
+                if let Some(w) = app.get_webview_window("float") {
+                    save_float_position(&w.as_ref().window_ref());
+                }
+                if let Some(w) = app.get_webview_window("main") {
+                    save_main_position(&w.as_ref().window_ref());
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);
