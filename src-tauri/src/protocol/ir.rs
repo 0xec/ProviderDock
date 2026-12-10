@@ -26,10 +26,14 @@ impl Usage {
         let in_t = get_i("input_tokens").or_else(|| get_i("prompt_tokens"));
         let out_t = get_i("output_tokens").or_else(|| get_i("completion_tokens"));
         if let Some(i) = in_t {
-            self.input_tokens = i;
+            if i > 0 || self.input_tokens == 0 {
+                self.input_tokens = i;
+            }
         }
         if let Some(o) = out_t {
-            self.output_tokens = o;
+            if o > 0 || self.output_tokens == 0 {
+                self.output_tokens = o;
+            }
         }
 
         if has_prompt
