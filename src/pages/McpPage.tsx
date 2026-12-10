@@ -24,7 +24,7 @@ const { Text, Title } = Typography;
 
 function isRemoteTransport(t: string) {
   const s = (t || "").trim().toLowerCase();
-  return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("sse");
+  return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("sse ") || s.startsWith("sse:");
 }
 
 export default function McpPage() {
@@ -37,6 +37,7 @@ export default function McpPage() {
   const [open, setOpen] = useState(false);
   const [isRemote, setIsRemote] = useState(false);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
 
   const openNew = () => {
@@ -55,25 +56,34 @@ export default function McpPage() {
   };
 
   const save = async () => {
-    const v = await form.validateFields();
-    const name = (v.name ?? "").trim();
-    const transport = (v.transport ?? "").trim();
-    if (!name) {
-      setError("请输入 MCP 名称");
-      return;
+    if (saving) return;
+    setSaving(true);
+    try {
+      const v = await form.validateFields();
+      const name = (v.name ?? "").trim();
+      const transport = (v.transport ?? "").trim();
+      if (!name) {
+        setError("请输入 MCP 名称");
+        return;
+      }
+      if (!transport) {
+        setError(isRemote ? "请输入远程服务器 URL" : "请输入本地启动命令");
+        return;
+      }
+      if (isRemote && !isRemoteTransport(transport)) {
+        setError("远程服务器地址需以 http:// 或 https:// 开头");
+        return;
+      }
+      const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "");
+      setOpen(false);
+      toast(msg);
+      await reload();
+    } catch (e: any) {
+      if (e?.errorFields) return;
+      setError(`保存失败: ${String(e?.message ?? e)}`);
+    } finally {
+      setSaving(false);
     }
-    if (!transport) {
-      setError(isRemote ? "请输入远程服务器 URL" : "请输入本地启动命令");
-      return;
-    }
-    if (isRemote && !isRemoteTransport(transport)) {
-      setError("远程服务器地址需以 http:// 或 https:// 开头");
-      return;
-    }
-    const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "");
-    setOpen(false);
-    toast(msg);
-    await reload();
   };
 
   return (
@@ -245,7 +255,7 @@ export default function McpPage() {
         </div>
       )}
 
-      <Modal open={open} title={editing ? "编辑 MCP" : "添加 MCP"} onCancel={() => setOpen(false)} onOk={save} okText="保存" cancelText="取消" width={520}>
+      <Modal open={open} title={editing ? "编辑 MCP" : "添加 MCP"} onCancel={() => setOpen(false)} onOk={save} confirmLoading={saving} okText="保存" cancelText="取消" width={520}>
         <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item label="服务类型">
             <Segmented
