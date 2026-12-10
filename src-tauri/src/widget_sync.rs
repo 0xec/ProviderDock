@@ -37,6 +37,8 @@ pub fn sync_widget_state(app: &AppInner) {
         let widget_sub_order: Vec<String> = crate::ops::get_setting(app, "widgetSubOrder")
             .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
             .unwrap_or_default();
+        let widget_sub_selected: Option<Vec<String>> = crate::ops::get_setting(app, "widgetSubSelected")
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok());
         let mut items: Vec<Value> = Vec::new();
         for s in subs {
             let show = s
@@ -49,6 +51,14 @@ pub fn sync_widget_state(app: &AppInner) {
                 .unwrap_or("balance");
             if !show || qmode == "none" {
                 continue;
+            }
+            // widgetSubSelected 保存的是被取消勾选（排除）的订阅 id 列表；
+            // 空数组表示全部选中，新增订阅默认勾选。
+            if let Some(selected) = widget_sub_selected.as_ref() {
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                if selected.iter().any(|x| x == id) {
+                    continue;
+                }
             }
             let windows = if qmode == "balance" {
                 json!([])

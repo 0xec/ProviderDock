@@ -39,6 +39,14 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        // 自启目标统一指向正式安装路径，避免开发构建（target/debug）
+        // 把临时路径注册进系统登录项。安装版不存在时回退当前 exe。
+        let installed = std::path::Path::new("/Applications/ProviderDock.app/Contents/MacOS/providerdock");
+        let exe = if installed.exists() {
+            installed.to_path_buf()
+        } else {
+            std::env::current_exe().map_err(|e| e.to_string())?
+        };
         let path = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Library/LaunchAgents/com.agent.provider.dock.plist");
