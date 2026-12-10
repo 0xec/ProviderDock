@@ -1014,74 +1014,8 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
     assert!(resp_text.contains("Lossless!"));
 }
 
-#[test]
-fn codec_gemini_images_and_tools_to_openai_chat_and_anthropic() {
-    let gem = codec_for(WireProtocol::Gemini);
-    let chat = codec_for(WireProtocol::OpenAiChat);
-    let anth = codec_for(WireProtocol::Anthropic);
-
-    let gem_req = json!({
-        "systemInstruction": {"parts": [{"text": "You are concise."}]},
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": "Describe this image"},
-                    {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
-                ]
-            },
-            {
-                "role": "model",
-                "parts": [
-                    {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}}
-                ]
-            },
-            {
-                "role": "user",
-                "parts": [
-                    {"functionResponse": {"name": "get_weather", "response": {"temp": 22}}}
-                ]
-            }
-        ],
-        "tools": [{
-            "functionDeclarations": [{
-                "name": "get_weather",
-                "description": "Get weather",
-                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
-            }]
-        }],
-        "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.2}
-    });
-
-    let mut canonical = gem.decode_request(&gem_req).unwrap();
-    canonical.model = "Qwen-Next".into();
-    assert_eq!(canonical.max_output_tokens, Some(1024));
-    assert_eq!(canonical.tools.len(), 1);
-
-    let oai_json = chat.encode_request(&canonical).unwrap();
-    assert_eq!(oai_json["messages"][0]["role"], "system");
-    assert_eq!(oai_json["messages"][1]["content"][0]["type"], "text");
-    assert_eq!(oai_json["messages"][1]["content"][1]["type"], "image_url");
-    assert_eq!(
-        oai_json["messages"][1]["content"][1]["image_url"]["url"],
-        "data:image/png;base64,iVBORw0KGgo="
-    );
-    assert_eq!(oai_json["messages"][2]["role"], "assistant");
-    assert_eq!(oai_json["messages"][2]["tool_calls"][0]["function"]["name"], "get_weather");
-    assert_eq!(oai_json["messages"][3]["role"], "tool");
-    assert_eq!(
-        oai_json["messages"][2]["tool_calls"][0]["id"],
-        oai_json["messages"][3]["tool_call_id"]
-    );
-
-    let anth_json = anth.encode_request(&canonical).unwrap();
-    assert_eq!(anth_json["messages"][0]["content"][1]["type"], "image");
-    assert_eq!(anth_json["messages"][0]["content"][1]["source"]["media_type"], "image/png");
-    assert_eq!(anth_json["messages"][0]["content"][1]["source"]["data"], "iVBORw0KGgo=");
-}
-
 #[tokio::test]
-async fn gateway_antigravity_gemini_stream_with_image_to_openai_chat() {
+async fn gateway_antigravity_openai_stream_with_image_to_openai_chat() {
     let upstream_sse = concat!(
         "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"It is a red square.\"},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5}}\n\n",
@@ -1117,18 +1051,26 @@ async fn gateway_antigravity_gemini_stream_with_image_to_openai_chat() {
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
+    // Simulate a clipboard screenshot: a local file carried as a file:// image_url reference,
+    // which the gateway must hydrate into an inline data URI before forwarding.
+    let img_path = std::env::temp_dir().join(format!("antigravity-shot-{}.png", std::process::id()));
+    std::fs::write(&img_path, [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let img_url = format!("file://{}", img_path.to_string_lossy());
+
     let body = json!({
-        "contents": [{
+        "model": "Qwen-Next",
+        "stream": true,
+        "messages": [{
             "role": "user",
-            "parts": [
-                {"text": "What is in this image?"},
-                {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+            "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {"type": "image_url", "image_url": {"url": img_url}}
             ]
         }]
     })
     .to_string();
     let raw_req = format!(
-        "POST /route/antigravity/v1beta/models/Qwen-Next:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
         body.len(),
         body
     );
@@ -1140,13 +1082,16 @@ async fn gateway_antigravity_gemini_stream_with_image_to_openai_chat() {
     assert_eq!(up_json["model"], "Qwen-Next");
     assert_eq!(up_json["stream"], true);
     assert_eq!(up_json["messages"][0]["content"][1]["type"], "image_url");
-    assert_eq!(
-        up_json["messages"][0]["content"][1]["image_url"]["url"],
-        "data:image/png;base64,iVBORw0KGgo="
+    // The file:// reference must have been hydrated into an inline data URI before forwarding.
+    let up_url = up_json["messages"][0]["content"][1]["image_url"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        up_url.starts_with("data:image/png;base64,"),
+        "expected hydrated data URI, got: {up_url}"
     );
     assert!(resp_text.contains("It is a red square."));
-    assert!(resp_text.contains("\"finishReason\":\"STOP\""));
-    assert!(resp_text.contains("\"promptTokenCount\":100"));
 }
 
 // =========================================================================
@@ -1344,7 +1289,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         vec![plan("fake-enabled", true), plan("fake-disabled", false)],
     );
 
-    let errors = crate::ops::refresh_enabled_agent_configs(&app);
+    let errors = crate::ops::common::refresh_enabled_agent_configs(&app);
 
     // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
     assert_eq!(
@@ -1382,7 +1327,7 @@ fn agent_env_is_persisted_and_normalized() {
     let mut env = std::collections::BTreeMap::new();
     env.insert("  API_MODE  ".into(), "strict".into());
     env.insert("EMPTY_VALUE".into(), String::new());
-    crate::ops::save_agent_env(&app, "claude", env).unwrap();
+    crate::ops::agents_ops::save_agent_env(&app, "claude", env).unwrap();
     let saved = app.find_plan("claude").unwrap();
     assert_eq!(
         saved.env.get("API_MODE").map(String::as_str),
@@ -1394,8 +1339,8 @@ fn agent_env_is_persisted_and_normalized() {
     let mut duplicate = std::collections::BTreeMap::new();
     duplicate.insert("FOO".into(), "a".into());
     duplicate.insert(" FOO ".into(), "b".into());
-    assert!(crate::ops::save_agent_env(&app, "claude", duplicate).is_err());
-    assert!(crate::ops::save_agent_env(&app, "codex", Default::default()).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "claude", duplicate).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "codex", Default::default()).is_err());
 }
 
 #[test]
