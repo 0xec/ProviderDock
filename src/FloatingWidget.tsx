@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { App as AntApp, Button, ConfigProvider, Flex, Space, Tooltip, Typography } from "antd";
 import {
   ReloadOutlined,
@@ -31,13 +31,13 @@ function shortWindowTag(label: string): string {
 
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       setSnap(await api.snapshot());
     } catch {
       /* ignore */
     }
-  };
+  }, []);
   useEffect(() => {
     load();
     const t = window.setInterval(load, 15000);
@@ -66,7 +66,7 @@ function useSnapshot() {
       unlistenUsage?.();
       unlistenSubs?.();
     };
-  }, []);
+  }, [load]);
   return { snap, reload: load };
 }
 
@@ -76,7 +76,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const [ready, setReady] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [opacity, setOpacity] = useState(1);
-  const win = getCurrentWindow();
+  const win = useMemo(() => getCurrentWindow(), []);
 
   // Apply opacity changes broadcast by the backend immediately.
   useEffect(() => {
@@ -111,8 +111,22 @@ function WidgetBody({ dark }: { dark: boolean }) {
     };
     apply();
     window.addEventListener(WIDGET_MODE_EVENT, apply);
-    return () => window.removeEventListener(WIDGET_MODE_EVENT, apply);
-  }, [snap?.settings.winWidgetMode]);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen(WIDGET_MODE_EVENT, () => {
+      if (!disposed) reload();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      window.removeEventListener(WIDGET_MODE_EVENT, apply);
+      unlisten?.();
+    };
+  }, [snap?.settings.winWidgetMode, reload]);
 
   const allSubs = snap?.subscriptions ?? [];
   const widgetSubOrder = snap?.settings.widgetSubOrder ?? [];
@@ -148,8 +162,12 @@ function WidgetBody({ dark }: { dark: boolean }) {
   }, [subs]);
 
   const refreshAll = async () => {
-    await api.refreshAllQuotas();
-    await reload();
+    try {
+      await api.refreshAllQuotas();
+      await reload();
+    } catch (e) {
+      console.error("Failed to refresh quotas:", e);
+    }
   };
 
   const toggleAlwaysOnTop = async () => {

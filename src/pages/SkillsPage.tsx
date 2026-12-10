@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -43,7 +43,11 @@ export default function SkillsPage() {
   const updatable = skills.filter((s) => s.updateAvailable).length;
   const selectedCount = results.filter((r) => !isInstalled(r) && selected[r.id]).length;
 
+  const searchSeqRef = useRef(0);
+
   const closeSearch = () => {
+    searchSeqRef.current += 1;
+    setSearching(false);
     setSearched(false);
     setResults([]);
     setSelected({});
@@ -54,11 +58,13 @@ export default function SkillsPage() {
       closeSearch();
       return;
     }
+    const reqId = ++searchSeqRef.current;
     setSearching(true);
     setSearched(true);
     setSelected({});
     try {
       const r = await api.searchSkills(query.trim());
+      if (reqId !== searchSeqRef.current) return;
       if (!r.ok) {
         toast(`⚠ skills.sh 搜索失败: ${r.error ?? ""}`);
         setResults([]);
@@ -66,10 +72,13 @@ export default function SkillsPage() {
       }
       setResults(r.results);
     } catch (e) {
+      if (reqId !== searchSeqRef.current) return;
       toast(`⚠ skills.sh 搜索失败: ${String(e)}`);
       setResults([]);
     } finally {
-      setSearching(false);
+      if (reqId === searchSeqRef.current) {
+        setSearching(false);
+      }
     }
   };
 
