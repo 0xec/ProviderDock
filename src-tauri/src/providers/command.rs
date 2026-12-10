@@ -52,7 +52,17 @@ impl Provider for CommandProvider {
         incoming: WireProtocol,
         model_id: &str,
     ) -> WireProtocol {
-        if incoming == WireProtocol::Anthropic && !model_id.to_lowercase().starts_with("claude") {
+        if incoming == WireProtocol::Gemini {
+            if sub.endpoint.to_lowercase().contains("anthropic")
+                || model_id.to_lowercase().starts_with("claude")
+            {
+                WireProtocol::Anthropic
+            } else {
+                WireProtocol::OpenAiChat
+            }
+        } else if incoming == WireProtocol::Anthropic
+            && !model_id.to_lowercase().starts_with("claude")
+        {
             WireProtocol::OpenAiChat
         } else if incoming != WireProtocol::Anthropic
             && sub.endpoint.to_lowercase().contains("anthropic")
