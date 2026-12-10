@@ -2,6 +2,7 @@ use crate::agents;
 use crate::gateway::http::{
     finish_chunked, write_chunk, write_chunked_head, write_simple, ParsedHttpRequest,
 };
+use crate::gateway::remote_image;
 use crate::gateway::router::{resolve_route, RouteResolution};
 use crate::modelsdev::ModelsDev;
 use crate::protocol::ir::CanonicalStreamEvent;
@@ -64,16 +65,11 @@ pub async fn handle_request(
     } else {
         Value::Null
     };
-    let mut incoming_model = req_json
+    let incoming_model = req_json
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if incoming_model.is_empty() {
-        if let Some(m) = extract_model_from_gemini_path(&upstream_suffix) {
-            incoming_model = m;
-        }
-    }
 
     let route = resolve_route(&subs, &plans, agent.as_ref(), &agent_id, &incoming_model);
     let model_id = if route.model_id.is_empty() {
@@ -116,10 +112,7 @@ pub async fn handle_request(
     let req_is_stream = req_json
         .get("stream")
         .and_then(|v| v.as_bool())
-        .unwrap_or_else(|| {
-            let clean = upstream_suffix.split('?').next().unwrap_or(&upstream_suffix);
-            clean.contains(":streamGenerateContent")
-        });
+        .unwrap_or(false);
     let default_max_out = if route.model_spec.max_output_tokens_k > 0 {
         Some(route.model_spec.max_output_tokens_k as i64 * 1000)
     } else {
@@ -129,14 +122,11 @@ pub async fn handle_request(
     // 5. Prepare upstream body:
     //    - Same protocol: lossless Fast-Path passthrough with minimal patching.
     //    - Cross protocol: IncomingCodec -> CanonicalRequest IR -> UpstreamCodec.
-    let out_body: Vec<u8> = if needs_translation {
+    let mut out_body: Value = if needs_translation {
         match incoming_codec.decode_request(&req_json) {
             Ok(mut canonical) => {
                 if !model_id.is_empty() {
                     canonical.model = model_id.clone();
-                }
-                if !canonical.stream && req_is_stream {
-                    canonical.stream = true;
                 }
                 if canonical.max_output_tokens.is_none() {
                     canonical.max_output_tokens = default_max_out;
@@ -144,7 +134,7 @@ pub async fn handle_request(
                 match upstream_codec.encode_request(&canonical) {
                     Ok(encoded) => {
                         upstream_suffix = upstream_codec.default_path().to_string();
-                        serde_json::to_vec(&encoded).unwrap_or_else(|_| req.body.clone())
+                        encoded
                     }
                     Err(e) => {
                         let err = incoming_codec.encode_error(e.status, &e.message);
@@ -175,9 +165,51 @@ pub async fn handle_request(
         && (incoming_codec.patch_passthrough_request(&mut req_json, &model_id, default_max_out)
             || ingress_modified)
     {
-        serde_json::to_vec(&req_json).unwrap_or_else(|_| req.body.clone())
+        req_json.clone()
     } else {
+        serde_json::from_slice(&req.body).unwrap_or(Value::Null)
+    };
+    // 5b. Images referenced by URL (OpenAI `image_url`, Anthropic `source`)
+    //     cannot reach many upstreams: self-hosted model servers have no route to arbitrary
+    //     hosts and Google Files URIs need API-key auth. The upstream then silently answers
+    //     "I don't see any image", so inline the bytes here. Unresolved references are logged,
+    //     never dropped quietly.
+    let img_report =
+        remote_image::hydrate_request_images(&http_client, &mut out_body, Some(&sub.api_key)).await;
+    if out_body.is_object() {
+        let mut empty = vec![];
+        remote_image::find_empty_image_parts(&out_body, &mut empty);
+        if !empty.is_empty() {
+            crate::logger::warn(
+                "aisub.gateway",
+                &format!(
+                    "Request carries image parts with no payload: {}",
+                    empty.join("; ")
+                ),
+            );
+        }
+    }
+    if img_report.inlined > 0 {
+        crate::logger::info(
+            "aisub.gateway",
+            &format!(
+                "Inlined {} remote image(s) as base64 before forwarding",
+                img_report.inlined
+            ),
+        );
+    }
+    for why in &img_report.unresolved {
+        crate::logger::warn(
+            "aisub.gateway",
+            &format!("Could not inline remote image: {why}"),
+        );
+    }
+    // Serialize once for dispatch. If the body never parsed as JSON, forward the original bytes
+    // rather than a lossy re-serialization.
+    let out_body_bytes = if out_body.is_null() {
         req.body.clone()
+    } else {
+        serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone())
     };
 
     // 6. Derive session seed (Agent-aware header extraction + deterministic fallback).
@@ -194,7 +226,7 @@ pub async fn handle_request(
         client_headers: &req.headers,
         session_id: &session_seed,
         upstream_path: &upstream_suffix,
-        body: &out_body,
+        body: &out_body_bytes,
         upstream_protocol,
     });
 
@@ -738,19 +770,6 @@ fn record_usage(
             is_http_error
         ),
     );
-}
-
-fn extract_model_from_gemini_path(path: &str) -> Option<String> {
-    let clean = path.split('?').next().unwrap_or(path);
-    let idx = clean.find("/models/")?;
-    let rest = &clean[idx + "/models/".len()..];
-    let segment = rest.split('/').next().unwrap_or("");
-    let model = segment.split(':').next().unwrap_or("").trim();
-    if model.is_empty() {
-        None
-    } else {
-        Some(model.replace("%2F", "/").replace("%2f", "/"))
-    }
 }
 
 #[cfg(test)]
