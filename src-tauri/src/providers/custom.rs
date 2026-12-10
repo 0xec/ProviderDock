@@ -47,7 +47,19 @@ impl Provider for CustomProvider {
                 return configured;
             }
         }
-        if incoming == WireProtocol::Anthropic && !sub.endpoint.to_lowercase().contains("anthropic")
+        if incoming == WireProtocol::Gemini
+            && !sub
+                .endpoint
+                .to_lowercase()
+                .contains("generativelanguage.googleapis.com")
+        {
+            if sub.endpoint.to_lowercase().contains("anthropic") {
+                WireProtocol::Anthropic
+            } else {
+                WireProtocol::OpenAiChat
+            }
+        } else if incoming == WireProtocol::Anthropic
+            && !sub.endpoint.to_lowercase().contains("anthropic")
         {
             WireProtocol::OpenAiChat
         } else if incoming != WireProtocol::Anthropic

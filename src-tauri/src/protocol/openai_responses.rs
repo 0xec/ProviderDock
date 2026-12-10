@@ -163,10 +163,16 @@ impl ProtocolCodec for OpenAiResponsesCodec {
                                 let mut parts = vec![];
                                 decode_responses_content(item.get("content"), &mut parts);
                                 if !parts.is_empty() {
-                                    req.messages.push(CanonicalMessage {
-                                        role,
-                                        content: parts,
-                                    });
+                                    if role == Role::Assistant {
+                                        for p in parts {
+                                            push_or_append_assistant(&mut req.messages, p);
+                                        }
+                                    } else {
+                                        req.messages.push(CanonicalMessage {
+                                            role,
+                                            content: parts,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -895,11 +901,18 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
             }
             "response.failed" | "error" => {
                 let msg = obj
-                    .get("error")
+                    .get("response")
+                    .and_then(|r| r.get("error"))
                     .and_then(|e| e.get("message"))
                     .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        obj.get("error")
+                            .and_then(|e| e.get("message"))
+                            .and_then(|v| v.as_str())
+                    })
                     .unwrap_or("upstream response failed")
                     .to_string();
+                self.finished = true;
                 out.push(CanonicalStreamEvent::Error { message: msg });
             }
             _ => {}
@@ -1098,13 +1111,18 @@ impl OpenAiResponsesStreamEncoder {
                 name,
                 arguments,
             } => {
+                let final_args = if arguments.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    arguments
+                };
                 out.push(Self::event(
                     "response.function_call_arguments.done",
                     json!({
                         "type": "response.function_call_arguments.done",
                         "item_id": item_id,
                         "output_index": output_index,
-                        "arguments": arguments,
+                        "arguments": final_args,
                     }),
                 ));
                 let done_item = json!({
@@ -1113,7 +1131,7 @@ impl OpenAiResponsesStreamEncoder {
                     "status": "completed",
                     "call_id": call_id,
                     "name": name,
-                    "arguments": arguments,
+                    "arguments": final_args,
                 });
                 out.push(Self::event(
                     "response.output_item.done",

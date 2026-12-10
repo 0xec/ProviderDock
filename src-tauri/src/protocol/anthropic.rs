@@ -320,24 +320,37 @@ impl ProtocolCodec for AnthropicCodec {
         out.insert("model".into(), json!(req.model));
         let mut max_tokens = req.max_output_tokens.unwrap_or(8192).max(1);
 
+        let forced_tool_choice = matches!(
+            req.tool_choice,
+            Some(ToolChoice::Required) | Some(ToolChoice::Named(_))
+        );
         if let Some(r) = &req.reasoning {
-            let budget = r.budget_tokens.or_else(|| {
-                r.effort.as_deref().map(|e| match e {
-                    "low" => 2048,
-                    "medium" => 8192,
-                    "high" => 16384,
-                    "xhigh" => 32768,
-                    _ => 8192,
-                })
-            });
-            if let Some(b) = budget {
-                if max_tokens <= b {
-                    max_tokens = b + 4096;
+            let is_disabled = r
+                .effort
+                .as_deref()
+                .map(|e| e.eq_ignore_ascii_case("none") || e.eq_ignore_ascii_case("off"))
+                .unwrap_or(false);
+            if !is_disabled && !forced_tool_choice {
+                let budget = r.budget_tokens.or_else(|| {
+                    r.effort.as_deref().and_then(|e| match e {
+                        "low" => Some(2048),
+                        "medium" => Some(8192),
+                        "high" => Some(16384),
+                        "xhigh" | "max" => Some(32768),
+                        "none" | "off" => None,
+                        _ => Some(8192),
+                    })
+                });
+                if let Some(raw_b) = budget {
+                    let b = raw_b.max(1024);
+                    if max_tokens <= b {
+                        max_tokens = b + 4096;
+                    }
+                    out.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "budget_tokens": b}),
+                    );
                 }
-                out.insert(
-                    "thinking".into(),
-                    json!({"type": "enabled", "budget_tokens": b}),
-                );
             }
         }
 
@@ -401,11 +414,13 @@ impl ProtocolCodec for AnthropicCodec {
                         text,
                         cache_control,
                     } => {
-                        let mut b = json!({"type": "text", "text": text});
-                        if let Some(cc) = cache_control {
-                            b["cache_control"] = cc.clone();
+                        if !text.is_empty() || m.content.len() == 1 {
+                            let mut b = json!({"type": "text", "text": text});
+                            if let Some(cc) = cache_control {
+                                b["cache_control"] = cc.clone();
+                            }
+                            blocks.push(b);
                         }
-                        blocks.push(b);
                     }
                     ContentPart::Thinking { text, signature } => {
                         // Only emit thinking blocks when signature exists (Anthropic validates signatures)
@@ -520,16 +535,18 @@ impl ProtocolCodec for AnthropicCodec {
             out.insert("tools".into(), Value::Array(mapped));
         }
 
-        if let Some(tc) = &req.tool_choice {
-            out.insert(
-                "tool_choice".into(),
-                match tc {
-                    ToolChoice::Auto => json!({"type": "auto"}),
-                    ToolChoice::None => json!({"type": "none"}),
-                    ToolChoice::Required => json!({"type": "any"}),
-                    ToolChoice::Named(name) => json!({"type": "tool", "name": name}),
-                },
-            );
+        if !req.tools.is_empty() {
+            if let Some(tc) = &req.tool_choice {
+                out.insert(
+                    "tool_choice".into(),
+                    match tc {
+                        ToolChoice::Auto => json!({"type": "auto"}),
+                        ToolChoice::None => json!({"type": "none"}),
+                        ToolChoice::Required => json!({"type": "any"}),
+                        ToolChoice::Named(name) => json!({"type": "tool", "name": name}),
+                    },
+                );
+            }
         }
 
         Ok(Value::Object(out))
@@ -656,8 +673,15 @@ impl ProtocolCodec for AnthropicCodec {
             _ => "end_turn",
         };
 
+        let uncached_input = if resp.usage.input_includes_cache {
+            resp.usage
+                .input_tokens
+                .saturating_sub(resp.usage.cache_read_tokens)
+        } else {
+            resp.usage.input_tokens
+        };
         let mut usage = json!({
-            "input_tokens": resp.usage.input_tokens,
+            "input_tokens": uncached_input,
             "output_tokens": resp.usage.output_tokens,
         });
         if resp.usage.cache_read_tokens > 0 {
@@ -953,6 +977,7 @@ struct AnthropicStreamEncoder {
     msg_id: String,
     msg_started: bool,
     finished: bool,
+    saw_tool_use: bool,
     next_block: usize,
     index_map: HashMap<usize, usize>,
     open_blocks: Vec<usize>,
@@ -966,6 +991,7 @@ impl AnthropicStreamEncoder {
             msg_id: format!("msg_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]),
             msg_started: false,
             finished: false,
+            saw_tool_use: false,
             next_block: 0,
             index_map: HashMap::new(),
             open_blocks: vec![],
@@ -1133,6 +1159,15 @@ impl StreamEncoder for AnthropicStreamEncoder {
             }
             CanonicalStreamEvent::ToolCallStart { index, id, name } => {
                 self.ensure_started(&mut out);
+                // Anthropic content blocks are strictly sequential; close any still-open block first.
+                let prev_open: Vec<usize> = self.open_blocks.drain(..).collect();
+                for prev in prev_open {
+                    out.push(Self::event(
+                        "content_block_stop",
+                        json!({"type": "content_block_stop", "index": prev}),
+                    ));
+                }
+                self.saw_tool_use = true;
                 let blk = self.alloc_block(*index);
                 let tool_id = if id.is_empty() {
                     format!("toolu_{}", blk)
@@ -1191,14 +1226,34 @@ impl StreamEncoder for AnthropicStreamEncoder {
                         StopReason::ToolUse => "tool_use",
                         StopReason::MaxTokens => "max_tokens",
                         StopReason::StopSequence => "stop_sequence",
+                        _ if self.saw_tool_use => "tool_use",
                         _ => "end_turn",
                     };
+                    let uncached_input = if self.last_usage.input_includes_cache {
+                        self.last_usage
+                            .input_tokens
+                            .saturating_sub(self.last_usage.cache_read_tokens)
+                    } else {
+                        self.last_usage.input_tokens
+                    };
+                    let mut delta_usage = json!({
+                        "input_tokens": uncached_input,
+                        "output_tokens": self.last_usage.output_tokens,
+                    });
+                    if self.last_usage.cache_read_tokens > 0 {
+                        delta_usage["cache_read_input_tokens"] =
+                            json!(self.last_usage.cache_read_tokens);
+                    }
+                    if self.last_usage.cache_creation_tokens > 0 {
+                        delta_usage["cache_creation_input_tokens"] =
+                            json!(self.last_usage.cache_creation_tokens);
+                    }
                     out.push(Self::event(
                         "message_delta",
                         json!({
                             "type": "message_delta",
                             "delta": {"stop_reason": sr, "stop_sequence": null},
-                            "usage": {"output_tokens": self.last_usage.output_tokens}
+                            "usage": delta_usage
                         }),
                     ));
                     out.push(Self::event("message_stop", json!({"type": "message_stop"})));

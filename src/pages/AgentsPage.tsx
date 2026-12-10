@@ -41,17 +41,25 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
   const [rows, setRows] = useState<EnvRow[]>([{ key: "", value: "" }]);
   const [error, setError] = useState("");
   const skipAutoSave = useRef(true);
-  const envKey = JSON.stringify(agent.env ?? {});
+  const lastSavedKeyRef = useRef("");
+  const lastAgentIdRef = useRef("");
   const savedEnvKey = JSON.stringify(
     Object.entries(agent.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
   );
 
   useEffect(() => {
+    const agentChanged = lastAgentIdRef.current !== agent.id;
+    lastAgentIdRef.current = agent.id;
+    // Ignore reload echoes caused by our own auto-save so in-progress typing / new rows are preserved.
+    if (!agentChanged && savedEnvKey === lastSavedKeyRef.current) {
+      return;
+    }
+    lastSavedKeyRef.current = savedEnvKey;
     skipAutoSave.current = true;
     const entries = Object.entries(agent.env ?? {});
     setRows(entries.length ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }]);
     setError("");
-  }, [agent.id, envKey]);
+  }, [agent.id, savedEnvKey]);
 
   useEffect(() => {
     if (skipAutoSave.current) {
@@ -77,6 +85,7 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
         Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
       );
       if (nextEnvKey === savedEnvKey) return;
+      lastSavedKeyRef.current = nextEnvKey;
       setError("");
       run(() => api.saveAgentEnv(agent.id, env));
     }, 500);
@@ -343,7 +352,7 @@ export default function AgentsPage({
                           rowRefs.current[index] = el;
                         }}
                         onMouseDown={(e) => {
-                          if (e.button !== 0 || agent.bindings.length < 2) return;
+                          if (!agent.enabled || e.button !== 0 || agent.bindings.length < 2) return;
                           if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
                           e.preventDefault();
                           const startY = e.clientY;
@@ -379,9 +388,9 @@ export default function AgentsPage({
                             }
                           };
 
-                          const finish = () => {
+                          const teardown = (commit: boolean) => {
                             window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", finish);
+                            window.removeEventListener("mouseup", onUp);
                             dragCleanup.current = null;
                             if (active) {
                               const from = dragFrom.current;
@@ -390,21 +399,22 @@ export default function AgentsPage({
                               setDragOverIdx(-1);
                               dragFrom.current = -1;
                               dragOver.current = -1;
-                              if (from >= 0 && to >= 0 && from !== to) {
+                              if (commit && from >= 0 && to >= 0 && from !== to) {
                                 run(() => api.moveModelBinding(agent.id, from, to));
                               }
                             }
                           };
+                          const onUp = () => teardown(true);
 
-                          dragCleanup.current = finish;
+                          dragCleanup.current = () => teardown(false);
                           window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", finish);
+                          window.addEventListener("mouseup", onUp);
                         }}
                         style={{
-                          cursor: draggingIdx >= 0 ? "grabbing" : "grab",
+                          cursor: !agent.enabled ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
                           userSelect: "none",
                           WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : 1,
+                          opacity: isDragging ? 0.45 : agent.enabled ? 1 : 0.6,
                           boxShadow: showTopLine
                             ? `inset 0 2px 0 0 ${token.colorPrimary}`
                             : showBottomLine
@@ -420,6 +430,7 @@ export default function AgentsPage({
                               <Button
                                 type="text"
                                 size="small"
+                                disabled={!agent.enabled}
                                 icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
                                 onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
                               />
@@ -429,6 +440,7 @@ export default function AgentsPage({
                               type="text"
                               size="small"
                               danger
+                              disabled={!agent.enabled}
                               icon={<CloseOutlined />}
                               onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
                             />,

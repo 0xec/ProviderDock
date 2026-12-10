@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod gemini;
 pub mod ir;
 pub mod openai_chat;
 pub mod openai_responses;
@@ -72,6 +73,7 @@ pub fn codec_for(protocol: WireProtocol) -> &'static dyn ProtocolCodec {
         WireProtocol::OpenAiChat => &openai_chat::OpenAiChatCodec,
         WireProtocol::OpenAiResponses => &openai_responses::OpenAiResponsesCodec,
         WireProtocol::Anthropic => &anthropic::AnthropicCodec,
+        WireProtocol::Gemini => &gemini::GeminiCodec,
     }
 }
 

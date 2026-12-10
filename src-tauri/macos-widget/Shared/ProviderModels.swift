@@ -267,7 +267,7 @@ public struct AccountConfig: Codable, Identifiable, Hashable, Sendable {
         self.customHeadersJSON = customHeadersJSON
         self.isEnabled = isEnabled
         self.sortOrder = sortOrder
-        self.refreshIntervalMinutes = max(5, refreshIntervalMinutes)
+        self.refreshIntervalMinutes = max(1, refreshIntervalMinutes)
         self.widgetBarWidthStyle = widgetBarWidthStyle
     }
 
@@ -284,7 +284,7 @@ public struct AccountConfig: Codable, Identifiable, Hashable, Sendable {
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         sortOrder = try container.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
         let rawInterval = try container.decodeIfPresent(Int.self, forKey: .refreshIntervalMinutes) ?? Self.defaultRefreshIntervalMinutes
-        refreshIntervalMinutes = max(5, rawInterval)
+        refreshIntervalMinutes = max(1, rawInterval)
         widgetBarWidthStyle = try container.decodeIfPresent(WidgetBarWidthStyle.self, forKey: .widgetBarWidthStyle) ?? .fullWidth
     }
 }
