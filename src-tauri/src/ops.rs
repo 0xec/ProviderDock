@@ -1113,6 +1113,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "widgetBarWidthStyle": setting(app, "widgetBarWidthStyle", "fullWidth"),
         "widgetSubOrder": serde_json::from_str::<Value>(&setting(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
         "launchAtLogin": setting(app, "launchAtLogin", "false") == "true",
+        "silentStart": setting(app, "silentStart", "false") == "true",
         "gatewayAutoStart": setting(app, "gatewayAutoStart", "true") == "true",
         "gatewayPort": setting(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),
         "settingsCategory": setting(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),

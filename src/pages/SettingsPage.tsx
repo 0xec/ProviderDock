@@ -133,6 +133,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               />
             </SettingRow>
             <SettingRow
+              label="静默启动"
+              description="启动时不显示主窗口，仅在菜单栏保留图标"
+            >
+              <Switch
+                checked={settings.silentStart}
+                onChange={(v) => saveSetting("silentStart", String(v))}
+              />
+            </SettingRow>
+            <SettingRow
               label="额度显示口径"
               description="进度条与百分比展示使用量或残余量"
               last
@@ -465,7 +474,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         </Sider>
       )}
       <Content style={{ overflow: "auto", padding: "20px 28px" }}>
-        <div style={{ maxWidth: 720 }}>{body()}</div>
+        <div>{body()}</div>
       </Content>
     </Layout>
   );
