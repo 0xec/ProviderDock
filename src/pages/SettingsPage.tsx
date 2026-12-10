@@ -180,29 +180,6 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               />
             </SettingRow>
             <SettingRow
-              label="悬浮窗透明度"
-              description="调整「AI 额度总览」悬浮窗的整体不透明度"
-            >
-              <Flex align="center" gap={8} style={{ width: 220 }}>
-                <Slider
-                  min={20}
-                  max={100}
-                  step={5}
-                  defaultValue={Math.round((settings.floatOpacity ?? 1) * 100)}
-                  tooltip={{ formatter: (v) => `${v}%` }}
-                  onChangeComplete={(v) => {
-                    const opacity = v / 100;
-                    void api.setFloatingOpacity(opacity);
-                    void saveSetting("floatOpacity", String(opacity));
-                  }}
-                  style={{ flex: 1 }}
-                />
-                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
-                  {Math.round((settings.floatOpacity ?? 1) * 100)}%
-                </Text>
-              </Flex>
-            </SettingRow>
-            <SettingRow
               label="额度显示口径"
               description="进度条与百分比展示使用量或残余量"
               last
