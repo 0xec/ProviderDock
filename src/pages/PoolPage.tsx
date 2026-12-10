@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { InputRef } from "antd";
 import {
   App as AntApp,
   Button,
@@ -350,8 +351,9 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                               background: pillBg,
                               width: "fit-content",
                             }}
+                            title={m.displayName && m.displayName !== m.id ? `模型 ID：${m.id}` : undefined}
                           >
-                            {m.id}
+                            {m.displayName || m.id}
                           </span>
                           <Flex align="center" gap={8} wrap>
                             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -392,7 +394,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                             color="default"
                             onClick={() => setParamModel(m)}
                           >
-                            参数
+                            编辑
                           </Button>
                           <Tooltip title="从 models.dev 重新匹配该模型的上下文与价格">
                             <Button
@@ -406,7 +408,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                             />
                           </Tooltip>
                           <Popconfirm
-                            title={`删除模型 ${m.id}？`}
+                            title={`删除模型 ${m.displayName || m.id}？`}
                             okText="删除"
                             cancelText="取消"
                             okButtonProps={{ danger: true }}
@@ -870,6 +872,8 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
     setQuery("");
     setErr("");
     setRemote([]);
+    // 打开对话框时自动拉取一次远端模型，免去手动点击。
+    void fetchRemote(true);
   }, [open, sub.id]);
 
   useEffect(() => {
@@ -881,7 +885,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   const fetchSeqRef = useRef(0);
   const [submitting, setSubmitting] = useState(false);
 
-  const fetchRemote = async () => {
+  const fetchRemote = async (silent = false) => {
     const reqId = ++fetchSeqRef.current;
     const targetSubId = sub.id;
     setLoading(true);
@@ -893,7 +897,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
       setRemote(list);
       const clean = (r.toast || "").replace(/^[✓⟳★↺⚠]\s*/u, "").trim();
       if (r.ok) {
-        message.success(clean || `已拉取 ${list.length} 个远端模型`);
+        if (!silent) message.success(clean || `已拉取 ${list.length} 个远端模型`);
       } else {
         const reason = r.error ?? "拉取失败";
         setErr(reason);
@@ -986,7 +990,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
       width={600}
     >
       <Flex justify="space-between" align="center" style={{ marginBottom: 10 }}>
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchRemote}>
+        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchRemote(false)}>
           拉取远端模型 (/models)
         </Button>
         <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1060,7 +1064,18 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
   const [out, setOut] = useState<number | null>(model.maxOutputTokensK);
   const [modalities, setModalities] = useState<string[]>(model.inputModalities);
   const [reasoning, setReasoning] = useState<string[]>(model.reasoningLevels);
+  const [name, setName] = useState(model.displayName || model.id);
   const [saving, setSaving] = useState(false);
+  const nameInputRef = useRef<InputRef>(null);
+
+  // 打开时聚焦显示名称输入框并全选内容，方便直接改名。
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, []);
 
   const save = async () => {
     if (saving) return;
@@ -1072,7 +1087,12 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
     const finalOut = out && out >= 1 ? Math.round(out) : model.maxOutputTokensK || 16;
     setSaving(true);
     try {
+      const trimmedName = name.trim();
       let msg = await api.updateModelLimits(sub.id, model.id, finalCtx, finalOut);
+      // 显示名称变化时同步保存（留空恢复为模型 ID）。
+      if (trimmedName !== (model.displayName || model.id)) {
+        msg = (await api.updateModelDisplayName(sub.id, model.id, trimmedName)) || msg;
+      }
       // Apply modality additions BEFORE removals so backend's "keep at least 1 modality" guard never blocks replacements.
       const allMods = ["text", "image", "pdf", "video"];
       for (const md of allMods) {
@@ -1100,8 +1120,17 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
   };
 
   return (
-    <Modal open title={`模型参数 · ${model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
-      <Form layout="vertical" style={{ marginTop: 12 }}>
+    <Modal open title={`编辑模型 · ${model.displayName || model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
+      <Form layout="vertical" style={{ marginTop: 12 }} onKeyDown={(e) => { if (e.key === "Enter" && !saving && !e.nativeEvent.isComposing) { e.preventDefault(); void save(); } }}>
+        <Form.Item label="显示名称" extra="仅用于界面展示，留空则默认使用模型 ID">
+          <Input
+            ref={nameInputRef}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={model.id}
+            allowClear
+          />
+        </Form.Item>
         <Row gutter={12}>
           <Col span={12}>
             <Form.Item label="上下文 (K)">

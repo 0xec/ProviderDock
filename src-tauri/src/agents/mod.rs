@@ -249,11 +249,18 @@ pub trait Agent: Send + Sync {
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| b.sub_id.clone());
                     let exposed = self.public_model_id(i, &b.model_id);
+                    // 展示名称优先使用用户自定义的模型显示名称，未设置时回退为模型 ID。
+                    let shown = subs
+                        .iter()
+                        .find(|s| s.id == b.sub_id)
+                        .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+                        .map(|m| m.display_name_for_user().to_string())
+                        .unwrap_or_else(|| b.model_id.clone());
                     data.push(json!({
                         "id": exposed,
                         "object": "model",
                         "type": "model",
-                        "display_name": format!("{} / {}", sub_name, b.model_id),
+                        "display_name": format!("{} / {}", sub_name, shown),
                         "owned_by": sub_name,
                     }));
                 }

@@ -88,6 +88,10 @@ impl Agent for AntigravityAgent {
         if !default_model_id.is_empty() {
             models_obj["defaultModelId"] = json!(default_model_id);
         }
+        // Antigravity 的模型发现只读取顶层 `models.list`（Tier 1 Inline），
+        // `gateway.models` 仅供网关路由自身使用。两处必须同步写入，
+        // 否则 Agent 界面只显示顶层段里的模型。
+        root["models"] = models_obj.clone();
         let is_proxy = plan.route_mode == "proxy";
         let gw_url = if is_proxy {
             format!("http://127.0.0.1:{}/route/antigravity", plan.gateway_port)

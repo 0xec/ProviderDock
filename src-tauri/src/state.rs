@@ -250,7 +250,14 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
                 .bindings
                 .iter()
                 .filter(|b| b.sub_id == s.id)
-                .map(|b| b.model_id.clone())
+                .map(|b| {
+                    // 展示给用户的统一使用显示名称，未设置时回退为模型 ID。
+                    s.models
+                        .iter()
+                        .find(|m| m.id == b.model_id)
+                        .map(|m| m.display_name_for_user().to_string())
+                        .unwrap_or_else(|| b.model_id.clone())
+                })
                 .collect();
             if !models.is_empty() {
                 let agent_name = crate::agents::agent_by_id(&plan.agent_id)
@@ -306,12 +313,19 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
                 .find(|s| s.id == b.sub_id)
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| b.sub_id.clone());
+            let model_display = subs
+                .iter()
+                .find(|s| s.id == b.sub_id)
+                .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+                .map(|m| m.display_name_for_user().to_string())
+                .unwrap_or_else(|| b.model_id.clone());
             let is_default = plan.default_binding.sub_id == b.sub_id
                 && plan.default_binding.model_id == b.model_id;
             bindings.push(json!({
                 "subId": b.sub_id,
                 "subName": sub_name,
                 "modelId": b.model_id,
+                "modelDisplayName": model_display,
                 "isDefault": is_default,
             }));
         }
