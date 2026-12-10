@@ -670,7 +670,7 @@ pub fn run() {
                     .parse::<u16>()
                     .unwrap_or(18080);
                 state.gateway.port.store(port, Ordering::SeqCst);
-                let auto_start = db.get_setting("gatewayAutoStart", "true") == "true";
+                let auto_start = db.get_setting("gatewayAutoStart", "false") == "true";
                 drop(db);
                 if auto_start {
                     state
