@@ -86,12 +86,16 @@ pub fn command_exists(command: &str) -> bool {
         dirs.push(PathBuf::from(program_data).join("chocolatey/bin"));
     }
     dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
-    let filename = if cfg!(windows) {
-        format!("{}.exe", command)
-    } else {
-        command.to_string()
+    let dirs_check = |dir: &PathBuf| {
+        if cfg!(windows) {
+            ["exe", "cmd", "bat", "ps1"]
+                .iter()
+                .any(|ext| dir.join(format!("{}.{}", command, ext)).is_file())
+        } else {
+            dir.join(command).is_file()
+        }
     };
-    dirs.iter().any(|dir| dir.join(&filename).is_file())
+    dirs.iter().any(dirs_check)
 }
 
 /// 检查桌面应用是否安装；不把残留配置目录视为安装依据。
@@ -102,11 +106,11 @@ pub fn application_exists(names: &[&str]) -> bool {
         if let Some(home) = env::var_os("HOME") {
             roots.push(PathBuf::from(home).join("Applications"));
         }
-        return names.iter().any(|name| {
+        names.iter().any(|name| {
             roots
                 .iter()
                 .any(|root| root.join(format!("{}.app", name)).is_dir())
-        });
+        })
     }
     #[cfg(windows)]
     {
