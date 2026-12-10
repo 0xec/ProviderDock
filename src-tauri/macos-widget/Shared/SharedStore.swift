@@ -151,7 +151,7 @@ public final class SharedStore: @unchecked Sendable {
 
     // MARK: - ProviderDock Synced State
 
-    public func loadProviderDockState() -> (accounts: [AccountConfig], snapshots: [UUID: QuotaSnapshot], updatedAt: Date)? {
+    public func loadProviderDockState() -> (accounts: [AccountConfig], snapshots: [UUID: QuotaSnapshot], updatedAt: Date, floatVisible: Bool)? {
         lock.lock()
         let raw = defaults.string(forKey: providerDockStateKey)
         lock.unlock()
@@ -250,7 +250,7 @@ public final class SharedStore: @unchecked Sendable {
             )
         }
 
-        return (accounts, snapshots, updatedAt)
+        return (accounts, snapshots, updatedAt, payload.floatVisible ?? true)
     }
 
     private func parseResetDate(_ raw: String) -> Date? {
@@ -319,6 +319,7 @@ private struct ProviderDockWidgetPayload: Codable {
     let updatedAtEpochMs: Int64
     let quotaDisplayMode: String
     let widgetBarWidthStyle: String?
+    let floatVisible: Bool?  // New field: controls desktop widget visibility
     let items: [ProviderDockWidgetItem]
 }
 
