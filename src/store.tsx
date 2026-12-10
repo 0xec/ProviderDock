@@ -54,6 +54,8 @@ const EMPTY_SETTINGS: Settings = {
   gatewayPort: 18080,
   settingsCategory: 1,
   winWidgetMode: 0,
+  floatOpacity: 1,
+  floatVisible: true,
   themeMode: "dark",
   lightPreset: "default",
   darkPreset: "default",
