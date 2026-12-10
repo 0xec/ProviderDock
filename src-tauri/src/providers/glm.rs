@@ -1,5 +1,5 @@
 use crate::model::{ModelSpec, ProviderDescriptor, QuotaMode, SubscriptionAccount, WireProtocol};
-use crate::providers::quota_common::{epoch_to_ms, js_i64, parse_generic_quota, pct_clamp};
+use crate::providers::quota_common::{epoch_to_ms, js_i64, js_num, parse_generic_quota, pct_clamp};
 use crate::providers::{strip_bearer, Provider, QuotaRequest};
 use crate::quota::*;
 use serde_json::{json, Value};
@@ -116,13 +116,13 @@ impl Provider for GlmProvider {
                 if !supported {
                     continue;
                 }
-                let remaining = if let Some(p) = limit.get("percentage").and_then(|v| v.as_f64()) {
+                let remaining = if let Some(p) = limit.get("percentage").and_then(js_num) {
                     Some(pct_clamp(100 - p.round() as i64))
-                } else if let Some(usage) = limit.get("usage").and_then(|v| v.as_f64()) {
+                } else if let Some(usage) = limit.get("usage").and_then(js_num) {
                     if usage > 0.0 {
                         let current = limit
                             .get("currentValue")
-                            .and_then(|v| v.as_f64())
+                            .and_then(js_num)
                             .unwrap_or(0.0);
                         Some(pct_clamp(100 - (current / usage * 100.0).round() as i64))
                     } else {
@@ -145,12 +145,12 @@ impl Provider for GlmProvider {
 
                 let mut rw = RateWindow::new(period, remaining, reset);
                 if let (Some(usage_cap), Some(current)) = (
-                    limit.get("usage").and_then(|v| v.as_f64()),
-                    limit.get("currentValue").and_then(|v| v.as_f64()),
+                    limit.get("usage").and_then(js_num),
+                    limit.get("currentValue").and_then(js_num),
                 ) {
                     let rem = limit
                         .get("remaining")
-                        .and_then(|v| v.as_f64())
+                        .and_then(js_num)
                         .unwrap_or_else(|| (usage_cap - current).max(0.0));
                     let unit = if ty == "TOKENS_LIMIT" {
                         QuotaUnit::Tokens
@@ -209,7 +209,7 @@ fn glm_window_period(limit: &Value) -> WindowPeriod {
                 WindowPeriod::Custom(format!("{}周", number))
             }
         }
-        5 => {
+        5 | 7 => {
             if number <= 1 {
                 WindowPeriod::Monthly
             } else {
