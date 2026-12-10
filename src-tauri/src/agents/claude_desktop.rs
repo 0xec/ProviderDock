@@ -267,7 +267,7 @@ impl Agent for ClaudeDesktopAgent {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         let p3p = claude_desktop_dir(true).join("claude_desktop_config.json");
         if p3p.exists() {
-            merge_json_mcp_and_write(
+            merge_json_mcp_and_write_preserving(
                 "claude-desktop_3p",
                 &p3p.to_string_lossy(),
                 "mcpServers",
@@ -275,7 +275,7 @@ impl Agent for ClaudeDesktopAgent {
                 false,
             )
         } else {
-            merge_json_mcp_and_write(
+            merge_json_mcp_and_write_preserving(
                 "claude-desktop",
                 &claude_desktop_dir(false)
                     .join("claude_desktop_config.json")
