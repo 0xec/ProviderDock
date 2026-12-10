@@ -242,23 +242,18 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 <Button onClick={() => run(() => api.setGatewayPort(port))}>保存端口</Button>
               </Space>
             </SettingRow>
-            <SettingRow label="随应用自动启动">
+            <SettingRow label="开启本地路由网关">
               <Switch
                 checked={settings.gatewayAutoStart}
                 onChange={(v) => saveSetting("gatewayAutoStart", String(v))}
               />
             </SettingRow>
             <SettingRow label="当前状态" last>
-              <Space>
-                <Text type={settings.gatewayRunning ? "success" : "secondary"}>
-                  {settings.gatewayRunning
-                    ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
-                    : "未启动"}
-                </Text>
-                <Button size="small" onClick={() => run(() => api.gatewayToggle())}>
-                  {settings.gatewayRunning ? "停止" : "启动"}
-                </Button>
-              </Space>
+              <Text type={settings.gatewayAutoStart ? "success" : "secondary"}>
+                {settings.gatewayAutoStart
+                  ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
+                  : "未启动"}
+              </Text>
             </SettingRow>
           </>
         );
