@@ -1119,6 +1119,8 @@ pub fn get_settings(app: &AppState) -> Value {
         "settingsCategory": setting(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),
         "winWidgetMode": setting(app, "winWidgetMode", "0").parse::<i32>().unwrap_or(0),
         "floatAlwaysOnTop": setting(app, "floatAlwaysOnTop", "1"),
+        "floatOpacity": setting(app, "floatOpacity", "1").parse::<f64>().unwrap_or(1.0),
+        "floatVisible": setting(app, "floatVisible", "true") == "true",
         "themeMode": setting(app, "themeMode", "dark"),
         "lightPreset": setting(app, "lightPreset", "default"),
         "darkPreset": setting(app, "darkPreset", "default"),
@@ -1149,6 +1151,27 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
         } else {
             app.gateway.stop();
         }
+    }
+    // The desktop-companion "show float widget" switch controls the float
+    // window immediately (same as the header toggle), not just at next launch.
+    if key == "floatVisible" {
+        if let Some(handle) = app.app_handle.get() {
+            use tauri::Manager;
+            if value == "true" {
+                if handle.get_webview_window("float").is_none() {
+                    let _ = crate::create_float_window(handle, app);
+                } else if let Some(w) = handle.get_webview_window("float") {
+                    let _ = w.show();
+                }
+            } else if let Some(w) = handle.get_webview_window("float") {
+                let _ = w.hide();
+            }
+        }
+    }
+    // Theme-affecting settings must refresh every window (float widget lives
+    // in a separate webview that never sees the main window's local events).
+    if key.starts_with("theme") || key.contains("Preset") || key == "highContrast" || key == "customAccent" {
+        app.emit_theme_changed();
     }
     String::new()
 }

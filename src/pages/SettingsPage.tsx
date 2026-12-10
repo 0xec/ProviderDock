@@ -8,6 +8,7 @@ import {
   List,
   Menu,
   Segmented,
+  Slider,
   Space,
   Switch,
   Tag,
@@ -72,6 +73,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const { token } = theme.useToken();
   const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
   const [port, setPort] = useState(settings.gatewayPort ?? 18080);
+  const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
 
   // Drag-and-drop reorder state for widget subscription order (mirrors AgentsPage).
   const [draggingIdx, setDraggingIdx] = useState(-1);
@@ -138,8 +140,30 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             >
               <Switch
                 checked={settings.silentStart}
-                onChange={(v) => saveSetting("silentStart", String(v))}
               />
+            </SettingRow>
+            <SettingRow
+              label="悬浮窗透明度"
+              description="调整「AI 额度总览」悬浮窗的整体不透明度"
+            >
+              <Flex align="center" gap={8} style={{ width: 220 }}>
+                <Slider
+                  min={20}
+                  max={100}
+                  step={5}
+                  defaultValue={Math.round((settings.floatOpacity ?? 1) * 100)}
+                  tooltip={{ formatter: (v) => `${v}%` }}
+                  onChangeComplete={(v) => {
+                    const opacity = v / 100;
+                    void api.setFloatingOpacity(opacity);
+                    void saveSetting("floatOpacity", String(opacity));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
+                  {Math.round((settings.floatOpacity ?? 1) * 100)}%
+                </Text>
+              </Flex>
             </SettingRow>
             <SettingRow
               label="额度显示口径"
@@ -289,6 +313,39 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
           <>
             <Title level={4} style={{ marginTop: 0 }}>桌面伴侣</Title>
             <Paragraph type="secondary">配置 macOS 小组件与桌面悬浮窗的展示顺序及样式。</Paragraph>
+            <SettingRow
+              label="显示悬浮窗"
+              description="显示或隐藏「AI 额度总览」悬浮窗（与顶部悬浮窗总览按钮等效）"
+            >
+              <Switch
+                checked={settings.floatVisible}
+                onChange={(v) => saveSetting("floatVisible", String(v))}
+              />
+            </SettingRow>
+            <SettingRow
+              label="悬浮窗透明度"
+              description="调整「AI 额度总览」悬浮窗的整体不透明度"
+            >
+              <Flex align="center" gap={8} style={{ width: 220 }}>
+                <Slider
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={Math.round(floatOpacity * 100)}
+                  tooltip={{ formatter: (v) => `${v}%` }}
+                  onChange={(v) => {
+                    const opacity = v / 100;
+                    setFloatOpacity(opacity);
+                    void api.setFloatingOpacity(opacity);
+                    void saveSetting("floatOpacity", String(opacity));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
+                  {Math.round(floatOpacity * 100)}%
+                </Text>
+              </Flex>
+            </SettingRow>
             <SettingRow
               label="macOS 小组件单条进度条"
               description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"
