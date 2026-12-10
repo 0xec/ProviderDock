@@ -55,6 +55,11 @@ struct QuotaTimelineProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (QuotaWidgetEntry) -> Void) {
         if let synced = SharedStore.shared.loadProviderDockState() {
+            // Check if float widget is visible - if not, show empty state
+            if !synced.floatVisible {
+                completion(placeholder(in: context))
+                return
+            }
             if synced.accounts.isEmpty && context.isPreview {
                 completion(placeholder(in: context))
                 return
@@ -85,6 +90,12 @@ struct QuotaTimelineProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaWidgetEntry>) -> Void) {
         nonisolated(unsafe) let finish = completion
         if let synced = SharedStore.shared.loadProviderDockState() {
+            // Check if float widget is visible - if not, show empty state
+            if !synced.floatVisible {
+                let entry = QuotaWidgetEntry(date: Date(), accounts: [], snapshots: [:])
+                finish(Timeline(entries: [entry], policy: .never))
+                return
+            }
             let now = Date()
             let minInterval = synced.accounts.map { TimeInterval(max(1, $0.refreshIntervalMinutes) * 60) }.min() ?? 900
             let nextUpdate = max(now.addingTimeInterval(60), now.addingTimeInterval(minInterval))
