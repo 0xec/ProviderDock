@@ -1,0 +1,89 @@
+//! Helpers shared across the ops submodules: state persistence primitives and
+//! the agent-config regeneration hook.
+
+use crate::agents::{self, PlanCtx};
+use crate::state::AppState;
+use crate::window;
+
+/// The gateway routing port in effect: the persisted setting when valid,
+/// else the default. `set_gateway_port` keeps the persisted value and the
+/// runtime atomic in sync, so the setting is the single source of truth.
+pub fn gateway_port(app: &AppState) -> u16 {
+    window::get_setting(app, "gatewayPort")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+        .unwrap_or(18080)
+}
+
+/// Persist an agent plan to disk and refresh the in-memory router state.
+pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
+    if let Ok(db) = app.db.lock() {
+        let _ = db.save_agent_plan(plan);
+    }
+    app.replace_plan(plan.clone());
+}
+
+/// Persist a subscription to disk and refresh the in-memory router state.
+pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
+    if let Ok(db) = app.db.lock() {
+        let _ = db.save_subscription(sub);
+    }
+    if let Ok(mut r) = app.router.write() {
+        if let Some(s) = r.subs.iter_mut().find(|s| s.id == sub.id) {
+            *s = sub.clone();
+        }
+    }
+}
+
+/// Build a [`PlanCtx`] for an agent config write with the live plan and
+/// subscriptions. The `app` parameter is unused but kept for call-site symmetry.
+pub fn plan_ctx<'a>(
+    _app: &'a AppState,
+    plan: &'a crate::model::AgentConfigPlan,
+    subs: &'a [crate::model::SubscriptionAccount],
+) -> PlanCtx<'a> {
+    PlanCtx {
+        plan,
+        subscriptions: subs,
+    }
+}
+
+/// Write an agent's config with a clone of `plan` carrying the live gateway
+/// port. Returns the agent's confirmation message.
+pub fn setup_copy(
+    app: &AppState,
+    agent_id: &str,
+    plan: &crate::model::AgentConfigPlan,
+) -> Result<String, String> {
+    let mut copy = plan.clone();
+    copy.gateway_port = gateway_port(app);
+    let subs = app.subs();
+    let ctx = plan_ctx(app, &copy, &subs);
+    agents::setup(agent_id, &ctx)
+}
+
+/// Rewrite every enabled agent's config after persisted state changed, so
+/// generated files carry the new limits/modalities/reasoning levels
+/// immediately. Returns per-agent failures; empty means all configs are up to
+/// date. Called by `state` after subscription save/delete — kept one-way
+/// (`state -> ops -> agents`) by living below `state` in the dependency order.
+pub fn refresh_enabled_agent_configs(app: &AppState) -> Vec<String> {
+    let mut errors = Vec::new();
+    for plan in app.plans().iter().filter(|p| p.enabled) {
+        if let Err(e) = setup_copy(app, &plan.agent_id, plan) {
+            errors.push(format!("{}: {}", plan.agent_id, e));
+        }
+    }
+    errors
+}
+
+/// Suffix helper: append "（以下 Agent 配置刷新失败: …）" when regenerating
+/// enabled agent configs failed.
+pub fn with_refreshed_agents(app: &AppState, msg: String) -> String {
+    let errors = refresh_enabled_agent_configs(app);
+    if errors.is_empty() {
+        msg
+    } else {
+        format!("{}（以下 Agent 配置刷新失败: {}）", msg, errors.join("；"))
+    }
+}
