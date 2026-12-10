@@ -9,7 +9,10 @@ export function useIcon(name: string, color: string) {
   const [src, setSrc] = useState(cache.get(key) ?? "");
 
   useEffect(() => {
-    if (!name) return;
+    if (!name) {
+      setSrc("");
+      return;
+    }
     const cached = cache.get(key);
     if (cached !== undefined) {
       setSrc(cached);
@@ -18,11 +21,15 @@ export function useIcon(name: string, color: string) {
     let alive = true;
     let p = pending.get(key);
     if (!p) {
-      p = api.iconDataUri(name, color).then((v) => {
-        cache.set(key, v);
-        pending.delete(key);
-        return v;
-      });
+      p = api
+        .iconDataUri(name, color)
+        .then((v) => {
+          cache.set(key, v);
+          return v;
+        })
+        .finally(() => {
+          pending.delete(key);
+        });
       pending.set(key, p);
     }
     p.then((v) => {
