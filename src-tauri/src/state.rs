@@ -171,6 +171,9 @@ pub fn resolve_protocol_label(p: &str, prov: Option<&dyn Provider>) -> String {
     if p == "anthropic-messages" {
         return WireProtocol::Anthropic.display_label().into();
     }
+    if p == "gemini" || p == "genai" {
+        return WireProtocol::Gemini.display_label().into();
+    }
     if !p.is_empty() {
         return p.to_string();
     }
