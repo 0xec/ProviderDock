@@ -89,18 +89,6 @@ function TitleBar({
     };
   }, [isMacOS, win]);
 
-  const toggleGateway = async () => {
-    setBusy(true);
-    try {
-      const msg = await api.gatewayToggle();
-      if (msg) toast(msg);
-      await reload();
-    } catch (e) {
-      toast(`⚠ 切换路由失败: ${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
   const refresh = async () => {
     setBusy(true);
     try {
@@ -157,17 +145,13 @@ function TitleBar({
         <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
 
         <Space size={6} align="center">
-          <Tooltip title="点击切换本地路由网关">
-            <Button size="small" loading={busy} onClick={toggleGateway}>
-              <Space size={6}>
-                <Badge
-                  color={settings.gatewayRunning ? token.colorSuccess : token.colorTextDisabled}
-                  dot
-                />
-                <span>{settings.gatewayRunning ? "路由已开启" : "路由未启动"}</span>
-              </Space>
-            </Button>
-          </Tooltip>
+          <Space size={6} style={{ paddingInline: 4 }}>
+            <Badge
+              color={settings.gatewayAutoStart ? token.colorSuccess : token.colorTextDisabled}
+              dot
+            />
+            <span>{settings.gatewayAutoStart ? "路由已开启" : "路由未启动"}</span>
+          </Space>
           <Tooltip title="悬浮窗总览">
             <Button
               size="small"

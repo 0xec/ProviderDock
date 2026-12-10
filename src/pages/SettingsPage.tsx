@@ -8,6 +8,7 @@ import {
   List,
   Menu,
   Segmented,
+  Slider,
   Space,
   Switch,
   Tag,
@@ -72,6 +73,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const { token } = theme.useToken();
   const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
+  const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
 
   useEffect(() => {
     if (settings.settingsCategory !== undefined) {
@@ -156,6 +158,37 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 checked={settings.launchAtLogin}
                 onChange={(v) => saveSetting("launchAtLogin", String(v))}
               />
+            </SettingRow>
+            <SettingRow
+              label="静默启动"
+              description="启动时不显示主窗口，仅在菜单栏保留图标"
+            >
+              <Switch
+                checked={settings.silentStart}
+              />
+            </SettingRow>
+            <SettingRow
+              label="悬浮窗透明度"
+              description="调整「AI 额度总览」悬浮窗的整体不透明度"
+            >
+              <Flex align="center" gap={8} style={{ width: 220 }}>
+                <Slider
+                  min={20}
+                  max={100}
+                  step={5}
+                  defaultValue={Math.round((settings.floatOpacity ?? 1) * 100)}
+                  tooltip={{ formatter: (v) => `${v}%` }}
+                  onChangeComplete={(v) => {
+                    const opacity = v / 100;
+                    void api.setFloatingOpacity(opacity);
+                    void saveSetting("floatOpacity", String(opacity));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
+                  {Math.round((settings.floatOpacity ?? 1) * 100)}%
+                </Text>
+              </Flex>
             </SettingRow>
             <SettingRow
               label="额度显示口径"
@@ -282,23 +315,18 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 </Button>
               </Space>
             </SettingRow>
-            <SettingRow label="随应用自动启动">
+            <SettingRow label="开启本地路由网关">
               <Switch
                 checked={settings.gatewayAutoStart}
                 onChange={(v) => saveSetting("gatewayAutoStart", String(v))}
               />
             </SettingRow>
             <SettingRow label="当前状态" last>
-              <Space>
-                <Text type={settings.gatewayRunning ? "success" : "secondary"}>
-                  {settings.gatewayRunning
-                    ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
-                    : "未启动"}
-                </Text>
-                <Button size="small" onClick={() => run(() => api.gatewayToggle())}>
-                  {settings.gatewayRunning ? "停止" : "启动"}
-                </Button>
-              </Space>
+              <Text type={settings.gatewayAutoStart ? "success" : "secondary"}>
+                {settings.gatewayAutoStart
+                  ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
+                  : "未启动"}
+              </Text>
             </SettingRow>
           </>
         );
@@ -334,6 +362,39 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
           <>
             <Title level={4} style={{ marginTop: 0 }}>桌面伴侣</Title>
             <Paragraph type="secondary">配置 macOS 小组件与桌面悬浮窗的展示顺序及样式。</Paragraph>
+            <SettingRow
+              label="显示悬浮窗"
+              description="显示或隐藏「AI 额度总览」悬浮窗（与顶部悬浮窗总览按钮等效）"
+            >
+              <Switch
+                checked={settings.floatVisible}
+                onChange={(v) => saveSetting("floatVisible", String(v))}
+              />
+            </SettingRow>
+            <SettingRow
+              label="悬浮窗透明度"
+              description="调整「AI 额度总览」悬浮窗的整体不透明度"
+            >
+              <Flex align="center" gap={8} style={{ width: 220 }}>
+                <Slider
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={Math.round(floatOpacity * 100)}
+                  tooltip={{ formatter: (v) => `${v}%` }}
+                  onChange={(v) => {
+                    const opacity = v / 100;
+                    setFloatOpacity(opacity);
+                    void api.setFloatingOpacity(opacity);
+                    void saveSetting("floatOpacity", String(opacity));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
+                  {Math.round(floatOpacity * 100)}%
+                </Text>
+              </Flex>
+            </SettingRow>
             <SettingRow
               label="macOS 小组件单条进度条"
               description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"
@@ -516,7 +577,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         </Sider>
       )}
       <Content style={{ overflow: "auto", padding: "20px 28px" }}>
-        <div style={{ maxWidth: 720 }}>{body()}</div>
+        <div>{body()}</div>
       </Content>
     </Layout>
   );
