@@ -1262,3 +1262,160 @@ fn agent_env_is_persisted_and_normalized() {
     assert!(crate::ops::save_agent_env(&app, "claude", duplicate).is_err());
     assert!(crate::ops::save_agent_env(&app, "codex", Default::default()).is_err());
 }
+
+#[test]
+fn regression_security_and_parsing_guards() {
+    // 1. Skills path traversal validation
+    assert!(crate::skills::validate_skill_id("valid-skill_1").is_ok());
+    for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "/etc/passwd"] {
+        assert!(
+            crate::skills::validate_skill_id(bad).is_err(),
+            "expected invalid skill id: {:?}",
+            bad
+        );
+    }
+
+    // 2. Chunked decoder overflow guard (no panic)
+    assert!(crate::gateway::http::try_decode_chunked(b"ffffffffffffffff\r\nhello\r\n").is_none());
+
+    // 3. strip_bearer UTF-8 safety & join_endpoint_path version segment handling
+    assert_eq!(crate::providers::strip_bearer("中文测试密钥"), "中文测试密钥");
+    assert_eq!(crate::providers::strip_bearer("bearer sk-123"), "sk-123");
+    assert_eq!(
+        crate::providers::join_endpoint_path(
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "/v1/chat/completions"
+        ),
+        "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions"
+    );
+    assert_eq!(
+        crate::providers::join_endpoint_path(
+            "https://example.com/v1",
+            "/v1beta/models"
+        ),
+        "https://example.com/v1/v1beta/models"
+    );
+
+    // 4. JSONC block comments, BOM, trailing commas
+    let raw_jsonc = "\u{feff}{\n/* block comment */\n\"model\": \"gpt-5\", // line\n\"arr\": [1, 2,],\n}";
+    let stripped = crate::agents::config_io::strip_jsonc(raw_jsonc);
+    let parsed: Value = serde_json::from_str(&stripped).expect("valid jsonc");
+    assert_eq!(parsed["model"], "gpt-5");
+    assert_eq!(parsed["arr"], json!([1, 2]));
+
+    // 5. Codex TOML helpers & MCP block preservation
+    assert_eq!(
+        crate::agents::codex::toml_escape(r#"C:\Users\alice\"foo""#),
+        r#"C:\\Users\\alice\\\"foo\""#
+    );
+    assert_eq!(crate::agents::codex::toml_table_key("simple_mcp-1"), "simple_mcp-1");
+    assert_eq!(
+        crate::agents::codex::toml_table_key("@scope/server.mcp"),
+        "\"@scope/server.mcp\""
+    );
+    assert_eq!(
+        crate::agents::codex::parse_toml_string_array(r#"["-y", "--filter=a,b", "hello \"world\""]"#),
+        vec!["-y", "--filter=a,b", "hello \"world\""]
+    );
+    let codex_cfg = "model = \"o3\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end ai-sub-switch mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
+    let stripped_codex = crate::agents::codex::strip_codex_managed_mcp_block(codex_cfg);
+    assert!(!stripped_codex.contains("[mcp_servers.foo]"));
+    assert!(stripped_codex.contains("[projects.\"/tmp\"]"));
+
+    // 6. Quota common null fallback & negative currency formatting
+    let w = json!({"total": null, "limit": 100, "used": 25});
+    assert_eq!(
+        crate::providers::quota_common::remaining_percent_from_window_obj(&w),
+        Some(75)
+    );
+    assert_eq!(crate::quota::Currency::Usd.format_amount(-5.25), "-$5.25");
+}
+
+#[test]
+fn regression_protocol_translation_edge_cases() {
+    // 1. Anthropic non-streaming does not double-count cached input tokens
+    let anth = codec_for(WireProtocol::Anthropic);
+    let resp = crate::protocol::ir::CanonicalResponse {
+        id: "r1".into(),
+        model: "claude-sonnet-4".into(),
+        content: vec![crate::protocol::ir::ContentPart::Text {
+            text: "ok".into(),
+            cache_control: None,
+        }],
+        stop_reason: crate::protocol::ir::StopReason::EndTurn,
+        usage: crate::protocol::ir::Usage {
+            input_tokens: 1000,
+            output_tokens: 50,
+            cache_read_tokens: 800,
+            cache_creation_tokens: 0,
+            input_includes_cache: true,
+            upstream_cost: 0.0,
+        },
+    };
+    let encoded = anth.encode_response(&resp).unwrap();
+    assert_eq!(encoded["usage"]["input_tokens"], 200);
+    assert_eq!(encoded["usage"]["cache_read_input_tokens"], 800);
+
+    // 2. Anthropic encode_request respects reasoning_effort: "none" and omits tool_choice without tools
+    let oai = codec_for(WireProtocol::OpenAiChat);
+    let req = oai
+        .decode_request(&json!({
+            "model": "claude-sonnet-4",
+            "reasoning_effort": "none",
+            "tool_choice": "required",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+    let anth_req = anth.encode_request(&req).unwrap();
+    assert!(anth_req.get("thinking").is_none());
+    assert!(anth_req.get("tool_choice").is_none());
+
+    // 3. Zero-arg tool call streams "{}" in OpenAI Chat and Responses
+    let mut chat_enc = oai.create_stream_encoder("gpt-4o");
+    let mut frames = Vec::new();
+    for ev in [
+        crate::protocol::ir::CanonicalStreamEvent::ToolCallStart {
+            index: 0,
+            id: "call_1".into(),
+            name: "ping".into(),
+        },
+        crate::protocol::ir::CanonicalStreamEvent::ToolCallEnd { index: 0 },
+        crate::protocol::ir::CanonicalStreamEvent::MessageEnd {
+            stop_reason: crate::protocol::ir::StopReason::ToolUse,
+            usage: None,
+        },
+    ] {
+        for f in chat_enc.encode_event(&ev) {
+            frames.push(String::from_utf8_lossy(&f).to_string());
+        }
+    }
+    let joined = frames.join("");
+    assert!(joined.contains(r#""arguments":"{}""#), "got: {}", joined);
+
+    // 4. OpenAI Responses coalesces reasoning + assistant message into single Assistant turn
+    let resp_codec = codec_for(WireProtocol::OpenAiResponses);
+    let decoded = resp_codec
+        .decode_request(&json!({
+            "model": "o3",
+            "input": [
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "thinking..."}]},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}
+            ]
+        }))
+        .unwrap();
+    assert_eq!(decoded.messages.len(), 1);
+    assert_eq!(decoded.messages[0].role, crate::protocol::ir::Role::Assistant);
+    assert_eq!(decoded.messages[0].content.len(), 2);
+
+    // 5. OpenAI Responses stream decoder extracts response.failed error from response.error.message
+    let mut r_dec = resp_codec.create_stream_decoder("o3");
+    let evs = r_dec.push_sse_event(
+        Some("response.failed"),
+        r#"{"type":"response.failed","response":{"error":{"message":"rate limit hit"}}}"#,
+    );
+    assert!(matches!(
+        evs.first(),
+        Some(crate::protocol::ir::CanonicalStreamEvent::Error { message }) if message == "rate limit hit"
+    ));
+    assert!(r_dec.finish().is_empty());
+}

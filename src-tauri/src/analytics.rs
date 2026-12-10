@@ -44,6 +44,7 @@ struct Agg {
     output: i64,
     cost: f64,
     cache_sum: f64,
+    cache_reqs: i64,
 }
 
 #[derive(Default)]
@@ -86,6 +87,7 @@ pub fn compute_analytics(
     let mut total_reqs = 0i64;
     let mut total_tokens = 0i64;
     let mut sum_cache = 0.0;
+    let mut total_cache_reqs = 0i64;
 
     let mut by_sub = MapAgg::default();
     let mut by_model = MapAgg::default();
@@ -93,14 +95,17 @@ pub fn compute_analytics(
     let mut by_hour: Vec<Agg> = vec![Agg::default(); 24];
 
     let today = chrono::Local::now();
-    let today_str = today.format("%Y-%m-%d").to_string();
-    let days: Option<i64> = match range {
+    let today_date = today.date_naive();
+    let today_str = today_date.format("%Y-%m-%d").to_string();
+    let days: Option<u64> = match range {
         "today" => Some(1),
         "all" => None,
-        other => Some(other.parse::<i64>().unwrap_or(30).max(1)),
+        other => Some(other.parse::<u64>().unwrap_or(30).clamp(1, 3650)),
     };
     let cutoff_str = days.map(|d| {
-        (today - chrono::Duration::days(d - 1))
+        today_date
+            .checked_sub_days(chrono::Days::new(d.saturating_sub(1)))
+            .unwrap_or(today_date)
             .format("%Y-%m-%d")
             .to_string()
     });
@@ -127,11 +132,17 @@ pub fn compute_analytics(
         let in_t = parse_tokens(row.get("input").and_then(|v| v.as_str()).unwrap_or(""));
         let out_t = parse_tokens(row.get("output").and_then(|v| v.as_str()).unwrap_or(""));
         let cpct = parse_num(row.get("cachePct").and_then(|v| v.as_str()).unwrap_or(""));
+        let is_err = row.get("isError").and_then(|v| v.as_bool()).unwrap_or(false)
+            || row.get("httpStatus").and_then(|v| v.as_i64()).unwrap_or(200) >= 400;
+        let counts_for_cache = !is_err && in_t > 0;
 
         total_reqs += 1;
         total_cost += cost;
         total_tokens += in_t + out_t;
-        sum_cache += cpct;
+        if counts_for_cache {
+            sum_cache += cpct;
+            total_cache_reqs += 1;
+        }
 
         let sub_name = {
             let n = row.get("sub").and_then(|v| v.as_str()).unwrap_or("");
@@ -147,7 +158,10 @@ pub fn compute_analytics(
             e.input += in_t;
             e.output += out_t;
             e.cost += cost;
-            e.cache_sum += cpct;
+            if counts_for_cache {
+                e.cache_sum += cpct;
+                e.cache_reqs += 1;
+            }
         }
         let model_name = {
             let n = row.get("model").and_then(|v| v.as_str()).unwrap_or("");
@@ -163,7 +177,10 @@ pub fn compute_analytics(
             e.input += in_t;
             e.output += out_t;
             e.cost += cost;
-            e.cache_sum += cpct;
+            if counts_for_cache {
+                e.cache_sum += cpct;
+                e.cache_reqs += 1;
+            }
         }
         if date == today_str {
             let time_str = row.get("time").and_then(|v| v.as_str()).unwrap_or("");
@@ -174,7 +191,10 @@ pub fn compute_analytics(
                     e.input += in_t;
                     e.output += out_t;
                     e.cost += cost;
-                    e.cache_sum += cpct;
+                    if counts_for_cache {
+                        e.cache_sum += cpct;
+                        e.cache_reqs += 1;
+                    }
                 }
             }
         }
@@ -184,7 +204,10 @@ pub fn compute_analytics(
             e.input += in_t;
             e.output += out_t;
             e.cost += cost;
-            e.cache_sum += cpct;
+            if counts_for_cache {
+                e.cache_sum += cpct;
+                e.cache_reqs += 1;
+            }
         }
     }
 
@@ -193,7 +216,7 @@ pub fn compute_analytics(
             "name": name,
             "requests": a.reqs,
             "tokens": format_tokens(a.input + a.output),
-            "cachePct": format!("{:.1}%", if a.reqs > 0 { a.cache_sum / a.reqs as f64 } else { 0.0 }),
+            "cachePct": format!("{:.1}%", if a.cache_reqs > 0 { a.cache_sum / a.cache_reqs as f64 } else { 0.0 }),
             "cost": format!("${:.4}", a.cost),
         })
     };
@@ -217,7 +240,9 @@ pub fn compute_analytics(
             labels.push(format!("{:02}:00", i));
             by_hour.get(i).cloned().unwrap_or_default()
         } else {
-            let d = today - chrono::Duration::days((bar_count - 1 - i) as i64);
+            let d = today_date
+                .checked_sub_days(chrono::Days::new((bar_count - 1 - i) as u64))
+                .unwrap_or(today_date);
             let iso = d.format("%Y-%m-%d").to_string();
             labels.push(d.format("%m/%d").to_string());
             by_date.0.get(&iso).cloned().unwrap_or_default()
@@ -230,8 +255,8 @@ pub fn compute_analytics(
                 (t as f64, format_tokens(t))
             }
             _ => {
-                let p = if a.reqs > 0 {
-                    a.cache_sum / a.reqs as f64
+                let p = if a.cache_reqs > 0 {
+                    a.cache_sum / a.cache_reqs as f64
                 } else {
                     0.0
                 };
@@ -263,7 +288,7 @@ pub fn compute_analytics(
         "totalCost": format!("${:.2}", total_cost),
         "totalRequests": total_reqs.to_string(),
         "totalTokens": format_tokens(total_tokens),
-        "avgCachePct": format!("{:.1}%", if total_reqs > 0 { sum_cache / total_reqs as f64 } else { 0.0 }),
+        "avgCachePct": format!("{:.1}%", if total_cache_reqs > 0 { sum_cache / total_cache_reqs as f64 } else { 0.0 }),
         "bySub": by_sub_list,
         "byModel": by_model_list,
         "bars": bars,
