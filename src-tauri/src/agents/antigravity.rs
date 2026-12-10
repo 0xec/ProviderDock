@@ -33,7 +33,7 @@ impl Agent for AntigravityAgent {
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {
-        WireProtocol::Gemini
+        WireProtocol::OpenAiChat
     }
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
@@ -88,13 +88,9 @@ impl Agent for AntigravityAgent {
         if !default_model_id.is_empty() {
             models_obj["defaultModelId"] = json!(default_model_id);
         }
-        // Antigravity 的模型发现只读取顶层 `models.list`（Tier 1 Inline），
-        // `gateway.models` 仅供网关路由自身使用。两处必须同步写入，
-        // 否则 Agent 界面只显示顶层段里的模型。
-        root["models"] = models_obj.clone();
         let is_proxy = plan.route_mode == "proxy";
         let gw_url = if is_proxy {
-            format!("http://127.0.0.1:{}/route/antigravity", plan.gateway_port)
+            format!("http://127.0.0.1:{}/route/antigravity/v1", plan.gateway_port)
         } else {
             match def_sub {
                 Some(s) => {
@@ -113,14 +109,15 @@ impl Agent for AntigravityAgent {
         } else {
             def_sub.map(|s| s.api_key.clone()).unwrap_or_default()
         };
-        let wire_protocol = if is_proxy { "genai" } else { "openai" };
         root["gateway"] = json!({
             "enabled": true,
             "url": gw_url,
             "apiKey": gw_key,
-            "wireProtocol": wire_protocol,
-            "models": models_obj
+            "wireProtocol": "openai"
         });
+        // Antigravity 的模型发现只读取顶层 `models.list`（Tier 1 Inline），
+        // `gateway.models` 仅供网关路由自身使用，两处同步写入。
+        root["models"] = models_obj;
         json_pretty(&root)
     }
 
@@ -143,6 +140,7 @@ impl Agent for AntigravityAgent {
             let mut root = read_jsonc_strict(&real)?;
             if let Some(obj) = root.as_object_mut() {
                 obj.remove("gateway");
+                obj.remove("models");
             }
             write_atomic(&real, json_pretty(&root).as_bytes())
                 .map_err(|e| format!("还原 Antigravity 配置失败：{}", e))

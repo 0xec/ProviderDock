@@ -3,9 +3,8 @@ use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+pub use crate::util::write_atomic;
 
 pub fn backup_file_path(agent_id: &str, real: &Path) -> PathBuf {
     let name = real
@@ -27,48 +26,6 @@ pub fn ensure_backup(agent_id: &str, real: &Path) {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::copy(real, &bak);
-}
-
-pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = real.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = real
-        .file_name()
-        .map(|f| f.to_string_lossy().to_string())
-        .unwrap_or_else(|| "config".to_string());
-    let tmp = real.with_file_name(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
-    fs::write(&tmp, bytes)?;
-    match fs::rename(&tmp, real) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // On Windows, rename fails if destination already exists; swap via backup file.
-            let bak = real.with_file_name(format!(
-                ".{}.{}.{}.swap",
-                file_name,
-                std::process::id(),
-                seq
-            ));
-            let moved_old = real.exists() && fs::rename(real, &bak).is_ok();
-            match fs::rename(&tmp, real) {
-                Ok(()) => {
-                    if moved_old {
-                        let _ = fs::remove_file(&bak);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    if moved_old {
-                        let _ = fs::rename(&bak, real);
-                    }
-                    let res = fs::write(real, bytes);
-                    let _ = fs::remove_file(&tmp);
-                    res.map_err(|_| e)
-                }
-            }
-        }
-    }
 }
 
 pub fn atomic_write(agent_id: &str, path_template: &str, content: &str) -> Result<(), String> {

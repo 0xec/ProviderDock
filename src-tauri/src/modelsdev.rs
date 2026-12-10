@@ -91,7 +91,7 @@ impl ModelsDev {
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if self.parse(&text) {
             let path = models_dev_cache_path();
-            let _ = crate::agents::config_io::write_atomic(&path, text.as_bytes());
+            let _ = crate::util::write_atomic(&path, text.as_bytes());
             if let Ok(mut guard) = self.last_updated.lock() {
                 *guard = Some(SystemTime::now());
             }
