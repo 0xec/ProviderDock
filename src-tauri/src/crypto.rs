@@ -7,24 +7,83 @@ use std::sync::OnceLock;
 
 static MASTER_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 
+fn write_master_key_atomic(key_path: &std::path::Path, hex: &str) -> std::io::Result<()> {
+    let tmp_path = key_path.with_file_name(format!(".master.key.{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        f.write_all(hex.as_bytes())?;
+        f.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp_path, hex.as_bytes())?;
+    }
+    match fs::rename(&tmp_path, key_path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
+}
+
 fn master_key() -> [u8; 32] {
     *MASTER_KEY.get_or_init(|| {
         let dir = app_dir();
         let _ = fs::create_dir_all(&dir);
         let key_path = dir.join(".master.key");
-        if let Ok(raw) = fs::read_to_string(&key_path) {
-            let raw = raw.trim();
-            if let Some(bytes) = decode_hex(raw) {
-                if bytes.len() == 32 {
-                    let mut out = [0u8; 32];
-                    out.copy_from_slice(&bytes);
-                    return out;
+        if key_path.exists() {
+            match fs::read_to_string(&key_path) {
+                Ok(raw) => {
+                    let raw = raw.trim();
+                    if let Some(bytes) = decode_hex(raw) {
+                        if bytes.len() == 32 {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                let _ = fs::set_permissions(
+                                    &key_path,
+                                    fs::Permissions::from_mode(0o600),
+                                );
+                            }
+                            let mut out = [0u8; 32];
+                            out.copy_from_slice(&bytes);
+                            return out;
+                        }
+                    }
+                    crate::logger::warn(
+                        "aisub.crypto",
+                        "检测到 .master.key 文件内容损坏，拒绝覆盖原文件以保护已存密钥",
+                    );
+                }
+                Err(e) => {
+                    crate::logger::warn(
+                        "aisub.crypto",
+                        &format!("读取 .master.key 失败（拒绝覆盖原文件）: {}", e),
+                    );
                 }
             }
+            // Never overwrite an existing .master.key on transient I/O or corruption errors.
+            let mut ephemeral = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut ephemeral);
+            return ephemeral;
         }
         let mut key = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut key);
-        let _ = fs::write(&key_path, to_hex(&key));
+        if let Err(e) = write_master_key_atomic(&key_path, &to_hex(&key)) {
+            crate::logger::warn(
+                "aisub.crypto",
+                &format!("写入 .master.key 失败: {}", e),
+            );
+        }
         key
     })
 }

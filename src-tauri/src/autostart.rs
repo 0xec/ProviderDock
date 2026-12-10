@@ -1,5 +1,14 @@
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::path::PathBuf;
+
+#[cfg(target_os = "macos")]
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
 
 /// Register or remove the app from the OS login-item list.
 /// Mirrors the "开机自动启动" switch in Settings.
@@ -34,9 +43,15 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Library/LaunchAgents/com.agent.provider.dock.plist");
         if !enabled {
+            if path.exists() {
+                let _ = std::process::Command::new("launchctl")
+                    .args(["unload", "-w", &path.to_string_lossy()])
+                    .status();
+            }
             let _ = std::fs::remove_file(&path);
             return Ok(());
         }
+        let escaped_exe = escape_xml(&exe.to_string_lossy());
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,15 +64,15 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
 </dict>
 </plist>
 "#,
-            exe.display()
+            escaped_exe
         );
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // Writing to ~/Library/LaunchAgents registers the agent for next login
+        // without calling `launchctl load -w`, which with RunAtLoad=true would
+        // immediately spawn a duplicate instance of ProviderDock.
         std::fs::write(&path, plist).map_err(|e| e.to_string())?;
-        let _ = std::process::Command::new("launchctl")
-            .args(["load", "-w", &path.to_string_lossy()])
-            .status();
         return Ok(());
     }
 
@@ -70,9 +85,13 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             let _ = std::fs::remove_file(&path);
             return Ok(());
         }
+        let quoted_exe = exe
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
         let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=ProviderDock\nExec={}\nX-GNOME-Autostart-enabled=true\n",
-            exe.display()
+            "[Desktop Entry]\nType=Application\nName=ProviderDock\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+            quoted_exe
         );
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
