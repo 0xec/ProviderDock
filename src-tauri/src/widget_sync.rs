@@ -31,10 +31,10 @@ pub fn sync_widget_state(app: &AppInner) {
     {
         let subs = subscriptions_model(app);
         let quota_display_mode =
-            crate::ops::get_setting(app, "quotaDisplayMode").unwrap_or_else(|| "used".to_string());
-        let widget_bar_width_style = crate::ops::get_setting(app, "widgetBarWidthStyle")
+            crate::window::get_setting(app, "quotaDisplayMode").unwrap_or_else(|| "used".to_string());
+        let widget_bar_width_style = crate::window::get_setting(app, "widgetBarWidthStyle")
             .unwrap_or_else(|| "fullWidth".to_string());
-        let widget_sub_order: Vec<String> = crate::ops::get_setting(app, "widgetSubOrder")
+        let widget_sub_order: Vec<String> = crate::window::get_setting(app, "widgetSubOrder")
             .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
             .unwrap_or_default();
         let mut items: Vec<Value> = Vec::new();
