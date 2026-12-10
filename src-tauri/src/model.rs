@@ -47,6 +47,7 @@ pub enum WireProtocol {
     OpenAiChat,
     OpenAiResponses,
     Anthropic,
+    Gemini,
 }
 
 impl WireProtocol {
@@ -55,6 +56,7 @@ impl WireProtocol {
             WireProtocol::OpenAiChat => "OpenAI Chat",
             WireProtocol::OpenAiResponses => "OpenAI Responses",
             WireProtocol::Anthropic => "Anthropic",
+            WireProtocol::Gemini => "Gemini",
         }
     }
 
@@ -63,6 +65,7 @@ impl WireProtocol {
             WireProtocol::OpenAiChat => "openai-completions",
             WireProtocol::OpenAiResponses => "openai-responses",
             WireProtocol::Anthropic => "anthropic-messages",
+            WireProtocol::Gemini => "gemini",
         }
     }
 
@@ -71,6 +74,13 @@ impl WireProtocol {
         let lower = raw.trim().to_lowercase();
         if lower.is_empty() {
             return None;
+        }
+        if lower == "gemini"
+            || lower == "genai"
+            || lower == "google-genai"
+            || lower.contains("gemini")
+        {
+            return Some(WireProtocol::Gemini);
         }
         if lower == "openai-responses" || lower == "responses" || lower.contains("responses") {
             return Some(WireProtocol::OpenAiResponses);
@@ -95,7 +105,14 @@ impl WireProtocol {
     /// Detect wire protocol from an HTTP request path.
     pub fn detect_from_path(path: &str) -> Option<Self> {
         let clean = path.split('?').next().unwrap_or(path);
-        if clean.ends_with("/messages") || clean.contains("/messages/") {
+        if clean.contains(":generateContent")
+            || clean.contains(":streamGenerateContent")
+            || clean.contains(":countTokens")
+            || clean.starts_with("/v1beta/models")
+            || clean.contains("/v1beta/models/")
+        {
+            Some(WireProtocol::Gemini)
+        } else if clean.ends_with("/messages") || clean.contains("/messages/") {
             Some(WireProtocol::Anthropic)
         } else if clean.ends_with("/responses") || clean.contains("/responses/") {
             Some(WireProtocol::OpenAiResponses)

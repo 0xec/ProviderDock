@@ -225,7 +225,7 @@ struct QuotaWidgetEntryView: View {
                 }
 
                 if let snap, !snap.windows.isEmpty {
-                    ForEach(snap.windows.prefix(3)) { win in
+                    ForEach(Array(snap.windows.prefix(3).enumerated()), id: \.offset) { _, win in
                         CompactWindowRow(window: win, accent: first.provider.accentColor)
                     }
                 } else {
@@ -381,9 +381,10 @@ struct AccountWidgetRow: View {
                         .font(.caption.bold().monospacedDigit())
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                } else if account.quotaMode == .balance || snapshot.windows.allSatisfy({ $0.usedPercent == nil }) {
+                } else if account.quotaMode == .balance && snapshot.windows.allSatisfy({ $0.usedPercent == nil })
+                    || snapshot.windows.allSatisfy({ $0.usedPercent == nil }) {
                     HStack(spacing: 10) {
-                        ForEach(snapshot.windows.prefix(3)) { win in
+                        ForEach(Array(snapshot.windows.prefix(3).enumerated()), id: \.offset) { _, win in
                             VStack(alignment: .trailing, spacing: 1) {
                                 Text(win.remainingText)
                                     .font(.subheadline.bold().monospacedDigit())
@@ -408,7 +409,7 @@ struct AccountWidgetRow: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 0)
                         }
-                        ForEach(visibleWindows) { win in
+                        ForEach(Array(visibleWindows.enumerated()), id: \.offset) { _, win in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 2) {
                                     Text(win.label)
@@ -427,11 +428,19 @@ struct AccountWidgetRow: View {
                                 }
                                 // 进度条下方始终保留一行高度，即使无重置信息也渲染空行
                                 if showDetail, let reset = win.resetDate {
-                                    Text(widgetResetText(reset))
-                                        .font(.system(size: 8.5).monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                    if reset > Date() {
+                                        (Text(reset, style: .relative) + Text(String(localized: "重置")))
+                                            .font(.system(size: 8.5).monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                    } else {
+                                        Text(String(localized: "即将重置"))
+                                            .font(.system(size: 8.5).monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                    }
                                 } else if showDetail, let detail = win.detailText, !detail.isEmpty {
                                     Text(detail)
                                         .font(.system(size: 8.5).monospacedDigit())

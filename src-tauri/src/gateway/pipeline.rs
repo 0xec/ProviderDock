@@ -58,12 +58,22 @@ pub async fn handle_request(
     }
 
     // 3. Parse JSON body and resolve Subscription + Provider route.
-    let mut req_json: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
-    let incoming_model = req_json
+    let has_body = !req.body.is_empty();
+    let mut req_json: Value = if has_body {
+        serde_json::from_slice(&req.body).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let mut incoming_model = req_json
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if incoming_model.is_empty() {
+        if let Some(m) = extract_model_from_gemini_path(&upstream_suffix) {
+            incoming_model = m;
+        }
+    }
 
     let route = resolve_route(&subs, &plans, agent.as_ref(), &agent_id, &incoming_model);
     let model_id = if route.model_id.is_empty() {
@@ -96,14 +106,20 @@ pub async fn handle_request(
     let upstream_codec = codec_for(upstream_protocol);
     let needs_translation = incoming_protocol != upstream_protocol && req_json.is_object();
 
+    let mut ingress_modified = false;
     if req_json.is_object() {
+        let before = req_json.clone();
         agent.on_ingress_request(&mut req_json, incoming_protocol);
+        ingress_modified = req_json != before;
     }
 
     let req_is_stream = req_json
         .get("stream")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or_else(|| {
+            let clean = upstream_suffix.split('?').next().unwrap_or(&upstream_suffix);
+            clean.contains(":streamGenerateContent")
+        });
     let default_max_out = if route.model_spec.max_output_tokens_k > 0 {
         Some(route.model_spec.max_output_tokens_k as i64 * 1000)
     } else {
@@ -118,6 +134,9 @@ pub async fn handle_request(
             Ok(mut canonical) => {
                 if !model_id.is_empty() {
                     canonical.model = model_id.clone();
+                }
+                if !canonical.stream && req_is_stream {
+                    canonical.stream = true;
                 }
                 if canonical.max_output_tokens.is_none() {
                     canonical.max_output_tokens = default_max_out;
@@ -153,7 +172,8 @@ pub async fn handle_request(
             }
         }
     } else if req_json.is_object()
-        && incoming_codec.patch_passthrough_request(&mut req_json, &model_id, default_max_out)
+        && (incoming_codec.patch_passthrough_request(&mut req_json, &model_id, default_max_out)
+            || ingress_modified)
     {
         serde_json::to_vec(&req_json).unwrap_or_else(|_| req.body.clone())
     } else {
@@ -236,9 +256,15 @@ pub async fn handle_request(
         .unwrap_or("application/json")
         .to_string();
 
-    let looks_stream = req_is_stream
-        || content_type.contains("event-stream")
-        || content_type.contains("text/stream");
+    let ct_lower = content_type.to_lowercase();
+    let is_sse_content_type =
+        ct_lower.contains("event-stream") || ct_lower.contains("text/stream");
+    let is_json_content_type = ct_lower.contains("application/json");
+    let looks_stream = if is_json_content_type && !is_sse_content_type {
+        false
+    } else {
+        req_is_stream || is_sse_content_type
+    };
 
     // 8a. Cross-protocol streaming: UpstreamCodec::StreamDecoder -> CanonicalStreamEvent -> IncomingCodec::StreamEncoder
     if needs_translation && !is_http_error && looks_stream {
@@ -249,16 +275,23 @@ pub async fn handle_request(
         let mut encoder = incoming_codec.create_stream_encoder(&model_id);
         let mut stream = resp.bytes_stream();
         let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
         let mut captured_usage = Usage::default();
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
 
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
             };
             if ttft_ms < 0 {
                 ttft_ms = start.elapsed().as_millis() as i64;
             }
+            chunk_count += 1;
             raw_acc.extend_from_slice(&chunk);
             if !headers_sent {
                 headers_sent = true;
@@ -268,38 +301,80 @@ pub async fn handle_request(
                 for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
                     capture_stream_usage(&canonical_ev, &mut captured_usage);
                     for frame in encoder.encode_event(&canonical_ev) {
-                        write_chunk(&mut socket, &frame).await;
+                        if !write_chunk(&mut socket, &frame).await {
+                            client_disconnected = true;
+                            break;
+                        }
+                    }
+                    if client_disconnected {
+                        break;
                     }
                 }
-            }
-            let _ = socket.flush().await;
-        }
-
-        if !headers_sent {
-            write_chunked_head(&mut socket, status, "text/event-stream").await;
-        }
-        for (ev_name, data) in sse_parser.flush() {
-            for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
-                capture_stream_usage(&canonical_ev, &mut captured_usage);
-                for frame in encoder.encode_event(&canonical_ev) {
-                    write_chunk(&mut socket, &frame).await;
+                if client_disconnected {
+                    break;
                 }
             }
-        }
-        for canonical_ev in decoder.finish() {
-            capture_stream_usage(&canonical_ev, &mut captured_usage);
-            for frame in encoder.encode_event(&canonical_ev) {
-                write_chunk(&mut socket, &frame).await;
+            if client_disconnected {
+                break;
+            }
+            if socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
             }
         }
-        for frame in encoder.finish() {
-            write_chunk(&mut socket, &frame).await;
+
+        if !client_disconnected {
+            if let Some(ref err_msg) = stream_err {
+                if !headers_sent {
+                    let err_body = incoming_codec.encode_error(502, err_msg);
+                    write_simple(
+                        &mut socket,
+                        502,
+                        &serde_json::to_vec(&err_body).unwrap_or_default(),
+                        "application/json",
+                    )
+                    .await;
+                } else {
+                    for frame in encoder.encode_event(&CanonicalStreamEvent::Error {
+                        message: err_msg.clone(),
+                    }) {
+                        let _ = write_chunk(&mut socket, &frame).await;
+                    }
+                    // Close socket abruptly without clean 0-chunk so client detects truncation.
+                    let _ = socket.shutdown().await;
+                }
+            } else {
+                if !headers_sent {
+                    write_chunked_head(&mut socket, status, "text/event-stream").await;
+                }
+                for (ev_name, data) in sse_parser.flush() {
+                    for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                        capture_stream_usage(&canonical_ev, &mut captured_usage);
+                        for frame in encoder.encode_event(&canonical_ev) {
+                            let _ = write_chunk(&mut socket, &frame).await;
+                        }
+                    }
+                }
+                for canonical_ev in decoder.finish() {
+                    capture_stream_usage(&canonical_ev, &mut captured_usage);
+                    for frame in encoder.encode_event(&canonical_ev) {
+                        let _ = write_chunk(&mut socket, &frame).await;
+                    }
+                }
+                for frame in encoder.finish() {
+                    let _ = write_chunk(&mut socket, &frame).await;
+                }
+                finish_chunked(&mut socket).await;
+            }
         }
-        finish_chunked(&mut socket).await;
 
         let vendor_extractor = |u: &Value| provider.extract_vendor_cost(u);
         let fallback_usage = protocol::extract_usage_with_vendor(&raw_acc, Some(&vendor_extractor));
         captured_usage.merge_usage(&fallback_usage);
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
         record_usage(
             &app,
             &models_dev,
@@ -307,19 +382,20 @@ pub async fn handle_request(
             &model_id,
             &incoming_model,
             captured_usage,
-            status,
-            false,
+            log_status,
+            log_is_err,
             start,
             ttft_ms,
             true,
-            String::new(),
+            chunk_count,
+            log_err_body,
         );
         return;
     }
 
     // 8b. Same-protocol streaming passthrough (zero loss, zero re-encoding)
     if looks_stream && !is_http_error {
-        let resp_ct = if content_type.contains("event-stream") {
+        let resp_ct = if is_sse_content_type {
             "text/event-stream"
         } else {
             "application/json"
@@ -328,22 +404,42 @@ pub async fn handle_request(
         let mut stream = resp.bytes_stream();
         let mut acc = Vec::new();
         let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
             };
             if ttft_ms < 0 {
                 ttft_ms = start.elapsed().as_millis() as i64;
             }
+            chunk_count += 1;
             acc.extend_from_slice(&chunk);
-            write_chunk(&mut socket, &chunk).await;
-            let _ = socket.flush().await;
+            if !write_chunk(&mut socket, &chunk).await || socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
+            }
         }
-        finish_chunked(&mut socket).await;
+        if !client_disconnected {
+            if stream_err.is_some() {
+                // Close abruptly without terminal 0-chunk so client detects premature EOF.
+                let _ = socket.shutdown().await;
+            } else {
+                finish_chunked(&mut socket).await;
+            }
+        }
 
         let vendor_extractor = |u: &Value| provider.extract_vendor_cost(u);
         let usage = protocol::extract_usage_with_vendor(&acc, Some(&vendor_extractor));
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
         record_usage(
             &app,
             &models_dev,
@@ -351,12 +447,13 @@ pub async fn handle_request(
             &model_id,
             &incoming_model,
             usage,
-            status,
-            false,
+            log_status,
+            log_is_err,
             start,
             ttft_ms,
             true,
-            String::new(),
+            chunk_count,
+            log_err_body,
         );
         return;
     }
@@ -410,6 +507,7 @@ pub async fn handle_request(
         start,
         total_ms,
         false,
+        0,
         error_body,
     );
 }
@@ -482,9 +580,46 @@ fn format_error_body(raw: &[u8]) -> String {
         return serde_json::to_string_pretty(&v).unwrap_or(trimmed);
     }
     if trimmed.len() > 16384 {
-        return format!("{}\n... [truncated]", &trimmed[..16384]);
+        let mut end = 16384;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        return format!("{}\n... [truncated]", &trimmed[..end]);
     }
     trimmed
+}
+
+/// Compute output tokens/sec.
+///
+/// For streaming responses, subtract TTFT only when multiple chunks arrived and
+/// the post-TTFT window is at least 100ms; otherwise the stream was likely buffered
+/// upstream or delivered in a single burst, so fall back to `total_ms`.
+fn compute_tps(
+    output_tokens: i64,
+    total_ms: i64,
+    ttft_ms: i64,
+    is_stream: bool,
+    chunk_count: usize,
+) -> Option<i64> {
+    if output_tokens <= 0 {
+        return Some(0);
+    }
+    let total_ms = total_ms.max(1);
+    let effective_ms = if is_stream && chunk_count > 1 && ttft_ms >= 0 && total_ms > ttft_ms {
+        let gen_ms = total_ms - ttft_ms;
+        if gen_ms >= 100 {
+            gen_ms
+        } else {
+            total_ms
+        }
+    } else {
+        total_ms
+    };
+    if effective_ms < 50 && output_tokens > 50 {
+        return None;
+    }
+    let gen_sec = (effective_ms as f64 / 1000.0).max(0.05);
+    Some((output_tokens as f64 / gen_sec).round() as i64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -500,20 +635,12 @@ fn record_usage(
     start: Instant,
     ttft_ms: i64,
     is_stream: bool,
+    chunk_count: usize,
     error_body: String,
 ) {
     let total_ms = (start.elapsed().as_millis() as i64).max(1);
     let ttft = if ttft_ms >= 0 { ttft_ms } else { total_ms };
-    let gen_sec = if is_stream {
-        ((total_ms - if ttft_ms >= 0 { ttft_ms } else { 0 }) as f64 / 1000.0).max(0.1)
-    } else {
-        (total_ms as f64 / 1000.0).max(0.1)
-    };
-    let tps = if usage.output_tokens > 0 {
-        (usage.output_tokens as f64 / gen_sec).round() as i64
-    } else {
-        0
-    };
+    let tps = compute_tps(usage.output_tokens, total_ms, ttft_ms, is_stream, chunk_count);
     let total_input = protocol::total_input_tokens(&usage);
     let hit_pct = protocol::cache_hit_percent(&usage);
 
@@ -573,8 +700,10 @@ fn record_usage(
             .unwrap_or_default();
         let speed = if is_http_error {
             "—".to_string()
-        } else {
+        } else if let Some(tps) = tps {
             format!("≈{} tok/s", tps)
+        } else {
+            "—".to_string()
         };
         let entry = json!({
             "date": now.format("%Y-%m-%d").to_string(),
@@ -609,4 +738,55 @@ fn record_usage(
             is_http_error
         ),
     );
+}
+
+fn extract_model_from_gemini_path(path: &str) -> Option<String> {
+    let clean = path.split('?').next().unwrap_or(path);
+    let idx = clean.find("/models/")?;
+    let rest = &clean[idx + "/models/".len()..];
+    let segment = rest.split('/').next().unwrap_or("");
+    let model = segment.split(':').next().unwrap_or("").trim();
+    if model.is_empty() {
+        None
+    } else {
+        Some(model.replace("%2F", "/").replace("%2f", "/"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_tps;
+
+    #[test]
+    fn normal_streaming_subtracts_ttft() {
+        // 5.2s total, 1.2s TTFT => 4.0s generation => 200 / 4.0 = 50 tok/s
+        assert_eq!(compute_tps(200, 5200, 1200, true, 40), Some(50));
+    }
+
+    #[test]
+    fn single_chunk_streaming_falls_back_to_total_ms() {
+        // Upstream buffered whole SSE into 1 chunk: 8.0s total, 7.995s TTFT => use 8.0s => 150 tok/s
+        assert_eq!(compute_tps(1200, 8000, 7995, true, 1), Some(150));
+    }
+
+    #[test]
+    fn burst_multi_chunk_streaming_falls_back_to_total_ms() {
+        // Multiple chunks flushed within 10ms after 8s wait => use 8.0s => 150 tok/s
+        assert_eq!(compute_tps(1200, 8000, 7990, true, 3), Some(150));
+    }
+
+    #[test]
+    fn non_streaming_uses_total_ms() {
+        assert_eq!(compute_tps(400, 4000, 4000, false, 0), Some(100));
+    }
+
+    #[test]
+    fn instant_cached_response_returns_none() {
+        assert_eq!(compute_tps(1500, 10, 10, false, 0), None);
+    }
+
+    #[test]
+    fn zero_output_tokens_returns_zero() {
+        assert_eq!(compute_tps(0, 1000, 500, true, 1), Some(0));
+    }
 }

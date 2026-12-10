@@ -9,15 +9,34 @@ pub struct ClaudeDesktopAgent;
 
 fn claude_desktop_dir(third_party: bool) -> PathBuf {
     let base = if cfg!(windows) {
-        std::env::var("LOCALAPPDATA")
+        std::env::var("APPDATA")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| dirs::home_dir().unwrap_or_default().join("AppData/Local"))
-    } else {
+            .or_else(|_| dirs::config_dir().ok_or(()))
+            .unwrap_or_else(|_| dirs::home_dir().unwrap_or_default().join("AppData/Roaming"))
+    } else if cfg!(target_os = "macos") {
         dirs::home_dir()
             .unwrap_or_default()
             .join("Library/Application Support")
+    } else {
+        dirs::config_dir()
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config"))
     };
     base.join(if third_party { "Claude-3p" } else { "Claude" })
+}
+
+fn is_third_party_mode() -> bool {
+    let main_cfg = claude_desktop_dir(false).join("claude_desktop_config.json");
+    let p3p = claude_desktop_dir(true).join("claude_desktop_config.json");
+    if !p3p.exists() {
+        return false;
+    }
+    if main_cfg.exists() {
+        let root = read_jsonc(&main_cfg);
+        if let Some(mode) = root.get("deploymentMode").and_then(|v| v.as_str()) {
+            return mode == "3p";
+        }
+    }
+    true
 }
 
 fn profile_id() -> &'static str {
@@ -37,10 +56,7 @@ fn meta_path() -> PathBuf {
 }
 
 fn write_deployment_mode(backup_key: &str, path: &Path, mode: &str) -> Result<(), String> {
-    let mut root = read_jsonc(path);
-    if !root.is_object() {
-        root = json!({});
-    }
+    let mut root = read_jsonc_strict(path)?;
     if let Some(obj) = root.as_object_mut() {
         obj.remove("_aiSubSwitch");
         obj.insert("deploymentMode".into(), json!(mode));
@@ -175,10 +191,7 @@ impl Agent for ClaudeDesktopAgent {
             write_deployment_mode(&key, &path, "3p")?;
         }
         let mp = meta_path();
-        let mut meta = read_jsonc(&mp);
-        if !meta.is_object() {
-            meta = json!({});
-        }
+        let mut meta = read_jsonc_strict(&mp)?;
         let mut entries = meta
             .get("entries")
             .and_then(|v| v.as_array())
@@ -205,6 +218,7 @@ impl Agent for ClaudeDesktopAgent {
             .map_err(|e| format!("原子写入失败：{} ({})", mp.display(), e))?;
 
         let profile = profile_path();
+        let _ = read_jsonc_strict(&profile)?;
         if let Some(parent) = profile.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -215,18 +229,17 @@ impl Agent for ClaudeDesktopAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
+        let p_main = claude_desktop_dir(false).join("claude_desktop_config.json");
+        let p_3p = claude_desktop_dir(true).join("claude_desktop_config.json");
+        let _ = remove_owned_mcp_entries("claude-desktop", &p_main.to_string_lossy(), "mcpServers");
+        let _ = remove_owned_mcp_entries("claude-desktop", &p_3p.to_string_lossy(), "mcpServers");
+        let _ = remove_owned_mcp_entries("claude-desktop_3p", &p_3p.to_string_lossy(), "mcpServers");
         for (key, path) in [
-            (
-                "claude-desktop_main".to_string(),
-                claude_desktop_dir(false).join("claude_desktop_config.json"),
-            ),
-            (
-                "claude-desktop_main3p".to_string(),
-                claude_desktop_dir(true).join("claude_desktop_config.json"),
-            ),
+            ("claude-desktop_main", p_main),
+            ("claude-desktop_main3p", p_3p),
         ] {
-            if backup_file_path(&key, &path).exists() {
-                let bytes = fs::read(backup_file_path(&key, &path)).map_err(|e| e.to_string())?;
+            if backup_file_path(key, &path).exists() {
+                let bytes = fs::read(backup_file_path(key, &path)).map_err(|e| e.to_string())?;
                 let _ = write_atomic(&path, &bytes);
             } else if path.exists() {
                 let mut root = read_jsonc(&path);
@@ -237,7 +250,11 @@ impl Agent for ClaudeDesktopAgent {
             }
         }
         let mp = meta_path();
-        if mp.exists() {
+        if backup_file_path("claude-desktop_meta", &mp).exists() {
+            let bytes = fs::read(backup_file_path("claude-desktop_meta", &mp))
+                .map_err(|e| e.to_string())?;
+            let _ = write_atomic(&mp, &bytes);
+        } else if mp.exists() {
             let mut meta = read_jsonc(&mp);
             if let Some(entries) = meta.get("entries").and_then(|v| v.as_array()).cloned() {
                 let remaining: Vec<Value> = entries
@@ -265,39 +282,26 @@ impl Agent for ClaudeDesktopAgent {
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        let p3p = claude_desktop_dir(true).join("claude_desktop_config.json");
-        if p3p.exists() {
-            merge_json_mcp_and_write_preserving(
-                "claude-desktop_3p",
-                &p3p.to_string_lossy(),
-                "mcpServers",
-                servers,
-                false,
-            )
+        let target = if is_third_party_mode() {
+            claude_desktop_dir(true).join("claude_desktop_config.json")
         } else {
-            merge_json_mcp_and_write_preserving(
-                "claude-desktop",
-                &claude_desktop_dir(false)
-                    .join("claude_desktop_config.json")
-                    .to_string_lossy(),
-                "mcpServers",
-                servers,
-                false,
-            )
-        }
+            claude_desktop_dir(false).join("claude_desktop_config.json")
+        };
+        merge_json_mcp_and_write_preserving(
+            "claude-desktop",
+            &target.to_string_lossy(),
+            "mcpServers",
+            servers,
+            false,
+        )
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        let p3p = claude_desktop_dir(true).join("claude_desktop_config.json");
-        if p3p.exists() {
-            read_json_mcp(&p3p.to_string_lossy(), "mcpServers")
+        let target = if is_third_party_mode() {
+            claude_desktop_dir(true).join("claude_desktop_config.json")
         } else {
-            read_json_mcp(
-                &claude_desktop_dir(false)
-                    .join("claude_desktop_config.json")
-                    .to_string_lossy(),
-                "mcpServers",
-            )
-        }
+            claude_desktop_dir(false).join("claude_desktop_config.json")
+        };
+        read_json_mcp(&target.to_string_lossy(), "mcpServers")
     }
 }
