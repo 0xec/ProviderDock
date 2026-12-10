@@ -58,20 +58,35 @@ public final class SharedStore: @unchecked Sendable {
     }
 
     public func saveSnapshot(_ snapshot: QuotaSnapshot) {
-        var all = loadSnapshots()
+        lock.lock()
+        var all: [UUID: QuotaSnapshot]
+        if let data = defaults.data(forKey: snapshotsKey),
+           let decoded = try? JSONDecoder().decode([UUID: QuotaSnapshot].self, from: data) {
+            all = decoded
+        } else {
+            all = [:]
+        }
         all[snapshot.accountId] = snapshot
-        saveSnapshots(all)
+        if let data = try? JSONEncoder().encode(all) {
+            defaults.set(data, forKey: snapshotsKey)
+        }
+        lock.unlock()
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     // MARK: - Refresh Interval
 
     public var refreshIntervalMinutes: Int {
         get {
+            lock.lock()
+            defer { lock.unlock() }
             let val = defaults.integer(forKey: refreshIntervalKey)
             return val > 0 ? val : 15
         }
         set {
-            defaults.set(max(5, newValue), forKey: refreshIntervalKey)
+            lock.lock()
+            defaults.set(max(1, newValue), forKey: refreshIntervalKey)
+            lock.unlock()
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
@@ -152,6 +167,9 @@ public final class SharedStore: @unchecked Sendable {
         var snapshots: [UUID: QuotaSnapshot] = [:]
 
         for (index, item) in payload.items.enumerated() {
+            if item.quotaMode == "none" {
+                continue
+            }
             let uuid = deterministicUUID(for: item.id)
             let provider = mapProvider(item.providerId)
             let quotaMode: QuotaMode = {
