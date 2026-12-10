@@ -1499,3 +1499,4 @@ fn regression_protocol_translation_edge_cases() {
     ));
     assert!(r_dec.finish().is_empty());
 }
+
