@@ -381,11 +381,12 @@ impl Agent for CodexAgent {
                 .unwrap_or(200000);
             m["slug"] = json!(b.model_id);
             m["display_name"] = json!(match sub {
-                Some(s) => format!("{} ({})", b.model_id, s.name),
+                // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
+                Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
                 None => b.model_id.clone(),
             });
             m["description"] = json!(match sub {
-                Some(s) => format!("{} · {}", s.name, b.model_id),
+                Some(s) => format!("{} · {}", s.name, spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str())),
                 None => b.model_id.clone(),
             });
             m["context_window"] = json!(ctx_win);
