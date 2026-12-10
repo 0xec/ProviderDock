@@ -17,7 +17,7 @@ import {
 import { HolderOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api } from "../api";
-import { accentPalette, notifyThemeChanged } from "../theme";
+import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../ui";
 
 const { Sider, Content } = Layout;
@@ -68,10 +68,22 @@ function SettingRow({
 }
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
-  const { settings, agents, subscriptions, run, reload } = useApp();
+  const { settings, agents, subscriptions, run, reload, toast } = useApp();
   const { token } = theme.useToken();
   const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
-  const [port, setPort] = useState(settings.gatewayPort ?? 18080);
+  const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
+
+  useEffect(() => {
+    if (settings.settingsCategory !== undefined) {
+      setCategory(String(settings.settingsCategory));
+    }
+  }, [settings.settingsCategory]);
+
+  useEffect(() => {
+    if (settings.gatewayPort !== undefined) {
+      setPort(settings.gatewayPort);
+    }
+  }, [settings.gatewayPort]);
 
   // Drag-and-drop reorder state for widget subscription order (mirrors AgentsPage).
   const [draggingIdx, setDraggingIdx] = useState(-1);
@@ -105,14 +117,27 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     next.splice(to, 0, moved);
     const nextIds = next.map((s) => s.id);
     setOptimisticOrder(nextIds);
-    await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+    const ok = await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+    if (!ok) {
+      setOptimisticOrder(null);
+    }
   };
 
-  const saveSetting = async (key: string, value: string) => {
-    await api.setSetting(key, value);
-    await reload();
-    if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
-      notifyThemeChanged();
+  const saveSetting = async (key: string, value: string): Promise<boolean> => {
+    try {
+      const msg = await api.setSetting(key, value);
+      if (msg) toast(msg);
+      await reload();
+      if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
+        notifyThemeChanged();
+      }
+      if (key === "winWidgetMode") {
+        notifyWidgetModeChanged();
+      }
+      return !msg || !msg.startsWith("⚠");
+    } catch (e) {
+      toast(`⚠ 保存设置失败: ${String(e)}`);
+      return false;
     }
   };
 
@@ -176,14 +201,27 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             </SettingRow>
             <SettingRow label="全局强调色">
               <Space>
-                {accentPalette().map((c) => (
-                  <ColorPicker
-                    key={c}
-                    value={c}
-                    size="small"
-                    onChangeComplete={() => saveSetting("customAccent", c)}
-                  />
-                ))}
+                {accentPalette().map((c) => {
+                  const active = (settings.customAccent || "").toLowerCase() === c.toLowerCase();
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`强调色 ${c}`}
+                      onClick={() => saveSetting("customAccent", c)}
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 6,
+                        background: c,
+                        border: active ? `2px solid ${token.colorText}` : `1px solid ${token.colorBorder}`,
+                        cursor: "pointer",
+                        padding: 0,
+                        boxShadow: active ? `0 0 0 2px ${token.colorBgContainer} inset` : undefined,
+                      }}
+                    />
+                  );
+                })}
                 <ColorPicker
                   value={settings.customAccent || undefined}
                   onChangeComplete={(c) => saveSetting("customAccent", c.toHexString())}
@@ -227,10 +265,21 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 <InputNumber
                   min={1024}
                   max={65535}
+                  precision={0}
                   value={port}
-                  onChange={(v) => setPort(Number(v))}
+                  onChange={(v) => setPort(typeof v === "number" && Number.isFinite(v) ? v : null)}
                 />
-                <Button onClick={() => run(() => api.setGatewayPort(port))}>保存端口</Button>
+                <Button
+                  onClick={() => {
+                    if (port === null || !Number.isInteger(port) || port < 1024 || port > 65535) {
+                      toast("⚠ 端口需为 1024–65535 之间的整数");
+                      return;
+                    }
+                    run(() => api.setGatewayPort(port));
+                  }}
+                >
+                  保存端口
+                </Button>
               </Space>
             </SettingRow>
             <SettingRow label="随应用自动启动">
@@ -330,6 +379,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                         onMouseDown={(e) => {
                           if (e.button !== 0 || orderedWidgetSubs.length < 2) return;
                           e.preventDefault();
+                          dragCleanup.current?.();
                           const startY = e.clientY;
                           let active = false;
                           const count = orderedWidgetSubs.length;
@@ -362,9 +412,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                             }
                           };
 
-                          const finish = () => {
+                          const teardown = (commit: boolean) => {
                             window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", finish);
+                            window.removeEventListener("mouseup", onUp);
                             dragCleanup.current = null;
                             if (active) {
                               const from = dragFrom.current;
@@ -373,15 +423,16 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                               setDragOverIdx(-1);
                               dragFrom.current = -1;
                               dragOver.current = -1;
-                              if (from >= 0 && to >= 0 && from !== to) {
+                              if (commit && from >= 0 && to >= 0 && from !== to) {
                                 void moveWidgetSub(from, to);
                               }
                             }
                           };
+                          const onUp = () => teardown(true);
 
-                          dragCleanup.current = finish;
+                          dragCleanup.current = () => teardown(false);
                           window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", finish);
+                          window.addEventListener("mouseup", onUp);
                         }}
                         style={{
                           cursor: draggingIdx >= 0 ? "grabbing" : "grab",
@@ -409,7 +460,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                             <Text>{s.name}</Text>
                             <Tag style={{ marginInlineEnd: 0 }}>{s.providerId}</Tag>
                             <Tag color="default" style={{ marginInlineEnd: 0 }}>
-                              {s.quotaMode === "balance" ? "余额" : "窗口"}
+                              {s.quotaMode === "balance" ? "余额" : s.quotaMode === "none" ? "无额度" : "窗口"}
                             </Tag>
                           </Space>
                         </List.Item>
