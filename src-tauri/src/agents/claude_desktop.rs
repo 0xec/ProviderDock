@@ -152,7 +152,8 @@ impl Agent for ClaudeDesktopAgent {
             let mut m = json!({
                 "name": self.public_model_id(i, &b.model_id),
                 "labelOverride": match sub {
-                    Some(s) => format!("{} / {}", s.name, b.model_id),
+                    // 展示统一用模型显示名称（未设置时回退模型 ID）。
+                    Some(s) => format!("{} / {}", s.name, spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str())),
                     None => b.model_id.clone(),
                 },
             });

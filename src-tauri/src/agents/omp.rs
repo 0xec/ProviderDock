@@ -185,7 +185,8 @@ impl Agent for OmpAgent {
                 let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
                 let label = match sub {
-                    Some(s) => format!("{} ({})", b.model_id, s.name),
+                    // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
+                    Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
                     None => b.model_id.clone(),
                 };
                 let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {

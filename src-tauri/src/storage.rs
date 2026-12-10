@@ -554,6 +554,9 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
                         .collect()
                 })
                 .unwrap_or_default();
+            // 加载用户自定义的显示名称；缺失/为空时保持空字符串，
+            // 展示时由 display_name_for_user() 回退为模型 ID。
+            m.display_name = v["displayName"].as_str().unwrap_or_default().to_string();
             m
         })
         .collect()
