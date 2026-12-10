@@ -449,7 +449,7 @@ export default function AgentsPage({
                           <Space size={6}>
                             <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
                             <Tag style={{ marginInlineEnd: 0 }}>{b.subName}</Tag>
-                            <Text code style={{ fontSize: 12 }}>{b.modelId}</Text>
+                            <Text style={{ fontSize: 12 }}>{b.modelDisplayName || b.modelId}</Text>
                             {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
                           </Space>
                         </List.Item>
@@ -576,7 +576,7 @@ function SubRow({
     key: m.id,
     label: (
       <Checkbox checked={bound.includes(m.id)} onChange={() => onToggle(m.id)}>
-        <Text code>{m.id}</Text>
+        <Text>{m.displayName || m.id}</Text>
       </Checkbox>
     ),
   }));
@@ -596,7 +596,7 @@ function SubRow({
             {bound.length > 0
               ? sub.models
                   .filter((m) => bound.includes(m.id))
-                  .map((m) => m.id)
+                  .map((m) => m.displayName || m.id)
                   .join(" · ")
               : sub.isNoQuota
               ? "自定义接口 · 尚未选择模型"

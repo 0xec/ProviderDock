@@ -167,6 +167,11 @@ pub fn toggle_model_binding(
     if !plan.enabled {
         return Ok(String::new());
     }
+    // toast 统一展示显示名称，内部仍按模型 ID 匹配。
+    let shown = app
+        .find_sub(sub_id)
+        .and_then(|s| s.models.iter().find(|m| m.id == model_id).map(|m| m.display_name_for_user().to_string()))
+        .unwrap_or_else(|| model_id.to_string());
     let pos = plan
         .bindings
         .iter()
@@ -193,9 +198,9 @@ pub fn toggle_model_binding(
         return Ok(e);
     }
     Ok(if is_remove {
-        format!("已移除 {} 并写入配置", model_id)
+        format!("已移除 {} 并写入配置", shown)
     } else {
-        format!("✓ 已启用 {} 并写入配置", model_id)
+        format!("✓ 已启用 {} 并写入配置", shown)
     })
 }
 
@@ -292,7 +297,11 @@ pub fn set_default_model(
     if let Err(e) = setup_copy(app, agent_id, &plan) {
         return Ok(e);
     }
-    Ok(format!("★ 默认主模型已设为 {} 并写入配置", model_id))
+    let shown = app
+        .find_sub(sub_id)
+        .and_then(|s| s.models.iter().find(|m| m.id == model_id).map(|m| m.display_name_for_user().to_string()))
+        .unwrap_or_else(|| model_id.to_string());
+    Ok(format!("★ 默认主模型已设为 {} 并写入配置", shown))
 }
 
 pub fn preview_agent_config(app: &AppState, agent_id: &str) -> String {
@@ -377,6 +386,21 @@ pub fn update_model_limits(
         m.max_output_tokens_k = out_k;
         update_sub(app, &sub);
         return with_refreshed_agents(app, format!("✓ 已更新 {} 上下文/输出上限", model_id));
+    }
+    String::new()
+}
+
+/// 更新模型的显示名称（空字符串表示恢复为默认，即回退展示模型 ID）。
+pub fn update_model_display_name(app: &AppState, sub_id: &str, model_id: &str, display_name: &str) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        m.display_name = display_name.trim().to_string();
+        let shown = if m.display_name.is_empty() { model_id.to_string() } else { m.display_name.clone() };
+        update_sub(app, &sub);
+        return with_refreshed_agents(app, format!("✓ 已更新 {} 显示名称", shown));
     }
     String::new()
 }
@@ -1124,7 +1148,11 @@ pub fn set_setting(app: &AppState, key: &str, value: &str) {
     if let Ok(db) = app.db.lock() {
         let _ = db.set_setting(key, value);
     }
-    if key == "quotaDisplayMode" || key == "widgetBarWidthStyle" || key == "widgetSubOrder" {
+    if key == "quotaDisplayMode"
+        || key == "widgetBarWidthStyle"
+        || key == "widgetSubOrder"
+        || key == "widgetSubSelected"
+    {
         app.emit_subscriptions_updated();
     }
 }
@@ -1134,6 +1162,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "quotaDisplayMode": setting(app, "quotaDisplayMode", "used"),
         "widgetBarWidthStyle": setting(app, "widgetBarWidthStyle", "fullWidth"),
         "widgetSubOrder": serde_json::from_str::<Value>(&setting(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
+        "widgetSubSelected": serde_json::from_str::<Value>(&setting(app, "widgetSubSelected", "[]")).unwrap_or_else(|_| json!([])),
         "launchAtLogin": setting(app, "launchAtLogin", "false") == "true",
         "silentStart": setting(app, "silentStart", "false") == "true",
         "gatewayAutoStart": setting(app, "gatewayAutoStart", "false") == "true",

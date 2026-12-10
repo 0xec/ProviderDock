@@ -180,6 +180,16 @@ fn update_model_limits(
 }
 
 #[tauri::command]
+fn update_model_display_name(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    display_name: String,
+) -> String {
+    ops::update_model_display_name(&app.inner().clone(), &sub_id, &model_id, &display_name)
+}
+
+#[tauri::command]
 fn toggle_model_modality(
     app: tauri::State<'_, App>,
     sub_id: String,
@@ -520,17 +530,13 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &state::AppState) -> R
         .map(|v| v != "0" && v != "false")
         .unwrap_or(true);
     let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
-    let opacity = crate::ops::get_setting(state, "floatOpacity")
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(1.0)
-        .clamp(0.2, 1.0);
     let mut builder =
         WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
             .title("AI 额度总览")
             .inner_size(w, h)
             .decorations(false)
             .transparent(true)
-            .background_color(tauri::window::Color(0, 0, 0, (opacity * 255.0).round() as u8))
+            .background_color(tauri::window::Color(0, 0, 0, 0))
             .resizable(true)
             .always_on_top(always_on_top)
             .skip_taskbar(true)
@@ -930,6 +936,7 @@ pub fn run() {
             delete_subscription_account,
             toggle_subscription_floating,
             update_model_limits,
+            update_model_display_name,
             toggle_model_modality,
             toggle_model_reasoning,
             remote_catalog_for_sub,

@@ -128,6 +128,10 @@ impl WireProtocol {
 #[serde(rename_all = "camelCase")]
 pub struct ModelSpec {
     pub id: String,
+    /// 面向用户的显示名称；空字符串表示未设置，展示时回退为模型 ID。
+    /// 仅用于展示，内部表示（请求/Agent 配置）仍使用 id。
+    #[serde(default)]
+    pub display_name: String,
     pub context_limit_k: i32,
     pub max_output_tokens_k: i32,
     pub input_modalities: Vec<String>,
@@ -154,6 +158,7 @@ impl ModelSpec {
     ) -> Self {
         Self {
             id: id.to_string(),
+            display_name: String::new(),
             context_limit_k,
             max_output_tokens_k,
             input_modalities: modalities.iter().map(|s| s.to_string()).collect(),
@@ -169,11 +174,21 @@ impl ModelSpec {
     pub fn to_json_value(&self) -> serde_json::Value {
         serde_json::json!({
             "id": self.id,
+            "displayName": self.display_name_for_user(),
             "contextLimitK": self.context_limit_k,
             "maxOutputTokensK": self.max_output_tokens_k,
             "inputModalities": self.input_modalities,
             "reasoningLevels": self.reasoning_levels,
         })
+    }
+
+    /// 用户可见的显示名称：未设置时回退为模型 ID。
+    pub fn display_name_for_user(&self) -> &str {
+        if self.display_name.is_empty() {
+            &self.id
+        } else {
+            &self.display_name
+        }
     }
 }
 
