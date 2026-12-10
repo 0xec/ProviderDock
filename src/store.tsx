@@ -50,7 +50,7 @@ const EMPTY_SETTINGS: Settings = {
   widgetSubOrder: [],
   launchAtLogin: false,
   silentStart: false,
-  gatewayAutoStart: true,
+  gatewayAutoStart: false,
   gatewayPort: 18080,
   settingsCategory: 1,
   winWidgetMode: 0,
