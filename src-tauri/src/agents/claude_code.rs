@@ -143,13 +143,16 @@ impl Agent for ClaudeCodeAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("claude_mcp", "~/.claude.json")?;
-        restore_backup_if_exists("claude_prompt", "~/.claude/CLAUDE.md")?;
+        // The MCP writer ids on ".claude.json" is "claude" — the same id used
+        // for settings.json, so a single restore covers both backups.
+        restore_backup_if_exists("claude", "~/.claude.json")?;
         restore_backup("claude", "~/.claude/settings.json")
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write("claude", "~/.claude.json", "mcpServers", servers, false)
+        // Preserving merge: ~/.claude.json holds lots of state the app itself
+        // writes; only ProviderDock-owned mcpServers entries may be replaced.
+        merge_json_mcp_and_write_preserving("claude", "~/.claude.json", "mcpServers", servers, false)
     }
 
     fn scan_mcp(&self) -> Vec<Value> {

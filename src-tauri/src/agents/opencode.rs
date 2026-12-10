@@ -171,15 +171,24 @@ impl Agent for OpenCodeAgent {
     fn restore(&self) -> Result<(), String> {
         let path = primary_path();
         restore_backup_if_exists("opencode_prompt", "~/.config/opencode/AGENTS.md")?;
-        restore_backup_if_exists("opencode_mcp", &path)?;
+        // The MCP writer id is "opencode" (was "opencode_mcp", a dir that never
+        // existed, so this restore was a silent no-op).
         restore_backup("opencode", &path)
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write("opencode", &primary_path(), "mcp", servers, true)
+        // OpenCode V2 reads MCP servers from mcp.servers; the flat V1 map is
+        // only decoded as a legacy diagnostic. Preserve foreign entries.
+        merge_json_mcp_and_write_preserving("opencode", &primary_path(), "mcp.servers", servers, true)
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
+        let real = expand_home(&primary_path());
+        let root = read_jsonc(&real);
+        if let Some(servers) = root.get("mcp").and_then(|m| m.get("servers")) {
+            return servers.as_object().map(|o| o.keys().cloned().map(Value::String).collect()).unwrap_or_default();
+        }
+        // Legacy V1 flat layout, shown for display until the next sync migrates it.
         read_json_mcp(&primary_path(), "mcp")
     }
 }

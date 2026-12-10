@@ -289,13 +289,22 @@ pub fn merge_json_mcp_and_write(
 }
 
 /// Records which MCP server names a sync wrote, so a later sync can remove the
-/// entries it owns without touching entries written by another tool.
-fn mcp_owned_manifest_path(agent_id: &str) -> PathBuf {
-    backups_dir().join(agent_id).join("mcp_owned.json")
+/// entries it owns without touching entries written by another tool. Keyed by
+/// agent id AND config file name: writers sharing one agent id may target
+/// different files (claude-desktop main config vs the Claude-3p config), and a
+/// single manifest per agent would make each writer evict the other's entries.
+fn mcp_owned_manifest_path(agent_id: &str, path_template: &str) -> PathBuf {
+    let file_name = Path::new(&expand_home(path_template))
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_else(|| path_template.to_string());
+    backups_dir()
+        .join(agent_id)
+        .join(format!("{file_name}.mcp_owned.json"))
 }
 
-fn read_mcp_owned_names(agent_id: &str) -> Vec<String> {
-    let text = match fs::read_to_string(mcp_owned_manifest_path(agent_id)) {
+fn read_mcp_owned_names(agent_id: &str, path_template: &str) -> Vec<String> {
+    let text = match fs::read_to_string(mcp_owned_manifest_path(agent_id, path_template)) {
         Ok(t) => t,
         Err(_) => return vec![],
     };
@@ -311,8 +320,8 @@ fn read_mcp_owned_names(agent_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn write_mcp_owned_names(agent_id: &str, names: &[String]) {
-    let path = mcp_owned_manifest_path(agent_id);
+fn write_mcp_owned_names(agent_id: &str, path_template: &str, names: &[String]) {
+    let path = mcp_owned_manifest_path(agent_id, path_template);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -322,6 +331,8 @@ fn write_mcp_owned_names(agent_id: &str, names: &[String]) {
 /// Like [`merge_json_mcp_and_write`], but for a config file that other writers
 /// (e.g. the Antigravity app's own MCP settings UI) also edit: only servers this
 /// agent previously owned are added/removed, all foreign entries are kept.
+/// `key` may be a dotted path (`"mcp.servers"`); intermediate objects are
+/// created as needed.
 pub fn merge_json_mcp_and_write_preserving(
     agent_id: &str,
     path_template: &str,
@@ -339,14 +350,23 @@ pub fn merge_json_mcp_and_write_preserving(
     if !root.is_object() {
         root = json!({});
     }
-    let mut merged: Map<String, Value> = root
-        .get(key)
-        .and_then(|v| v.as_object())
+    // Walk (creating as needed) to the container object named by `key`.
+    let mut segments = key.split('.');
+    let last = segments.next_back().unwrap_or(key);
+    let mut node = &mut root;
+    for seg in segments {
+        if !node[seg].is_object() {
+            node[seg] = json!({});
+        }
+        node = &mut node[seg];
+    }
+    let mut merged: Map<String, Value> = node[last]
+        .as_object()
         .cloned()
         .unwrap_or_default();
     let fresh = mcp_json_map(servers, opencode_format);
     let fresh_map = fresh.as_object().cloned().unwrap_or_default();
-    for name in read_mcp_owned_names(agent_id) {
+    for name in read_mcp_owned_names(agent_id, path_template) {
         if !fresh_map.contains_key(&name) {
             merged.remove(&name);
         }
@@ -355,10 +375,10 @@ pub fn merge_json_mcp_and_write_preserving(
         merged.insert(name.clone(), entry.clone());
     }
     let owned: Vec<String> = fresh_map.keys().cloned().collect();
-    root[key] = Value::Object(merged);
+    node[last] = Value::Object(merged);
     let res = atomic_write(agent_id, path_template, &json_pretty(&root));
     if res.is_ok() {
-        write_mcp_owned_names(agent_id, &owned);
+        write_mcp_owned_names(agent_id, path_template, &owned);
     }
     res
 }
