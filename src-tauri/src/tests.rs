@@ -1014,6 +1014,141 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
     assert!(resp_text.contains("Lossless!"));
 }
 
+#[test]
+fn codec_gemini_images_and_tools_to_openai_chat_and_anthropic() {
+    let gem = codec_for(WireProtocol::Gemini);
+    let chat = codec_for(WireProtocol::OpenAiChat);
+    let anth = codec_for(WireProtocol::Anthropic);
+
+    let gem_req = json!({
+        "systemInstruction": {"parts": [{"text": "You are concise."}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": "Describe this image"},
+                    {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+                ]
+            },
+            {
+                "role": "model",
+                "parts": [
+                    {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}}
+                ]
+            },
+            {
+                "role": "user",
+                "parts": [
+                    {"functionResponse": {"name": "get_weather", "response": {"temp": 22}}}
+                ]
+            }
+        ],
+        "tools": [{
+            "functionDeclarations": [{
+                "name": "get_weather",
+                "description": "Get weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
+            }]
+        }],
+        "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.2}
+    });
+
+    let mut canonical = gem.decode_request(&gem_req).unwrap();
+    canonical.model = "Qwen-Next".into();
+    assert_eq!(canonical.max_output_tokens, Some(1024));
+    assert_eq!(canonical.tools.len(), 1);
+
+    let oai_json = chat.encode_request(&canonical).unwrap();
+    assert_eq!(oai_json["messages"][0]["role"], "system");
+    assert_eq!(oai_json["messages"][1]["content"][0]["type"], "text");
+    assert_eq!(oai_json["messages"][1]["content"][1]["type"], "image_url");
+    assert_eq!(
+        oai_json["messages"][1]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+    assert_eq!(oai_json["messages"][2]["role"], "assistant");
+    assert_eq!(oai_json["messages"][2]["tool_calls"][0]["function"]["name"], "get_weather");
+    assert_eq!(oai_json["messages"][3]["role"], "tool");
+    assert_eq!(
+        oai_json["messages"][2]["tool_calls"][0]["id"],
+        oai_json["messages"][3]["tool_call_id"]
+    );
+
+    let anth_json = anth.encode_request(&canonical).unwrap();
+    assert_eq!(anth_json["messages"][0]["content"][1]["type"], "image");
+    assert_eq!(anth_json["messages"][0]["content"][1]["source"]["media_type"], "image/png");
+    assert_eq!(anth_json["messages"][0]["content"][1]["source"]["data"], "iVBORw0KGgo=");
+}
+
+#[tokio::test]
+async fn gateway_antigravity_gemini_stream_with_image_to_openai_chat() {
+    let upstream_sse = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"It is a red square.\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "text/event-stream", upstream_sse.to_string()).await;
+
+    let sub = SubscriptionAccount {
+        id: "custom_test".into(),
+        provider_id: "custom".into(),
+        name: "Funde".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new("Qwen-Next", 200, 16, &["text", "image"], &[])],
+        ..Default::default()
+    };
+
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "custom_test".into(),
+            model_id: "Qwen-Next".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "custom_test".into(),
+            model_id: "Qwen-Next".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    let body = json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": "What is in this image?"},
+                {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+            ]
+        }]
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1beta/models/Qwen-Next:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    let (_up_head, up_body) = up_rx.await.unwrap();
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+
+    assert_eq!(up_json["model"], "Qwen-Next");
+    assert_eq!(up_json["stream"], true);
+    assert_eq!(up_json["messages"][0]["content"][1]["type"], "image_url");
+    assert_eq!(
+        up_json["messages"][0]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+    assert!(resp_text.contains("It is a red square."));
+    assert!(resp_text.contains("\"finishReason\":\"STOP\""));
+    assert!(resp_text.contains("\"promptTokenCount\":100"));
+}
+
 // =========================================================================
 // 5. Live .env Quota Probe (Run manually via: cargo test -- --ignored --nocapture)
 // =========================================================================

@@ -64,11 +64,16 @@ pub async fn handle_request(
     } else {
         Value::Null
     };
-    let incoming_model = req_json
+    let mut incoming_model = req_json
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    if incoming_model.is_empty() {
+        if let Some(m) = extract_model_from_gemini_path(&upstream_suffix) {
+            incoming_model = m;
+        }
+    }
 
     let route = resolve_route(&subs, &plans, agent.as_ref(), &agent_id, &incoming_model);
     let model_id = if route.model_id.is_empty() {
@@ -111,7 +116,10 @@ pub async fn handle_request(
     let req_is_stream = req_json
         .get("stream")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or_else(|| {
+            let clean = upstream_suffix.split('?').next().unwrap_or(&upstream_suffix);
+            clean.contains(":streamGenerateContent")
+        });
     let default_max_out = if route.model_spec.max_output_tokens_k > 0 {
         Some(route.model_spec.max_output_tokens_k as i64 * 1000)
     } else {
@@ -126,6 +134,9 @@ pub async fn handle_request(
             Ok(mut canonical) => {
                 if !model_id.is_empty() {
                     canonical.model = model_id.clone();
+                }
+                if !canonical.stream && req_is_stream {
+                    canonical.stream = true;
                 }
                 if canonical.max_output_tokens.is_none() {
                     canonical.max_output_tokens = default_max_out;
@@ -727,6 +738,19 @@ fn record_usage(
             is_http_error
         ),
     );
+}
+
+fn extract_model_from_gemini_path(path: &str) -> Option<String> {
+    let clean = path.split('?').next().unwrap_or(path);
+    let idx = clean.find("/models/")?;
+    let rest = &clean[idx + "/models/".len()..];
+    let segment = rest.split('/').next().unwrap_or("");
+    let model = segment.split(':').next().unwrap_or("").trim();
+    if model.is_empty() {
+        None
+    } else {
+        Some(model.replace("%2F", "/").replace("%2f", "/"))
+    }
 }
 
 #[cfg(test)]
