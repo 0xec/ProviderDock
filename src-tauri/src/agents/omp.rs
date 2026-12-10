@@ -216,13 +216,16 @@ impl Agent for OmpAgent {
 
     fn restore(&self) -> Result<(), String> {
         restore_backup_if_exists("omp_cfg", "~/.omp/agent/config.yml")?;
-        restore_backup_if_exists("omp_mcp", "~/.omp/agent/mcp.json")?;
+        // The MCP writer/"omp" id for mcp.json (was "omp_mcp", which never
+        // existed as a backup dir, so restoring pre-dated the sync).
+        restore_backup("omp", "~/.omp/agent/mcp.json")?;
         restore_backup_if_exists("omp_prompt", "~/.omp/agent/SYSTEM.md")?;
         restore_backup("omp", "~/.omp/agent/models.yml")
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write("omp", "~/.omp/agent/mcp.json", "mcpServers", servers, false)
+        // Preserving merge: the omp app's own UI may add entries to this file.
+        merge_json_mcp_and_write_preserving("omp", "~/.omp/agent/mcp.json", "mcpServers", servers, false)
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
