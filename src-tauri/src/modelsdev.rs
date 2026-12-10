@@ -67,10 +67,15 @@ impl ModelsDev {
         if !self.is_stale() {
             return Ok(());
         }
-        self.refresh_from_remote().await.map(|_| ())
+        self.refresh_from_remote_inner().await.map(|_| ())
     }
 
     pub async fn refresh_from_remote(&self) -> Result<usize, String> {
+        let _guard = self.refresh_lock.lock().await;
+        self.refresh_from_remote_inner().await
+    }
+
+    async fn refresh_from_remote_inner(&self) -> Result<usize, String> {
         let client = reqwest::Client::new();
         let resp = client
             .get("https://models.dev/api.json")
@@ -86,8 +91,7 @@ impl ModelsDev {
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if self.parse(&text) {
             let path = models_dev_cache_path();
-            let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
-            let _ = std::fs::write(&path, &text);
+            let _ = crate::agents::config_io::write_atomic(&path, text.as_bytes());
             if let Ok(mut guard) = self.last_updated.lock() {
                 *guard = Some(SystemTime::now());
             }
@@ -202,32 +206,42 @@ impl ModelsDev {
                             .unwrap_or(spec.input_cost_per_m);
                     }
                 }
-                let should_replace = |cand: &ModelSpec, existing: &ModelSpec| -> bool {
-                    const CANONICAL: &[&str] = &[
+                let provider_rank = |p: &str| -> u8 {
+                    const FIRST_PARTY: &[&str] = &[
                         "anthropic",
                         "openai",
                         "deepseek",
                         "google",
                         "zai",
                         "zhipuai",
-                        "opencode-go",
-                        "opencode",
                         "stepfun",
                         "minimax",
                         "xai",
                         "qwen",
-                        "openrouter",
+                        "xiaomi",
                     ];
-                    let cand_paid = cand.has_pricing
-                        && (cand.input_cost_per_m > 0.0 || cand.output_cost_per_m > 0.0);
-                    let exist_paid = existing.has_pricing
-                        && (existing.input_cost_per_m > 0.0 || existing.output_cost_per_m > 0.0);
-                    if cand_paid != exist_paid {
-                        return cand_paid;
+                    const AGGREGATORS: &[&str] = &["opencode-go", "opencode", "openrouter"];
+                    let pl = p.to_lowercase();
+                    if FIRST_PARTY.contains(&pl.as_str()) {
+                        2
+                    } else if AGGREGATORS.contains(&pl.as_str()) {
+                        1
+                    } else {
+                        0
                     }
-                    let cand_canon = CANONICAL.contains(&prov_lower.as_str());
-                    cand_canon && cand_paid
                 };
+                let should_replace =
+                    |cand: &ModelSpec, exist_prov: &str, existing: &ModelSpec| -> bool {
+                        let cand_paid = cand.has_pricing
+                            && (cand.input_cost_per_m > 0.0 || cand.output_cost_per_m > 0.0);
+                        let exist_paid = existing.has_pricing
+                            && (existing.input_cost_per_m > 0.0
+                                || existing.output_cost_per_m > 0.0);
+                        if cand_paid != exist_paid {
+                            return cand_paid;
+                        }
+                        provider_rank(&prov_lower) > provider_rank(exist_prov)
+                    };
                 let key_lower = spec.id.to_lowercase();
                 prov_map.entry(key_lower.clone()).or_insert_with(|| spec.clone());
                 if let Some(slash) = key_lower.rfind('/') {
@@ -236,8 +250,8 @@ impl ModelsDev {
                 }
                 let insert_if = |next: &mut HashMap<String, (String, ModelSpec)>, key: &str, spec: &ModelSpec| {
                     match next.get(key) {
-                        Some((_, existing)) => {
-                            if should_replace(spec, existing) {
+                        Some((exist_prov, existing)) => {
+                            if should_replace(spec, exist_prov, existing) {
                                 next.insert(key.to_string(), (prov_key.clone(), spec.clone()));
                             }
                         }
@@ -267,9 +281,7 @@ impl ModelsDev {
 
     pub fn lookup(&self, model_id: &str) -> Option<ModelSpec> {
         let index = self.index.lock().ok()?;
-        let flat: HashMap<String, ModelSpec> =
-            index.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
-        lookup_in_map(&flat, model_id)
+        lookup_in_map(&index, model_id, |(_, v)| v)
     }
 
     pub fn lookup_for_provider(&self, provider_id: &str, model_id: &str) -> Option<(String, ModelSpec)> {
@@ -278,7 +290,7 @@ impl ModelsDev {
             if let Ok(by_p) = self.by_provider.lock() {
                 for pk in candidates {
                     if let Some(map) = by_p.get(pk) {
-                        if let Some(found) = lookup_in_map(map, model_id) {
+                        if let Some(found) = lookup_in_map(map, model_id, |v| v) {
                             return Some((pk.to_string(), found));
                         }
                     }
@@ -286,9 +298,7 @@ impl ModelsDev {
             }
         }
         let index = self.index.lock().ok()?;
-        let flat: HashMap<String, ModelSpec> =
-            index.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
-        let found = lookup_in_map(&flat, model_id)?;
+        let found = lookup_in_map(&index, model_id, |(_, v)| v)?;
         let prov = index
             .get(&found.id.to_lowercase())
             .map(|(p, _)| p.clone())
@@ -322,24 +332,28 @@ fn models_dev_provider_keys(provider_id: &str) -> Vec<&'static str> {
     }
 }
 
-fn lookup_in_map(index: &HashMap<String, ModelSpec>, model_id: &str) -> Option<ModelSpec> {
+fn lookup_in_map<V>(
+    index: &HashMap<String, V>,
+    model_id: &str,
+    extract: impl Fn(&V) -> &ModelSpec,
+) -> Option<ModelSpec> {
     let key = model_id.trim().to_lowercase();
     if key.is_empty() || index.is_empty() {
         return None;
     }
     if let Some(m) = index.get(&key) {
-        return Some(m.clone());
+        return Some(extract(m).clone());
     }
     let short = match key.rfind('/') {
         Some(i) => key[i + 1..].to_string(),
         None => key.clone(),
     };
     if let Some(m) = index.get(&short) {
-        return Some(m.clone());
+        return Some(extract(m).clone());
     }
     let norm_target = normalize(&short);
     if let Some(m) = index.get(&norm_target) {
-        return Some(m.clone());
+        return Some(extract(m).clone());
     }
     let target_tokens: Vec<&str> = norm_target
         .split(['-', '_', '.', '/', ':'])
@@ -349,7 +363,8 @@ fn lookup_in_map(index: &HashMap<String, ModelSpec>, model_id: &str) -> Option<M
         return None;
     }
     let mut best: Option<(String, f64)> = None;
-    for (cand, spec) in index.iter() {
+    for (cand, val) in index.iter() {
+        let spec = extract(val);
         let c_short = match cand.rfind('/') {
             Some(i) => &cand[i + 1..],
             None => cand.as_str(),
@@ -392,7 +407,7 @@ fn lookup_in_map(index: &HashMap<String, ModelSpec>, model_id: &str) -> Option<M
     }
     if let Some((best_key, score)) = best {
         if score >= 0.30 {
-            return index.get(&best_key).cloned();
+            return index.get(&best_key).map(extract).cloned();
         }
     }
     None

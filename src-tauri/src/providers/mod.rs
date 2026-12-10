@@ -321,17 +321,28 @@ pub fn registry() -> &'static ProviderRegistry {
 
 pub fn strip_bearer(token: &str) -> String {
     let t = token.trim();
-    if t.len() >= 7 && t[..7].eq_ignore_ascii_case("Bearer ") {
+    if t.len() >= 7 && t.as_bytes()[..7].eq_ignore_ascii_case(b"Bearer ") {
         t[7..].trim().to_string()
     } else {
         t.to_string()
     }
 }
 
+fn endpoint_ends_with_version_segment(ep: &str) -> bool {
+    let Some(seg) = ep.rsplit('/').next() else {
+        return false;
+    };
+    let bytes = seg.as_bytes();
+    bytes.len() >= 2
+        && (bytes[0] == b'v' || bytes[0] == b'V')
+        && bytes[1..].iter().all(|b| b.is_ascii_digit())
+}
+
 pub fn join_endpoint_path(endpoint: &str, path: &str) -> String {
     let ep = endpoint.trim_end_matches('/');
     let mut p = path.to_string();
-    if p.starts_with("/v1") && ep.ends_with("/v1") {
+    let path_has_v1_prefix = p == "/v1" || p.starts_with("/v1/");
+    if path_has_v1_prefix && endpoint_ends_with_version_segment(ep) {
         p = p[3..].to_string();
     }
     if !p.starts_with('/') {
