@@ -128,11 +128,14 @@ export type Settings = {
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
   widgetSubOrder: string[];
   launchAtLogin: boolean;
+  silentStart: boolean;
   gatewayAutoStart: boolean;
   gatewayPort: number;
   settingsCategory: number;
   winWidgetMode: number;
   floatAlwaysOnTop?: string;
+  floatOpacity: number;
+  floatVisible: boolean;
   themeMode: "system" | "light" | "dark";
   lightPreset: string;
   darkPreset: string;
@@ -295,5 +298,7 @@ export const api = {
   setFloatingAlwaysOnTop: (alwaysOnTop: boolean) =>
     invoke<boolean>("set_floating_always_on_top", { alwaysOnTop }),
   openLogDir: () => invoke<string>("open_log_directory"),
+  setFloatingOpacity: (opacity: number) =>
+    invoke<number>("set_floating_opacity", { opacity }),
   openBackupDir: () => invoke<string>("open_backup_directory"),
 };
