@@ -1,5 +1,6 @@
 pub mod http;
 pub mod pipeline;
+pub mod remote_image;
 pub mod router;
 
 use crate::modelsdev::ModelsDev;
