@@ -215,7 +215,8 @@ public final class QuotaAPIClient: Sendable {
         case .commandCode:
             return parseWindowedPlan(json: json, account: account, rawSnippet: rawSnippet)
         case .minimax:
-            return parseMiniMax(json: json, account: account, rawSnippet: rawSnippet, endpointURL: account.customEndpoint.isEmpty ? ProviderType.minimax.defaultEndpointHint : account.customEndpoint)
+            let epTrimmed = account.customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            return parseMiniMax(json: json, account: account, rawSnippet: rawSnippet, endpointURL: epTrimmed.isEmpty ? ProviderType.minimax.defaultEndpointHint : epTrimmed)
         case .mimo:
             return parseMiMo(json: json, account: account, rawSnippet: rawSnippet)
         }
@@ -326,13 +327,15 @@ public final class QuotaAPIClient: Sendable {
                 }
             }
 
-            let pctInt = Int((percentage ?? 0).rounded())
+            guard let percentage else { continue }
+            let clampedPct = min(100.0, max(0.0, percentage))
+            let pctInt = Int(clampedPct.rounded())
             let remPct = max(0, 100 - pctInt)
             let resetStr = nextReset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
 
             windows.append(QuotaWindow(
                 label: label,
-                usedPercent: percentage,
+                usedPercent: clampedPct,
                 remainingText: "\(remPct)%",
                 detailText: String(localized: "已用 \(pctInt)%\(resetStr)"),
                 resetDate: nextReset
@@ -480,13 +483,12 @@ public final class QuotaAPIClient: Sendable {
             ?? doubleValue(dataObj["used"])
             ?? (total != nil && remaining != nil ? max(0, total! - remaining!) : nil)
 
-        var usedPct = doubleValue(dataObj["used_percentage"])
-            ?? doubleValue(dataObj["percentage"])
-            ?? computePercent(used: used, remaining: remaining, total: total)
-
-        if let p = usedPct, p <= 1.0, total == nil || total! > 1.0 {
-            // Handle 0..1 fraction
-            usedPct = p * 100.0
+        var usedPct: Double?
+        if let rawPct = doubleValue(dataObj["used_percentage"]) ?? doubleValue(dataObj["percentage"]) {
+            // Only convert 0..1 fraction for raw API percentage fields (not computePercent which already returns 0..100).
+            usedPct = (rawPct > 0.0 && rawPct < 1.0) ? rawPct * 100.0 : rawPct
+        } else {
+            usedPct = computePercent(used: used, remaining: remaining, total: total)
         }
 
         let expireDate = dateFromTimestamp(dataObj["expire_at"] ?? dataObj["reset_at"] ?? dataObj["next_reset_time"])
@@ -655,8 +657,9 @@ public final class QuotaAPIClient: Sendable {
         var amountDollars: Double?
         if let totalDict = dict["total"] as? [String: Any],
            let val = doubleValue(totalDict["val"]) {
-            // xAI Management API stores prepaid balance in cents (negative or positive depending on credit/debit)
-            amountDollars = abs(val) / 100.0
+            // xAI Management API stores prepaid credit as negative cents (debt as positive cents)
+            let rawDollars = -val / 100.0
+            amountDollars = abs(rawDollars) < 0.005 ? 0.0 : rawDollars
         } else if let cents = doubleValue(dict["amount_cents"] ?? dict["balance_cents"]) {
             amountDollars = cents / 100.0
         } else if let direct = doubleValue(dict["balance"] ?? dict["total_balance"] ?? dict["remaining"]) {
@@ -664,7 +667,7 @@ public final class QuotaAPIClient: Sendable {
         }
 
         if let dollars = amountDollars {
-            let formatted = String(format: "$%.2f", dollars)
+            let formatted = dollars < 0 ? String(format: "-$%.2f", abs(dollars)) : String(format: "$%.2f", dollars)
             return QuotaSnapshot(
                 accountId: account.id,
                 status: .ok,
@@ -787,12 +790,16 @@ public final class QuotaAPIClient: Sendable {
             }
         }
 
+        if let p = pct {
+            pct = min(100.0, max(0.0, p))
+        }
+
         guard pct != nil || remaining != nil || used != nil else { return nil }
 
         let resetDate = dateFromTimestamp(obj["resetsAt"] ?? obj["resetAt"] ?? obj["reset_at"] ?? obj["nextResetTime"] ?? obj["resets_at"] ?? obj["next_reset_time"])
         let remText: String
         if let pct {
-            let rem = max(0, 100 - Int(pct.rounded()))
+            let rem = min(100, max(0, 100 - Int(pct.rounded())))
             remText = "\(rem)%"
         } else if let remaining {
             remText = String(format: "%.2f", remaining)
@@ -1221,9 +1228,12 @@ public final class QuotaAPIClient: Sendable {
         }
     }
 
-    /// Oasis-Token 是三段式 JWT（eyJ 开头），API Key 走 OpenAPI 接口
+    /// Oasis-Token 是三段式 JWT（eyJ 开头），或带 `Oasis-Token=...` 前缀的 Cookie
     private func isOasisToken(_ token: String) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("Oasis-Token=") {
+            return true
+        }
         return trimmed.hasPrefix("eyJ") && trimmed.split(separator: ".").count == 3
     }
 
@@ -1250,12 +1260,16 @@ public final class QuotaAPIClient: Sendable {
         let models = root["model_remains"] as? [[String: Any]] ?? []
         let codingModels = models.filter { item in
             let name = (item["model_name"] as? String ?? "").lowercased()
-            return name.hasPrefix("minimax-m") || name == "general" || !name.isEmpty
+            return name.hasPrefix("minimax-m") || name == "general"
         }
 
-        let selected = codingModels.first { ($0["model_name"] as? String ?? "").lowercased() == "minimax-m*" }
-            ?? codingModels.first { ($0["model_name"] as? String ?? "").lowercased() == "general" }
-            ?? codingModels.first
+        let selected = codingModels.first { ($0["model_name"] as? String ?? "").lowercased() == "general" }
+            ?? codingModels.first { ($0["model_name"] as? String ?? "").lowercased().hasPrefix("minimax-m") }
+            ?? models.first {
+                let n = ($0["model_name"] as? String ?? "").lowercased()
+                return !n.isEmpty && n != "video" && n != "speech" && n != "music" && n != "image"
+            }
+            ?? models.first
 
         guard let model = selected else {
             return parseWindowedPlan(json: json, account: account, rawSnippet: rawSnippet)
