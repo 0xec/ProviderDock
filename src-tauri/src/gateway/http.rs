@@ -27,6 +27,10 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+const MAX_HEADER_BYTES: usize = 256 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Read an HTTP/1.1 request from a TCP stream, supporting both `Content-Length`
 /// and `Transfer-Encoding: chunked` request bodies.
 pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<ParsedHttpRequest> {
@@ -38,6 +42,9 @@ pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Par
     loop {
         if let Some(pos) = header_end {
             let body_slice = &buf[pos + 4..];
+            if body_slice.len() > MAX_BODY_BYTES {
+                return None;
+            }
             if is_chunked {
                 if let Some(decoded) = try_decode_chunked(body_slice) {
                     return build_request(&buf[..pos], decoded);
@@ -45,19 +52,22 @@ pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Par
             } else if body_slice.len() >= content_length {
                 return build_request(&buf[..pos], body_slice[..content_length].to_vec());
             }
+        } else if buf.len() > MAX_HEADER_BYTES {
+            return None;
         }
 
         let mut chunk = [0u8; 8192];
-        let n = match socket.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => return None,
+        let n = match tokio::time::timeout(READ_TIMEOUT, socket.read(&mut chunk)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => n,
+            _ => return None,
         };
         buf.extend_from_slice(&chunk[..n]);
 
         if header_end.is_none() {
             if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
                 header_end = Some(pos);
+                let mut expect_continue = false;
                 let head = String::from_utf8_lossy(&buf[..pos]);
                 for line in head.split('\n').skip(1) {
                     if let Some((k, v)) = line.split_once(':') {
@@ -65,25 +75,39 @@ pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Par
                         let v_trim = v.trim();
                         if k_low == "content-length" {
                             content_length = v_trim.parse().unwrap_or(0);
+                            if content_length > MAX_BODY_BYTES {
+                                return None;
+                            }
                         } else if k_low == "transfer-encoding"
                             && v_trim.to_lowercase().contains("chunked")
                         {
                             is_chunked = true;
+                        } else if k_low == "expect"
+                            && v_trim.eq_ignore_ascii_case("100-continue")
+                        {
+                            expect_continue = true;
                         }
                     }
+                }
+                if expect_continue {
+                    let _ = socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+                    let _ = socket.flush().await;
                 }
             }
         }
     }
 
+    // Premature EOF: only accept if the full request body was received.
     let pos = header_end?;
     let body_slice = &buf[pos + 4..];
-    let body = if is_chunked {
-        try_decode_chunked(body_slice).unwrap_or_else(|| body_slice.to_vec())
+    if is_chunked {
+        let decoded = try_decode_chunked(body_slice)?;
+        build_request(&buf[..pos], decoded)
+    } else if body_slice.len() >= content_length {
+        build_request(&buf[..pos], body_slice[..content_length].to_vec())
     } else {
-        body_slice[..content_length.min(body_slice.len())].to_vec()
-    };
-    build_request(&buf[..pos], body)
+        None
+    }
 }
 
 fn build_request(head_bytes: &[u8], body: Vec<u8>) -> Option<ParsedHttpRequest> {
@@ -126,19 +150,24 @@ pub fn try_decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
         let size_line = String::from_utf8_lossy(&raw[i..i + crlf]);
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16).ok()?;
-        i += crlf + 2;
+        i = i.checked_add(crlf)?.checked_add(2)?;
         if size == 0 {
             // Ensure trailing CRLF (or trailers ending in CRLF) is received
-            if raw[i..].len() >= 2 {
+            if raw.get(i..)?.len() >= 2 {
                 return Some(out);
             }
             return None;
         }
-        if raw.len() < i + size + 2 {
+        let end = i.checked_add(size)?;
+        let next = end.checked_add(2)?;
+        if raw.len() < next {
             return None;
         }
-        out.extend_from_slice(&raw[i..i + size]);
-        i += size + 2;
+        if out.len().saturating_add(size) > MAX_BODY_BYTES {
+            return None;
+        }
+        out.extend_from_slice(&raw[i..end]);
+        i = next;
     }
 }
 
@@ -194,14 +223,18 @@ pub async fn write_chunked_head(
     let _ = socket.write_all(head.as_bytes()).await;
 }
 
-pub async fn write_chunk(socket: &mut tokio::net::TcpStream, data: &[u8]) {
+pub async fn write_chunk(socket: &mut tokio::net::TcpStream, data: &[u8]) -> bool {
     if data.is_empty() {
-        return;
+        return true;
     }
     let framed = format!("{:x}\r\n", data.len());
-    let _ = socket.write_all(framed.as_bytes()).await;
-    let _ = socket.write_all(data).await;
-    let _ = socket.write_all(b"\r\n").await;
+    if socket.write_all(framed.as_bytes()).await.is_err() {
+        return false;
+    }
+    if socket.write_all(data).await.is_err() {
+        return false;
+    }
+    socket.write_all(b"\r\n").await.is_ok()
 }
 
 pub async fn finish_chunked(socket: &mut tokio::net::TcpStream) {
