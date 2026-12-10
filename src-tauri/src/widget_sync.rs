@@ -89,10 +89,14 @@ pub fn sync_widget_state(app: &AppInner) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        let float_visible = crate::window::get_setting(app, "floatVisible")
+            .map(|v| v == "true")
+            .unwrap_or(true);
         let payload = json!({
             "updatedAtEpochMs": now_ms,
             "quotaDisplayMode": quota_display_mode,
             "widgetBarWidthStyle": widget_bar_width_style,
+            "floatVisible": float_visible,  // New field: sync float widget visibility
             "items": items,
         });
         macos_bridge::sync_json(&payload.to_string());
