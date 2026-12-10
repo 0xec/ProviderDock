@@ -4,7 +4,6 @@ use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 
 pub struct ClaudeCodeAgent;
 
@@ -16,15 +15,7 @@ pub fn write_custom_env(
 ) -> Result<(), String> {
     let path = "~/.claude/settings.json";
     let real = expand_home(path);
-    let mut root = if real.exists() {
-        serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
-            .unwrap_or(json!({}))
-    } else {
-        json!({})
-    };
-    if !root.is_object() {
-        root = json!({});
-    }
+    let mut root = read_jsonc_strict(&real)?;
     let mut env = root
         .get("env")
         .and_then(|v| v.as_object())
@@ -83,12 +74,7 @@ impl Agent for ClaudeCodeAgent {
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
         let real = expand_home("~/.claude/settings.json");
-        let mut root = if real.exists() {
-            serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
-                .unwrap_or(json!({}))
-        } else {
-            json!({})
-        };
+        let mut root = read_jsonc(&real);
         if !root.is_object() {
             root = json!({});
         }
@@ -118,14 +104,19 @@ impl Agent for ClaudeCodeAgent {
             };
             env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!(token));
         }
+        let model_keys = [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        ];
         if !plan.default_binding.model_id.is_empty() {
-            for key in [
-                "ANTHROPIC_MODEL",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                "ANTHROPIC_DEFAULT_OPUS_MODEL",
-                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            ] {
+            for key in model_keys {
                 env.insert(key.into(), json!(plan.default_binding.model_id));
+            }
+        } else {
+            for key in model_keys {
+                env.remove(key);
             }
         }
         // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值。
@@ -138,15 +129,38 @@ impl Agent for ClaudeCodeAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let path = "~/.claude/settings.json";
+        let real = expand_home(path);
+        let _ = read_jsonc_strict(&real)?;
         atomic_write("claude", path, &self.preview_config(ctx))?;
         Ok(format!("已写入 {}", path))
     }
 
     fn restore(&self) -> Result<(), String> {
-        // The MCP writer ids on ".claude.json" is "claude" — the same id used
-        // for settings.json, so a single restore covers both backups.
-        restore_backup_if_exists("claude", "~/.claude.json")?;
-        restore_backup("claude", "~/.claude/settings.json")
+        // Strip only ProviderDock-owned MCP entries from ~/.claude.json so newer
+        // Claude Code project history and foreign MCP servers are never clobbered.
+        remove_owned_mcp_entries("claude", "~/.claude.json", "mcpServers")?;
+        let real = expand_home("~/.claude/settings.json");
+        if backup_file_path("claude", &real).exists() {
+            restore_backup("claude", "~/.claude/settings.json")
+        } else if real.exists() {
+            let mut root = read_jsonc_strict(&real)?;
+            if let Some(env) = root.get_mut("env").and_then(|v| v.as_object_mut()) {
+                for key in [
+                    "ANTHROPIC_BASE_URL",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                ] {
+                    env.remove(key);
+                }
+            }
+            write_atomic(&real, json_pretty(&root).as_bytes())
+                .map_err(|e| format!("还原 Claude Code 配置失败：{}", e))
+        } else {
+            Ok(())
+        }
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
