@@ -652,10 +652,11 @@ pub fn run() {
 
             // Seed gateway port from settings.
             if let Ok(db) = state.db.lock() {
-                let port = db
+                let raw_port = db
                     .get_setting("gatewayPort", "18080")
                     .parse::<u16>()
                     .unwrap_or(18080);
+                let port = if raw_port < 1024 { 18080 } else { raw_port };
                 state.gateway.port.store(port, Ordering::SeqCst);
                 let auto_start = db.get_setting("gatewayAutoStart", "true") == "true";
                 drop(db);
@@ -666,22 +667,41 @@ pub fn run() {
                 }
             }
 
-            // Background quota refresh: shortly after startup, then every 5 minutes,
-            // matching the reference app so balances stay current without user action.
+            // Background quota refresh: shortly after startup, then respecting each
+            // subscription's configured refresh_interval_minutes.
             {
                 let hub = state.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let mut last_refreshed: std::collections::HashMap<String, std::time::Instant> =
+                        std::collections::HashMap::new();
                     loop {
-                        for sub in hub.subs() {
+                        let now = std::time::Instant::now();
+                        let subs = hub.subs();
+                        let active_ids: std::collections::HashSet<String> =
+                            subs.iter().map(|s| s.id.clone()).collect();
+                        last_refreshed.retain(|id, _| active_ids.contains(id));
+
+                        for sub in subs {
                             if sub.api_key.trim().is_empty()
                                 || sub.quota_mode == model::QuotaMode::None
                             {
                                 continue;
                             }
+                            let interval = std::time::Duration::from_secs(
+                                (sub.refresh_interval_minutes.max(1) as u64) * 60,
+                            );
+                            let due = last_refreshed
+                                .get(&sub.id)
+                                .map(|prev| now.duration_since(*prev) >= interval)
+                                .unwrap_or(true);
+                            if !due {
+                                continue;
+                            }
+                            last_refreshed.insert(sub.id.clone(), std::time::Instant::now());
                             let _ = state::fetch_quota_for(&hub, &sub).await;
                         }
-                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     }
                 });
             }
