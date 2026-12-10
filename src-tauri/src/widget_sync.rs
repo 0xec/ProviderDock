@@ -43,17 +43,26 @@ pub fn sync_widget_state(app: &AppInner) {
                 .get("showInFloating")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if !show {
+            let qmode = s
+                .get("quotaMode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("balance");
+            if !show || qmode == "none" {
                 continue;
             }
+            let windows = if qmode == "balance" {
+                json!([])
+            } else {
+                s.get("windows").cloned().unwrap_or_else(|| json!([]))
+            };
             items.push(json!({
                 "id": s.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
                 "providerId": s.get("providerId").and_then(|v| v.as_str()).unwrap_or_default(),
                 "name": s.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
-                "quotaMode": s.get("quotaMode").and_then(|v| v.as_str()).unwrap_or("balance"),
+                "quotaMode": qmode,
                 "refreshIntervalMinutes": s.get("refreshIntervalMinutes").and_then(|v| v.as_i64()).unwrap_or(15),
                 "balanceText": s.get("balanceText").and_then(|v| v.as_str()).unwrap_or_default(),
-                "windows": s.get("windows").cloned().unwrap_or_else(|| json!([])),
+                "windows": windows,
                 "cardMetrics": s.get("cardMetrics").cloned().unwrap_or_else(|| json!([])),
             }));
         }
