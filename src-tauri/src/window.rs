@@ -394,7 +394,6 @@ pub fn set_float_widget_visible(app: &tauri::AppHandle, state: &AppState, value:
 /// Notify the macOS WidgetKit extension about the current visibility state.
 /// This ensures both the floating window and desktop widget respect the same
 /// "floatVisible" setting.
-#[cfg(target_os = "macos")]
 fn sync_widget_visibility(state: &AppState, _visible: bool) {
     // Update both the float widget window AND notify the WidgetKit extension
     // Deref the Arc<AppInner> to get &AppInner
