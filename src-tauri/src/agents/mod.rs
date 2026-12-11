@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub mod antigravity_cli;
 pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
@@ -309,6 +310,7 @@ impl AgentRegistry {
                 Arc::new(codex::CodexAgent),
                 Arc::new(omp::OmpAgent),
                 Arc::new(antigravity::AntigravityAgent),
+                Arc::new(antigravity_cli::AntigravityCliAgent),
                 Arc::new(grok_build::GrokBuildAgent),
             ],
         }
