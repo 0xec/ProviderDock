@@ -1,5 +1,5 @@
 pub mod antigravity;
-pub mod antigravity_cli;
+// pub mod antigravity_cli; // Antigravity CLI 已停用：wrapper 与独立配置目录已清理，与桌面版共用 ~/.gemini
 pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
@@ -310,7 +310,7 @@ impl AgentRegistry {
                 Arc::new(codex::CodexAgent),
                 Arc::new(omp::OmpAgent),
                 Arc::new(antigravity::AntigravityAgent),
-                Arc::new(antigravity_cli::AntigravityCliAgent),
+                // Arc::new(antigravity_cli::AntigravityCliAgent), // 已停用（见文件头模块注释）
                 Arc::new(grok_build::GrokBuildAgent),
             ],
         }
