@@ -5,7 +5,7 @@ use crate::gateway::http::{
 use crate::gateway::remote_image;
 use crate::gateway::router::{resolve_route, RouteResolution};
 use crate::modelsdev::ModelsDev;
-use crate::protocol::ir::CanonicalStreamEvent;
+use crate::protocol::ir::{self as effort_log, CanonicalStreamEvent};
 use crate::protocol::{self, codec_for, estimate_cost, Pricing, SseParser, Usage};
 use crate::providers::UpstreamBuildCtx;
 use crate::state::AppState;
@@ -272,6 +272,13 @@ pub async fn handle_request(
     } else {
         serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone())
     };
+
+    // Per-request "thinking effort in/out" line — one reason beyond the usual Forwarding line: a
+    // conversion can silently lose the effort (Anthropic only takes `thinking.budget_tokens`).
+    effort_log::log_effort_round(
+        &effort_log::read_incoming(&req_json),
+        &effort_log::read_outgoing(&out_body),
+    );
 
     // 7. Build and dispatch upstream HTTP request via Provider.
     let upstream_req = provider.build_upstream_request(&UpstreamBuildCtx {
@@ -784,6 +791,14 @@ fn record_usage(
         }
     }
     let est_cost = estimate_cost(&usage, &pricing);
+
+    // Context accounting: the advertised window against what this call cost, so a long session's
+    // growth is visible per request instead of only when the chat itself compacts.
+    if let Some(report) =
+        effort_log::context_report(usage.input_tokens, usage.output_tokens, route.model_spec.context_limit_k)
+    {
+        crate::logger::info("aisub.gateway", &format!("Context: {}", report));
+    }
 
     if usage.input_tokens > 0 || usage.output_tokens > 0 || !model_id.is_empty() || is_http_error {
         let now = chrono::Local::now();
