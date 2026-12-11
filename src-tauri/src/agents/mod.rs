@@ -3,6 +3,7 @@ pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
 pub mod config_io;
+pub mod grok_build;
 pub mod omp;
 pub mod opencode;
 
@@ -308,6 +309,7 @@ impl AgentRegistry {
                 Arc::new(codex::CodexAgent),
                 Arc::new(omp::OmpAgent),
                 Arc::new(antigravity::AntigravityAgent),
+                Arc::new(grok_build::GrokBuildAgent),
             ],
         }
     }
