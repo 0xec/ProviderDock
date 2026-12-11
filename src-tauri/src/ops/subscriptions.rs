@@ -152,6 +152,30 @@ pub fn save_subscription(
     (Some(saved_sub.id), final_toast)
 }
 
+pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
+    let (name, ordered_ids) = {
+        let Ok(mut r) = app.router.write() else {
+            return Ok(String::new());
+        };
+        if from >= r.subs.len() || to >= r.subs.len() || from == to {
+            return Ok(String::new());
+        }
+        let moved = r.subs.remove(from);
+        let name = moved.name.clone();
+        r.subs.insert(to, moved);
+        let ids: Vec<String> = r.subs.iter().map(|s| s.id.clone()).collect();
+        (name, ids)
+    };
+    if let Ok(db) = app.db.lock() {
+        if let Err(e) = db.save_subscription_order(&ordered_ids) {
+            crate::logger::warn("aisub.db", &format!("保存订阅排序失败: {}", e));
+            return Err(format!("保存订阅排序失败: {}", e));
+        }
+    }
+    app.emit_subscriptions_updated();
+    Ok(format!("✓ 已调整「{}」顺序", name))
+}
+
 pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
     let updated = {
         let Ok(mut r) = app.router.write() else {

@@ -38,7 +38,8 @@ impl Db {
                 quota_mode INTEGER, refresh_minutes INTEGER, models_json TEXT,
                 windows_json TEXT, balance_text TEXT, status_json TEXT, last_quota_refresh_text TEXT,
                 show_in_floating INTEGER NOT NULL DEFAULT 1,
-                quota_snapshot_json TEXT
+                quota_snapshot_json TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS agent_plans (
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
@@ -82,6 +83,10 @@ impl Db {
             "ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT",
             [],
         );
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
@@ -101,7 +106,7 @@ impl Db {
             "SELECT id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc,
                     team_id, project_id, quota_mode, refresh_minutes, models_json, windows_json,
                     balance_text, status_json, last_quota_refresh_text, show_in_floating,
-                    quota_snapshot_json FROM subscriptions ORDER BY rowid",
+                    quota_snapshot_json FROM subscriptions ORDER BY sort_order ASC, rowid ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let quota_mode: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or(0);
@@ -170,8 +175,9 @@ impl Db {
             "INSERT INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
               project_id, quota_mode, refresh_minutes, models_json, windows_json, balance_text,
-              status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+              status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json, sort_order)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
+                     (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM subscriptions))
              ON CONFLICT(id) DO UPDATE SET
               provider_id=excluded.provider_id, name=excluded.name, protocol=excluded.protocol,
               endpoint=excluded.endpoint, quota_endpoint=excluded.quota_endpoint,
@@ -210,6 +216,18 @@ impl Db {
     pub fn delete_subscription(&self, id: &str) -> rusqlite::Result<()> {
         self.conn
             .execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn save_subscription_order(&self, ordered_ids: &[String]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE subscriptions SET sort_order = ?1 WHERE id = ?2")?;
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                stmt.execute(params![idx as i64, id])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

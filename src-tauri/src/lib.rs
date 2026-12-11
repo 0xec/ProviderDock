@@ -170,6 +170,15 @@ async fn save_subscription_account(
 }
 
 #[tauri::command]
+fn move_subscription(
+    app: tauri::State<'_, App>,
+    from_index: usize,
+    to_index: usize,
+) -> Result<String, String> {
+    ops::subscriptions::move_subscription(&app.inner().clone(), from_index, to_index)
+}
+
+#[tauri::command]
 fn delete_subscription_account(app: tauri::State<'_, App>, sub_id: String) -> String {
     ops::subscriptions::delete_subscription(&app.inner().clone(), &sub_id)
 }
@@ -671,6 +680,7 @@ pub fn run() {
             sync_agent_config,
             save_agent_env,
             save_subscription_account,
+            move_subscription,
             delete_subscription_account,
             toggle_subscription_floating,
             update_model_limits,
