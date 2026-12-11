@@ -524,6 +524,23 @@ impl Agent for CodexAgent {
             if is_remote_mcp_transport(&transport) {
                 let url = extract_http_url(&transport);
                 mcp_block.push(format!("url = \"{}\"", toml_escape(&url)));
+                // 远程 MCP 的自定义请求头：[mcp_servers.<name>.http_headers]
+                let headers = crate::agents::config_io::m_headers(m);
+                if let Some(obj) = headers.as_object() {
+                    if !obj.is_empty() {
+                        mcp_block.push(format!(
+                            "[mcp_servers.{}.http_headers]",
+                            toml_table_key(&name)
+                        ));
+                        for (k, v) in obj {
+                            mcp_block.push(format!(
+                                "\"{}\" = \"{}\"",
+                                toml_escape(k),
+                                toml_escape(&v.as_str().unwrap_or("").to_string())
+                            ));
+                        }
+                    }
+                }
             } else {
                 let parts = parse_shell_args(&transport);
                 if parts.is_empty() {

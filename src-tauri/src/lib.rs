@@ -282,8 +282,9 @@ fn save_mcp_server(
     name: String,
     transport: String,
     desc: String,
+    headers: Option<std::collections::HashMap<String, String>>,
 ) -> String {
-    ops::mcp::save_mcp_server(&app.inner().clone(), &mcp_id, &name, &transport, &desc)
+    ops::mcp::save_mcp_server(&app.inner().clone(), &mcp_id, &name, &transport, &desc, headers.as_ref())
 }
 
 #[tauri::command]

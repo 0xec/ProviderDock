@@ -13,7 +13,7 @@ import {
   Typography,
   theme,
 } from "antd";
-import { DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
+import { DeleteOutlined, EditOutlined, PlusOutlined, MinusCircleOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../Icon";
@@ -38,12 +38,15 @@ export default function McpPage() {
   const [isRemote, setIsRemote] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // 远程 MCP 请求头：KEY:VALUE 行列表，保存时随表单一起写入
+  const [headerRows, setHeaderRows] = useState<{ key: string; value: string }[]>([]);
   const [form] = Form.useForm();
 
   const openNew = () => {
     setEditing(null);
     setIsRemote(false);
     setError("");
+    setHeaderRows([]);
     form.resetFields();
     setOpen(true);
   };
@@ -51,8 +54,26 @@ export default function McpPage() {
     setEditing(m);
     setIsRemote(isRemoteTransport(m.transport));
     setError("");
+    const rows = Object.entries(m.headers ?? {}).map(([key, value]) => ({ key, value }));
+    setHeaderRows(rows);
     form.setFieldsValue({ name: m.name, transport: m.transport, desc: m.desc });
     setOpen(true);
+  };
+
+  // 解析 KEY:VALUE 行 → 请求头对象；返回 null 表示存在格式错误
+  const parseHeaders = (): Record<string, string> | null => {
+    const out: Record<string, string> = {};
+    const seen = new Set<string>();
+    for (const row of headerRows) {
+      const key = row.key.trim();
+      const value = row.value.trim();
+      if (!key && !value) continue;
+      if (!key) return null;
+      if (seen.has(key.toLowerCase())) return null;
+      seen.add(key.toLowerCase());
+      out[key] = value;
+    }
+    return out;
   };
 
   const save = async () => {
@@ -74,7 +95,16 @@ export default function McpPage() {
         setError("远程服务器地址需以 http:// 或 https:// 开头");
         return;
       }
-      const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "");
+      let headers: Record<string, string> | undefined;
+      if (isRemote && headerRows.some((r) => r.key.trim() || r.value.trim())) {
+        const parsed = parseHeaders();
+        if (!parsed) {
+          setError("请求头格式错误：每行需为 KEY: VALUE，且 KEY 不能为空或重复");
+          return;
+        }
+        headers = parsed;
+      }
+      const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "", headers);
       setOpen(false);
       toast(msg);
       await reload();
@@ -153,6 +183,9 @@ export default function McpPage() {
                         }}
                       >
                         {remote ? "远程服务器" : "本地命令"}
+                        {remote && m.headers && Object.keys(m.headers).length > 0
+                          ? ` · ${Object.keys(m.headers).length} 个请求头`
+                          : ""}
                       </span>
                     </Flex>
 
@@ -283,6 +316,58 @@ export default function McpPage() {
           <Form.Item name="desc" label="描述">
             <Input placeholder="可选：简短说明该 MCP 的用途" />
           </Form.Item>
+          {isRemote && (
+            <Form.Item
+              label="请求头（可选）"
+              extra="以 KEY: VALUE 方式填写，调用该远程 MCP 时会附带这些请求头（如 Authorization: Bearer xxx）"
+              style={{ marginBottom: 12 }}
+            >
+              <Flex vertical gap={8}>
+                {headerRows.map((row, index) => (
+                  <Flex key={index} align="center" gap={8}>
+                    <Input
+                      value={row.key}
+                      onChange={(e) =>
+                        setHeaderRows((prev) =>
+                          prev.map((r, i) => (i === index ? { ...r, key: e.target.value } : r)),
+                        )
+                      }
+                      placeholder="KEY"
+                      spellCheck={false}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                    <Text type="secondary" style={{ flexShrink: 0 }}>:</Text>
+                    <Input
+                      value={row.value}
+                      onChange={(e) =>
+                        setHeaderRows((prev) =>
+                          prev.map((r, i) => (i === index ? { ...r, value: e.target.value } : r)),
+                        )
+                      }
+                      placeholder="VALUE"
+                      spellCheck={false}
+                      style={{ flex: 2, minWidth: 0 }}
+                    />
+                    <Button
+                      type="text"
+                      danger
+                      icon={<MinusCircleOutlined />}
+                      aria-label="删除请求头"
+                      onClick={() => setHeaderRows((prev) => prev.filter((_, i) => i !== index))}
+                    />
+                  </Flex>
+                ))}
+                <Button
+                  type="dashed"
+                  size="small"
+                  icon={<PlusOutlined />}
+                  onClick={() => setHeaderRows((prev) => [...prev, { key: "", value: "" }])}
+                >
+                  添加请求头
+                </Button>
+              </Flex>
+            </Form.Item>
+          )}
           {error && <Alert type="error" showIcon message={error} />}
         </Form>
       </Modal>

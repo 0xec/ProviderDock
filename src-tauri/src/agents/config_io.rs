@@ -311,6 +311,21 @@ pub fn is_remote_mcp_transport(transport: &str) -> bool {
         || lower.starts_with("sse:")
 }
 
+/// 从 DB 记录中取出自定义请求头，转为 {"KEY": "VALUE"} 对象；空或非法时返回空对象。
+pub fn m_headers(m: &Value) -> Value {
+    let mut out = Map::new();
+    if let Some(obj) = m.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let k = k.trim();
+            if k.is_empty() {
+                continue;
+            }
+            out.insert(k.to_string(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
 pub fn mcp_json_map(servers: &[Value], opencode_format: bool) -> Value {
     let mut out = Map::new();
     for m in servers {
@@ -321,10 +336,24 @@ pub fn mcp_json_map(servers: &[Value], opencode_format: bool) -> Value {
         }
         if is_remote_mcp_transport(&transport) {
             let url = extract_http_url(&transport);
+            // 远程服务的自定义请求头（DB headers 字段），非空时写入各 Agent 配置
+            let headers = m_headers(m);
             if opencode_format {
-                out.insert(name, json!({"type": "remote", "url": url, "enabled": true}));
+                let mut entry = json!({"type": "remote", "url": url, "enabled": true});
+                if let Value::Object(h) = &headers {
+                    if !h.is_empty() {
+                        entry["headers"] = headers;
+                    }
+                }
+                out.insert(name, entry);
             } else {
-                out.insert(name, json!({"type": "http", "url": url, "enabled": true}));
+                let mut entry = json!({"type": "http", "url": url, "enabled": true});
+                if let Value::Object(h) = &headers {
+                    if !h.is_empty() {
+                        entry["headers"] = headers;
+                    }
+                }
+                out.insert(name, entry);
             }
         } else {
             let parts = parse_shell_args(&transport);
