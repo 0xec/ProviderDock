@@ -3,6 +3,7 @@ import type { InputRef } from "antd";
 import {
   App as AntApp,
   Button,
+  Collapse,
   Checkbox,
   Col,
   Empty,
@@ -107,31 +108,53 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             borderRight: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
-          <Flex
-            align="center"
-            justify="space-between"
-            style={{ padding: "10px 12px 8px", flexShrink: 0 }}
-          >
-            <Text strong style={{ fontSize: 12, color: token.colorTextSecondary }}>
-              已添加的 Plan ({subscriptions.length})
-            </Text>
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => {
-                setEditSub(null);
-                setEditorOpen(true);
+          <div style={{ flex: 1, overflow: "auto", padding: "8px 8px 8px" }}>
+            <Collapse
+              defaultActiveKey={["plans"]}
+              expandIconPosition="end"
+              expandIcon={() => null}
+              style={{
+                background: "transparent",
+                borderColor: "transparent",
               }}
-            >
-              添加
-            </Button>
-          </Flex>
-
-          <div style={{ flex: 1, overflow: "auto", padding: "0 8px 8px" }}>
-            {subscriptions.length === 0 ? (
-              <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32 }} />
-            ) : (
+              items={[
+                {
+                  key: "plans",
+                  collapsible: "disabled",
+                  style: {
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    borderRadius: 8,
+                    overflow: "hidden",
+                    background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
+                  },
+                  styles: {
+                    body: { padding: 0, overflow: "hidden" },
+                    header: { cursor: "default" },
+                  },
+                  label: (
+                    <Flex align="center" justify="space-between" style={{ width: "100%" }}>
+                      <Text strong style={{ fontSize: 13 }}>
+                        已添加的 Plan（{subscriptions.length}）
+                      </Text>
+                      <Tooltip title="添加订阅">
+                        <Button
+                          size="small"
+                          type="primary"
+                          icon={<PlusOutlined />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditSub(null);
+                            setEditorOpen(true);
+                          }}
+                        />
+                      </Tooltip>
+                    </Flex>
+                  ),
+                  children: (
+                    <div style={{ padding: "0 0 4px" }}>
+                      {subscriptions.length === 0 ? (
+                        <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32, marginBottom: 32 }} />
+                      ) : (
               <Flex vertical gap={2}>
                 {subscriptions.map((s) => {
                   const selected = s.id === sub?.id;
@@ -144,6 +167,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       style={{
                         cursor: "pointer",
                         padding: "7px 9px",
+                        margin: "3px 0",
                         borderRadius: 8,
                         background: selected ? token.colorPrimary : "transparent",
                         transition: "background 0.15s ease",
@@ -179,9 +203,14 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       </Flex>
                     </Flex>
                   );
-                })}
-              </Flex>
-            )}
+                      })}
+                    </Flex>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
           </div>
         </Flex>
       )}
