@@ -1,4 +1,5 @@
 use crate::gateway::Gateway;
+use crate::gateway::session_lock::SessionModelLock;
 use crate::model::*;
 use crate::modelsdev::ModelsDev;
 use crate::providers::{self, Provider, QuotaFetchCtx};
@@ -19,6 +20,8 @@ pub struct AppInner {
     pub gateway: Arc<Gateway>,
     pub models_dev: Arc<ModelsDev>,
     pub router: RwLock<RouterState>,
+    /// 会话级模型锁定表（首见即锁定；同会话模型不符判定为后台征用，改道默认绑定）。
+    pub session_lock: Mutex<SessionModelLock>,
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
@@ -57,6 +60,7 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
+            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
         })
@@ -72,6 +76,7 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
+            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
         })

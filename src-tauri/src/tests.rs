@@ -437,10 +437,94 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
         cd.as_ref(),
         "claude-desktop",
         "claude-sonnet-4-5[1m]",
+        None,
+        None,
+        0,
     );
     assert!(route.found);
     assert_eq!(route.model_id, "deepseek-chat");
     assert_eq!(route.provider.unwrap().id(), "deepseek");
+    assert!(!route.session_redirected);
+}
+
+#[test]
+fn session_lock_redirects_background_model_to_locked_binding() {
+    use crate::gateway::session_lock::SessionModelLock;
+    let sub_a = SubscriptionAccount {
+        id: "sub_a".into(),
+        provider_id: "deepseek".into(),
+        name: "A".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_b".into(),
+        provider_id: "glm".into(),
+        name: "B".into(),
+        endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
+        models: vec![ModelSpec::new("hy4-flash", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
+            AgentBinding { sub_id: "sub_b".into(), model_id: "hy4-flash".into() },
+        ],
+        default_binding: AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
+        env: Default::default(),
+    };
+    let ag = agents::registry().get("antigravity").unwrap();
+    let mut lock = SessionModelLock::default();
+
+    // 会话首条请求（主对话，model-a）：锁定 model-a。
+    let r1 = resolve_route(
+        &[sub_a.clone(), sub_b.clone()],
+        &[plan.clone()],
+        ag.as_ref(),
+        "antigravity",
+        "model-a",
+        Some(&mut lock),
+        Some("ses_x"),
+        1000,
+    );
+    assert!(r1.found && !r1.session_redirected);
+    assert_eq!(r1.model_id, "model-a");
+
+    // 同会话第二条请求携带 hy4-flash（后台征用）：改道回锁定的 model-a。
+    let r2 = resolve_route(
+        &[sub_a.clone(), sub_b.clone()],
+        &[plan.clone()],
+        ag.as_ref(),
+        "antigravity",
+        "hy4-flash",
+        Some(&mut lock),
+        Some("ses_x"),
+        1001,
+    );
+    assert!(r2.found && r2.session_redirected);
+    assert_eq!(r2.model_id, "model-a");
+    assert_eq!(r2.original_model, "hy4-flash");
+    assert_eq!(r2.sub.unwrap().id, "sub_a");
+
+    // 新会话（后台通道独立会话）首条 hy4-flash：正常按绑定解析，不改道。
+    let r3 = resolve_route(
+        &[sub_a, sub_b],
+        &[plan],
+        ag.as_ref(),
+        "antigravity",
+        "hy4-flash",
+        Some(&mut lock),
+        Some("ses_y"),
+        1002,
+    );
+    assert!(r3.found && !r3.session_redirected);
+    assert_eq!(r3.model_id, "hy4-flash");
+    assert_eq!(r3.sub.unwrap().id, "sub_b");
 }
 
 // =========================================================================
