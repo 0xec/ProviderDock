@@ -71,7 +71,68 @@ pub async fn handle_request(
         .unwrap_or("")
         .to_string();
 
-    let route = resolve_route(&subs, &plans, agent.as_ref(), &agent_id, &incoming_model);
+    // 3a. Derive session seed first（Agent-aware header extraction + deterministic fallback）：
+    //     会话级模型锁定需要它作为键，故提前到路由解析之前。
+    let session_seed = agent
+        .extract_session_id(&req.headers, &req_json)
+        .unwrap_or_else(|| {
+            let seed = derive_session_seed(&req.body);
+            format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
+        });
+
+    // 3b. 会话级模型锁定：每 512 次请求顺带过期清理，防止长期运行内存增长。
+    static REQ_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let req_no = REQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Mutex 中毒（其他线程 panic）时退回无锁定的原行为，绝不让网关因此拒绝服务。
+    // 锁只在同步段内持有，避免 guard 跨 await 导致 future 非 Send。
+    let mut route = {
+        let mut guard = app.session_lock.lock().ok();
+        if let Some(g) = guard.as_deref_mut() {
+            if req_no.is_multiple_of(512) {
+                g.prune(now_secs);
+            }
+            let _ = &g;
+        }
+        resolve_route(
+            &subs,
+            &plans,
+            agent.as_ref(),
+            &agent_id,
+            &incoming_model,
+            guard.as_deref_mut(),
+            Some(&session_seed),
+            now_secs,
+        )
+    };
+    // 客户端后台通道识别（第二道防线，公共逻辑见 background_probe 模块）：
+    // 判定为后台探针（无工具定义的小 body 请求）时改道到该 Agent 的默认绑定。
+    if let Some(_kind) = crate::gateway::background_probe::classify_probe(&req_json, req.body.len())
+    {
+        if let Some(plan) = agent_plan {
+            let redirected = crate::gateway::background_probe::redirect_to_default_binding(
+                &mut route,
+                &agent_id,
+                &incoming_model,
+                &subs,
+                &plan.default_binding.sub_id,
+                &plan.default_binding.model_id,
+            );
+            if redirected {
+                crate::logger::info(
+                    "aisub.gateway",
+                    &format!(
+                        "Probe redirect: model={} -> {} (agent={})",
+                        incoming_model, route.model_id, agent_id
+                    ),
+                );
+            }
+        }
+    }
+
     let model_id = if route.model_id.is_empty() {
         incoming_model.clone()
     } else {
@@ -212,14 +273,6 @@ pub async fn handle_request(
         serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone())
     };
 
-    // 6. Derive session seed (Agent-aware header extraction + deterministic fallback).
-    let session_seed = agent
-        .extract_session_id(&req.headers, &req_json)
-        .unwrap_or_else(|| {
-            let seed = derive_session_seed(&req.body);
-            format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
-        });
-
     // 7. Build and dispatch upstream HTTP request via Provider.
     let upstream_req = provider.build_upstream_request(&UpstreamBuildCtx {
         sub: &sub,
@@ -230,10 +283,18 @@ pub async fn handle_request(
         upstream_protocol,
     });
 
+    let redirect_note = if route.session_redirected {
+        format!(
+            " sessionRedirected={}->{}",
+            route.original_model, model_id
+        )
+    } else {
+        String::new()
+    };
     crate::logger::info(
         "aisub.gateway",
         &format!(
-            "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}",
+            "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}{}",
             req.method,
             req.path,
             agent_id,
@@ -247,7 +308,8 @@ pub async fn handle_request(
                 "passthrough".into()
             },
             upstream_protocol,
-            upstream_req.url
+            upstream_req.url,
+            redirect_note
         ),
     );
 
