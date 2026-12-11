@@ -220,10 +220,11 @@ export default function AgentsPage({
             accordion
             expandIconPosition="end"
             defaultActiveKey={["enabled"]}
-            style={{
-              background: "transparent",
-              borderColor: "transparent",
-            }}
+              style={{
+                background: "transparent",
+                borderColor: "transparent",
+              }}
+              styles={{ header: { height: 50, minHeight: 50, boxSizing: "border-box" } }}
             items={[
               {
                 key: "enabled",
@@ -566,7 +567,7 @@ function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
             style={{
               cursor: "pointer",
               padding: "6px 8px",
-              margin: "3px 0",
+              margin: "3px 3px",
               borderRadius: 8,
               background: selected ? token.colorPrimary : undefined,
             }}
