@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  Collapse,
   Divider,
   Dropdown,
   Empty,
@@ -151,7 +152,7 @@ export default function AgentsPage({
   onOpenPool: () => void;
   onOpenMcp: () => void;
 }) {
-  const { settings, agents, subscriptions, mcpServers, selectedAgentId, setSelectedAgentId, run } = useApp();
+  const { settings, agents, subscriptions, mcpServers, selectedAgentId, run } = useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
   const [preview, setPreview] = useState<string | null>(null);
@@ -177,11 +178,19 @@ export default function AgentsPage({
       ),
     [agents]
   );
-  const installedCount = useMemo(
-    () => agents.filter((a) => a.installed).length,
-    [agents]
+  // Sidebar drawer split: 已启用 (installed & enabled) / 未启用 (everything
+  // else), both kept in the sidebar's sort order so the counts update live
+  // when an agent is toggled and it moves between drawers.
+  const enabledAgents = useMemo(
+    () => sorted.filter((a) => a.installed && a.enabled),
+    [sorted]
   );
-  const agent = agents.find((a) => a.id === selectedAgentId) ?? sorted[0] ?? agents[0];
+  const disabledAgents = useMemo(
+    () => sorted.filter((a) => !(a.installed && a.enabled)),
+    [sorted]
+  );
+  // No fallback: with nothing selected the content pane shows the empty state.
+  const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const enabled = agent?.enabled ?? false;
 
   const boundFor = (subId: string) =>
@@ -196,84 +205,62 @@ export default function AgentsPage({
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
       {sidebarOpen && (
-        <SurfaceCard
-          size="small"
-          variant="borderless"
+        <div
           style={{
             width: 236,
             height: "100%",
-            borderRadius: 0,
             overflow: "auto",
             flex: "0 0 auto",
-            border: "none",
             borderRight: `1px solid ${token.colorBorderSecondary}`,
             background: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
+            padding: "6px 4px",
           }}
-          styles={{ body: { padding: 6 } }}
-          title={`Agent (${installedCount}/${agents.length})`}
-          extra={<Text type="secondary" style={{ fontSize: 12 }}>多模型模式</Text>}
         >
-          <List
-            size="small"
-            dataSource={sorted}
-            split={false}
-            renderItem={(a) => {
-              const selected = a.id === agent?.id;
-              return (
-                <List.Item
-                  onClick={() => setSelectedAgentId(a.id)}
-                  style={{
-                    cursor: "pointer",
-                    padding: "6px 8px",
-                    marginBottom: 2,
-                    borderRadius: 6,
-                    background: selected ? token.colorPrimary : undefined,
-                  }}
-                >
-                  <Flex
-                    align="center"
-                    gap={10}
-                    style={{ width: "100%", minWidth: 0, opacity: a.installed && a.enabled ? 1 : 0.55 }}
-                  >
-                    <BrandAvatar
-                      name={a.id}
-                      glyph={a.glyph}
-                      color={selected ? "#FFFFFF" : "currentColor"}
-                      size={26}
-                    />
-                    <Flex vertical style={{ minWidth: 0, flex: 1 }}>
-                      <Text
-                        strong
-                        ellipsis
-                        style={{
-                          fontSize: 13,
-                          lineHeight: "18px",
-                          color: selected ? "#FFFFFF" : undefined,
-                        }}
-                      >
-                        {a.name}
-                      </Text>
-                      <Text
-                        ellipsis
-                        style={{
-                          fontSize: 11,
-                          lineHeight: "15px",
-                          color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
-                        }}
-                      >
-                        {!a.installed
-                          ? "未安装"
-                          : a.enabled
-                          ? `已启用 ${a.bindingCount} 个模型`
-                          : "未启用 · 默认配置"}
-                      </Text>
-                    </Flex>
-                  </Flex>
-                </List.Item>
-              );
+          <Collapse
+            accordion
+            expandIconPosition="end"
+            defaultActiveKey={["enabled"]}
+            style={{
+              background: "transparent",
+              borderColor: "transparent",
             }}
+            items={[
+              {
+                key: "enabled",
+                style: {
+                  marginBottom: 8,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  borderRadius: 8,
+                  overflow: "hidden",
+                  background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
+                },
+                styles: { body: { padding: 0 } },
+                label: (
+                  <Text strong style={{ fontSize: 13 }}>
+                    已启用（{enabledAgents.length}）
+                  </Text>
+                ),
+                children: <AgentSidebarList agents={enabledAgents} />,
+              },
+              {
+                key: "disabled",
+                style: {
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  borderRadius: 8,
+                  overflow: "hidden",
+                  background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
+                },
+                styles: { body: { padding: 0 } },
+                label: (
+                  <Text strong style={{ fontSize: 13 }}>
+                    未启用（{disabledAgents.length}）
+                  </Text>
+                ),
+                children: <AgentSidebarList agents={disabledAgents} />,
+              },
+            ]}
           />
-        </SurfaceCard>
+        </div>
       )}
 
       <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
@@ -553,6 +540,80 @@ export default function AgentsPage({
         </Typography.Paragraph>
       </Modal>
     </Flex>
+  );
+}
+
+function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
+  const { selectedAgentId, setSelectedAgentId } = useApp();
+  const { token } = antdTheme.useToken();
+  if (agents.length === 0) {
+    return (
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        暂无 Agent
+      </Text>
+    );
+  }
+  return (
+    <List
+      size="small"
+      dataSource={agents}
+      split={false}
+      renderItem={(a) => {
+        const selected = a.id === selectedAgentId;
+        return (
+          <List.Item
+            onClick={() => setSelectedAgentId(a.id)}
+            style={{
+              cursor: "pointer",
+              padding: "6px 8px",
+              margin: "3px 0",
+              borderRadius: 8,
+              background: selected ? token.colorPrimary : undefined,
+            }}
+          >
+            <Flex
+              align="center"
+              gap={10}
+              style={{ width: "100%", minWidth: 0, opacity: a.installed && a.enabled ? 1 : 0.55 }}
+            >
+              <BrandAvatar
+                name={a.id}
+                glyph={a.glyph}
+                color={selected ? "#FFFFFF" : "currentColor"}
+                size={26}
+              />
+              <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                <Text
+                  strong
+                  ellipsis
+                  style={{
+                    fontSize: 13,
+                    lineHeight: "18px",
+                    color: selected ? "#FFFFFF" : undefined,
+                  }}
+                >
+                  {a.name}
+                </Text>
+                <Text
+                  ellipsis
+                  style={{
+                    fontSize: 11,
+                    lineHeight: "15px",
+                    color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
+                  }}
+                >
+                  {!a.installed
+                    ? "未安装"
+                    : a.enabled
+                    ? `已启用 ${a.bindingCount} 个模型`
+                    : "未启用 · 默认配置"}
+                </Text>
+              </Flex>
+            </Flex>
+          </List.Item>
+        );
+      }}
+    />
   );
 }
 
