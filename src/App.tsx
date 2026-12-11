@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   App as AntApp,
-  Badge,
   Button,
   ConfigProvider,
   Layout,
@@ -20,6 +19,7 @@ import {
   MenuUnfoldOutlined,
   MenuFoldOutlined,
   AppstoreOutlined,
+  ApiOutlined,
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppProvider, useApp } from "./store";
@@ -145,18 +145,26 @@ function TitleBar({
         <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
 
         <Space size={6} align="center">
-          <Space size={6} style={{ paddingInline: 4 }}>
-            <Badge
-              color={settings.gatewayAutoStart ? token.colorSuccess : token.colorTextDisabled}
-              dot
-            />
-            <span>{settings.gatewayAutoStart ? "路由已开启" : "路由未启动"}</span>
-          </Space>
-          <Tooltip title="悬浮窗总览">
+          <Tooltip title={settings.gatewayAutoStart ? "本地路由网关已启动" : "本地路由网关未启动"}>
             <Button
               size="small"
               type="text"
-              icon={<AppstoreOutlined />}
+              icon={<ApiOutlined style={{ color: settings.gatewayAutoStart ? token.colorSuccess : undefined }} />}
+              onClick={async () => {
+                try {
+                  await api.setSetting("gatewayAutoStart", String(!settings.gatewayAutoStart));
+                  await reload();
+                } catch (e) {
+                  toast(`⚠ 切换路由网关失败: ${String(e)}`);
+                }
+              }}
+            />
+          </Tooltip>
+          <Tooltip title={settings.floatVisible ? "悬浮窗总览已开启" : "悬浮窗总览已关闭"}>
+            <Button
+              size="small"
+              type="text"
+              icon={<AppstoreOutlined style={{ color: settings.floatVisible ? token.colorSuccess : undefined }} />}
               onClick={() => {
                 api.toggleFloatingWidget().catch((e) => toast(`⚠ 打开悬浮窗失败: ${String(e)}`));
               }}
