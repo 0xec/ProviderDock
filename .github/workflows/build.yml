@@ -99,6 +99,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$TAG" '
+              $0 ~ "^## \\[" tag "\\]" { found=1; next }
+              found && $0 ~ "^## \\[" { exit }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+          fi
+          if [ ! -s release-notes.md ]; then
+            echo "No section for $TAG in CHANGELOG.md" > /dev/null
+          fi
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -109,4 +127,5 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
+          body_path: release-notes.md
           generate_release_notes: true
