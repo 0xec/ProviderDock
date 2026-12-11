@@ -229,6 +229,8 @@ export const api = {
     }),
   deleteSubscription: (subId: string) =>
     invoke<string>("delete_subscription_account", { subId }),
+  moveSubscription: (fromIndex: number, toIndex: number) =>
+    invoke<string>("move_subscription", { fromIndex, toIndex }),
   toggleSubscriptionFloating: (subId: string) =>
     invoke<string>("toggle_subscription_floating", { subId }),
 
