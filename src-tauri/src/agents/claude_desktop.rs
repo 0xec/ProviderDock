@@ -61,6 +61,19 @@ fn profile_id() -> &'static str {
     "00000000-0000-4000-8000-000000157210"
 }
 
+/// supports1m 的门槛，单位与 `context_limit_k` 一致（tokens/1000）。低于此值不声明 1M：
+/// 声明只是承诺，Desktop 会照此发请求，上游接不住 1M 请求就会在长对话中途失败；
+/// 不声明只是按 200K 提前压缩，代价小得多。上限挡掉填错或异常的值。
+const ONE_M_MIN_CTX_K: i32 = 900;
+const CTX_K_SANITY_CEILING: i32 = 1_500_000;
+
+fn ctx_declares_1m(ctx_k: Option<i32>) -> bool {
+    match ctx_k {
+        Some(k) => (ONE_M_MIN_CTX_K..=CTX_K_SANITY_CEILING).contains(&k),
+        None => false,
+    }
+}
+
 /// Desktop 的 effort 档位枚举只接受这五个值；其它值会被整条 drop 并报配置警告。
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -190,8 +203,16 @@ impl Agent for ClaudeDesktopAgent {
             if let Some(behaves) = alias_behaves_as(&alias) {
                 m["behavesAs"] = json!(behaves);
             }
-            // 不声明 supports1m/prefer1m：按模型默认窗口（200K）运行，超限触发 Desktop 压缩；
-            // 1M 声明是纯承诺，上游不支持时会在长对话中途报错。
+            // 上游目录里的模型窗口够大才声明 1M，与 behavesAs 无关：behavesAs 只是让桌面端
+            // 认得这个别名（并继承目标模型的档位），窗口按条目声明走。
+            // 窗口不够就不声明——声明是纯承诺，桌面端会照此发请求，上游接不住会在长对话
+            // 中途失败；不声明则按默认窗口跑，由桌面端压缩兜底。
+            if spec.is_some_and(|s| ctx_declares_1m(Some(s.context_limit_k))) {
+                m["supports1m"] = json!(true);
+                // prefer1m 让单条目直接用 1M；只有 supports1m 时桌面端会另开一个名字带 1M
+                // 的次级条目，得用户手动选。
+                m["prefer1m"] = json!(true);
+            }
             models.push(m);
         }
         if !models.is_empty() {
