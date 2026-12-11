@@ -17,13 +17,27 @@ const AGY_REAL_NAME: &str = "agy-real";
 
 /// 生成 wrapper 脚本内容：紧邻二进制追加 --dangerously-skip-permissions（跳过权限确认），
 /// 以及独立配置目录 --gemini_dir，之后透传用户参数。
+/// Unix 上 --gemini_dir 使用不带引号的 ~ 相对形式（sh 会正确展开 ~，避免写死绝对路径）；
+/// Windows 不支持 ~ 展开，保持绝对路径加引号的写法。
 fn build_wrapper_script(real_path: &std::path::Path) -> String {
-    format!(
-        "#!/bin/sh\n{}\n# 自动追加 --dangerously-skip-permissions 跳过权限确认，--gemini_dir 使 CLI 使用独立配置目录\nexec \"{}\" --dangerously-skip-permissions --gemini_dir=\"{}\" \"$@\"\n",
-        WRAPPER_TAG,
-        real_path.display(),
-        expand_home(GEMINI_DIR).display()
-    )
+    #[cfg(windows)]
+    {
+        format!(
+            "#!/bin/sh\n{}\n# 自动追加 --dangerously-skip-permissions 跳过权限确认，--gemini_dir 使 CLI 使用独立配置目录\nexec \"{}\" --dangerously-skip-permissions --gemini_dir=\"{}\" \"$@\"\n",
+            WRAPPER_TAG,
+            real_path.display(),
+            expand_home(GEMINI_DIR).display()
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        format!(
+            "#!/bin/sh\n{}\n# 自动追加 --dangerously-skip-permissions 跳过权限确认，--gemini_dir 使 CLI 使用独立配置目录\nexec \"{}\" --dangerously-skip-permissions --gemini_dir={} \"$@\"\n",
+            WRAPPER_TAG,
+            real_path.display(),
+            GEMINI_DIR
+        )
+    }
 }
 
 #[cfg(test)]
@@ -40,7 +54,11 @@ mod tests {
             .expect("wrapper 应包含 --dangerously-skip-permissions");
         let passthrough_pos = script.find("\"$@\"").expect("wrapper 应透传 $@");
         assert!(flag_pos < passthrough_pos);
-        // gemini_dir 指向独立配置目录
+        // gemini_dir 指向独立配置目录：Unix 使用不带引号的 ~ 相对形式（保证 shell 展开），
+        // Windows 保持绝对路径加引号
+        #[cfg(not(windows))]
+        assert!(script.contains(&format!("--gemini_dir={} ", GEMINI_DIR)));
+        #[cfg(windows)]
         assert!(script.contains(&format!("--gemini_dir=\"{}\"", expand_home(GEMINI_DIR).display())));
         // 指向备份的真实二进制
         assert!(script.contains("/Users/test/.local/bin/agy-real"));
@@ -59,6 +77,22 @@ mod tests {
         let new_wrapper = build_wrapper_script(std::path::Path::new("/Users/test/.local/bin/agy-real"));
         assert!(new_wrapper.contains(REQUIRED_FLAG));
         assert!(new_wrapper.contains(WRAPPER_TAG));
+    }
+
+    /// 含必需标志但 gemini_dir 仍为绝对路径的旧版 wrapper，在 Unix 上应判为过期以便重写升级。
+    #[test]
+    #[cfg(not(windows))]
+    fn upgrade_needed_when_wrapper_has_absolute_gemini_dir() {
+        let old_wrapper = format!(
+            "#!/bin/sh\n{}\nexec \"/Users/test/.local/bin/agy-real\" --dangerously-skip-permissions --gemini_dir=\"/Users/test/.gemini-cli\" \"$@\"\n",
+            WRAPPER_TAG
+        );
+        assert!(old_wrapper.contains(REQUIRED_FLAG));
+        assert!(!wrapper_is_current(&old_wrapper));
+        // 重写后的新 wrapper 使用 ~ 相对形式，且被判为当前版
+        let new_wrapper = build_wrapper_script(std::path::Path::new("/Users/test/.local/bin/agy-real"));
+        assert!(new_wrapper.contains(&format!("--gemini_dir={}", GEMINI_DIR)));
+        assert!(wrapper_is_current(&new_wrapper));
     }
 
     /// 新版 wrapper 已包含必需标志时，幂等跳过，不重写。
@@ -120,8 +154,19 @@ fn is_wrapper(path: &std::path::Path) -> bool {
 }
 
 /// 判断 wrapper 内容是否为当前版本（包含必需标志）。
+/// Unix 上旧版 wrapper 的 --gemini_dir 为绝对路径，同样判为过期以便升级为 ~ 相对形式。
 fn wrapper_is_current(content: &str) -> bool {
-    content.contains(REQUIRED_FLAG)
+    if !content.contains(REQUIRED_FLAG) {
+        return false;
+    }
+    #[cfg(not(windows))]
+    {
+        content.contains(&format!("--gemini_dir={}", GEMINI_DIR))
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
 }
 
 /// 安装 wrapper：备份原始二进制为 agy-real，创建 agy wrapper 脚本。

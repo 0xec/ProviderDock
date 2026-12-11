@@ -34,9 +34,9 @@ type AppCtx = {
   usageLogs: UsageLog[];
   settings: Settings;
   centralSkillsDir: string;
-  selectedAgentId: string;
+  selectedAgentId: string | null;
   selectedSubId: string;
-  setSelectedAgentId: (id: string) => void;
+  setSelectedAgentId: (id: string | null) => void;
   setSelectedSubId: (id: string) => void;
   reload: () => Promise<void>;
   toast: (msg: string) => void;
@@ -85,7 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     settings: EMPTY_SETTINGS,
     centralSkillsDir: "",
   });
-  const [selectedAgentId, setSelectedAgentId] = useState("opencode");
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [selectedSubId, setSelectedSubId] = useState("");
 
   const toast = useCallback(
@@ -112,6 +112,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSelectedSubId((prev) => {
         if (prev && s.subscriptions.some((x) => x.id === prev)) return prev;
         return s.subscriptions[0]?.id ?? "";
+      });
+      // Keep the selected agent valid as the snapshot changes; once agents have
+      // loaded, auto-select the first enabled agent so a fresh launch lands on
+      // real content instead of the empty state.
+      setSelectedAgentId((prev) => {
+        if (s.agents.length === 0) return prev;
+        if (prev && s.agents.some((x) => x.id === prev)) return prev;
+        const enabledAgent = [...s.agents]
+          .sort(
+            (a, b) =>
+              Number(b.installed) - Number(a.installed) ||
+              Number(b.enabled) - Number(a.enabled) ||
+              a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+          )
+          .find((x) => x.installed && x.enabled);
+        return enabledAgent ? enabledAgent.id : null;
       });
     } catch (e) {
       console.error(e);
