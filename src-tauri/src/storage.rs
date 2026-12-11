@@ -46,7 +46,8 @@ impl Db {
                 env_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS mcp_servers (
-                id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT
+                id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT,
+                headers_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS skills (
                 id TEXT PRIMARY KEY, name TEXT, source TEXT, desc TEXT, targets_json TEXT,
@@ -65,6 +66,10 @@ impl Db {
             [],
         );
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
+        let _ = c.execute(
+            "ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
         let _ = c.execute(
             "ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT",
             [],
@@ -268,10 +273,15 @@ impl Db {
     pub fn load_mcp_servers(&self) -> rusqlite::Result<Vec<Value>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, transport, desc, targets_json FROM mcp_servers ORDER BY LOWER(name), id")?;
+            .prepare("SELECT id, name, transport, desc, targets_json, headers_json FROM mcp_servers ORDER BY LOWER(name), id")?;
         let rows = stmt.query_map([], |row| {
             let targets_json: Option<String> = row.get(4)?;
             let targets: Value = targets_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| json!({}));
+            let headers_json: Option<String> = row.get(5)?;
+            let headers: Value = headers_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_else(|| json!({}));
@@ -281,6 +291,7 @@ impl Db {
                 "transport": row.get::<_, String>(2)?,
                 "desc": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 "targets": targets,
+                "headers": headers,
             }))
         })?;
         let mut out = vec![];
@@ -292,13 +303,14 @@ impl Db {
 
     pub fn save_mcp_server(&self, m: &Value) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO mcp_servers (id, name, transport, desc, targets_json) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT OR REPLACE INTO mcp_servers (id, name, transport, desc, targets_json, headers_json) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 m["id"].as_str().unwrap_or_default(),
                 m["name"].as_str().unwrap_or_default(),
                 m["transport"].as_str().unwrap_or_default(),
                 m["desc"].as_str().unwrap_or_default(),
                 serde_json::to_string(m.get("targets").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(m.get("headers").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into()),
             ],
         )?;
         Ok(())

@@ -93,6 +93,8 @@ export type McpServer = {
   transport: string;
   desc: string;
   targets: Record<string, boolean>;
+  /** 远程服务请求头（key → value），仅远程类型有效，调用远程 MCP 时附带 */
+  headers?: Record<string, string>;
 };
 
 export type Skill = {
@@ -253,8 +255,14 @@ export const api = {
     invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
   refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),
 
-  saveMcp: (mcpId: string, name: string, transport: string, desc: string) =>
-    invoke<string>("save_mcp_server", { mcpId, name, transport, desc }),
+  saveMcp: (
+    mcpId: string,
+    name: string,
+    transport: string,
+    desc: string,
+    headers?: Record<string, string>,
+  ) =>
+    invoke<string>("save_mcp_server", { mcpId, name, transport, desc, headers }),
   deleteMcp: (mcpId: string) => invoke<string>("delete_mcp_server", { mcpId }),
   toggleMcpTarget: (mcpId: string, agentId: string) =>
     invoke<string>("toggle_mcp_target", { mcpId, agentId }),
