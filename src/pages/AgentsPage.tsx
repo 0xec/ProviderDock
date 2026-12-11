@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Checkbox,
-  Collapse,
   Divider,
   Dropdown,
   Empty,
@@ -178,9 +177,9 @@ export default function AgentsPage({
       ),
     [agents]
   );
-  // Sidebar drawer split: 已启用 (installed & enabled) / 未启用 (everything
-  // else), both kept in the sidebar's sort order so the counts update live
-  // when an agent is toggled and it moves between drawers.
+  // Sidebar list split: 已启用 (installed & enabled) / 未启用 (everything
+  // else), both kept in the sidebar's sort order so items move cleanly
+  // across the divider when an agent is toggled.
   const enabledAgents = useMemo(
     () => sorted.filter((a) => a.installed && a.enabled),
     [sorted]
@@ -216,51 +215,40 @@ export default function AgentsPage({
             padding: "6px 4px",
           }}
         >
-          <Collapse
-            accordion
-            expandIconPosition="end"
-            defaultActiveKey={["enabled"]}
-              style={{
-                background: "transparent",
-                borderColor: "transparent",
-              }}
-              styles={{ header: { height: 50, minHeight: 50, boxSizing: "border-box" } }}
-            items={[
-              {
-                key: "enabled",
-                style: {
-                  marginBottom: 8,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 8,
-                  overflow: "hidden",
-                  background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
-                },
-                styles: { body: { padding: 0 } },
-                label: (
-                  <Text strong style={{ fontSize: 13 }}>
-                    已启用（{enabledAgents.length}）
+          {enabledAgents.length === 0 && disabledAgents.length === 0 ? (
+            <Text type="secondary" style={{ fontSize: 12, padding: "8px 10px", display: "block" }}>
+              暂无 Agent
+            </Text>
+          ) : (
+            <>
+              {enabledAgents.length > 0 && <AgentSidebarList agents={enabledAgents} />}
+              {enabledAgents.length > 0 && disabledAgents.length > 0 && (
+                <Flex align="center" gap={8} style={{ margin: "12px 8px" }}>
+                  <div
+                    style={{
+                      flex: 1,
+                      height: 1,
+                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
+                    }}
+                  />
+                  <Text
+                    type="secondary"
+                    style={{ fontSize: 11, lineHeight: 1, whiteSpace: "nowrap" }}
+                  >
+                    未启用
                   </Text>
-                ),
-                children: <AgentSidebarList agents={enabledAgents} />,
-              },
-              {
-                key: "disabled",
-                style: {
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 8,
-                  overflow: "hidden",
-                  background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
-                },
-                styles: { body: { padding: 0 } },
-                label: (
-                  <Text strong style={{ fontSize: 13 }}>
-                    未启用（{disabledAgents.length}）
-                  </Text>
-                ),
-                children: <AgentSidebarList agents={disabledAgents} />,
-              },
-            ]}
-          />
+                  <div
+                    style={{
+                      flex: 1,
+                      height: 1,
+                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
+                    }}
+                  />
+                </Flex>
+              )}
+              {disabledAgents.length > 0 && <AgentSidebarList agents={disabledAgents} />}
+            </>
+          )}
         </div>
       )}
 
@@ -634,6 +622,14 @@ function SubRow({
   const { token } = antdTheme.useToken();
   const total = sub.models.length;
 
+  const boundModelsText =
+    bound.length > 0
+      ? sub.models
+          .filter((m) => bound.includes(m.id))
+          .map((m) => m.displayName || m.id)
+          .join(" · ")
+      : "";
+
   const items = sub.models.map((m) => ({
     key: m.id,
     label: (
@@ -647,23 +643,22 @@ function SubRow({
     <List.Item style={{ padding: "8px 0", opacity: disabled ? 0.5 : 1 }}>
       <Flex align="center" gap={12} wrap style={{ width: "100%" }}>
         <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={28} />
-        <Flex vertical style={{ minWidth: 160 }}>
+        <Flex vertical style={{ minWidth: 160, flex: 1, overflow: "hidden" }}>
           <Space size={6}>
             <Text strong>{sub.name}</Text>
             <Pill tone={bound.length > 0 ? "accent" : "neutral"}>
               {bound.length > 0 ? `${bound.length}/${total}` : `${total}`} 个模型
             </Pill>
           </Space>
-          <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-            {bound.length > 0
-              ? sub.models
-                  .filter((m) => bound.includes(m.id))
-                  .map((m) => m.displayName || m.id)
-                  .join(" · ")
-              : sub.isNoQuota
-              ? "自定义接口 · 尚未选择模型"
-              : `${sub.protocol} · 尚未选择模型`}
-          </Text>
+          <Tooltip title={bound.length > 0 ? boundModelsText : undefined}>
+            <Text type="secondary" style={{ fontSize: 12, display: "block", maxWidth: "100%" }} ellipsis>
+              {bound.length > 0
+                ? boundModelsText
+                : sub.isNoQuota
+                ? "自定义接口 · 尚未选择模型"
+                : `${sub.protocol} · 尚未选择模型`}
+            </Text>
+          </Tooltip>
         </Flex>
 
         <Flex align="center" gap={12} style={{ flex: 1, justifyContent: "flex-end" }}>
