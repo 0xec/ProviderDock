@@ -37,7 +37,7 @@ pub(crate) fn toml_table_key(name: &str) -> String {
     }
 }
 
-fn is_toml_section_header(trimmed: &str) -> bool {
+pub(crate) fn is_toml_section_header(trimmed: &str) -> bool {
     if !trimmed.starts_with('[') {
         return false;
     }
@@ -75,7 +75,7 @@ fn is_toml_section_header(trimmed: &str) -> bool {
     !inner.is_empty() && !inner.contains('=') && !inner.contains(',')
 }
 
-fn update_bracket_depth(line: &str, depth: &mut i32) {
+pub(crate) fn update_bracket_depth(line: &str, depth: &mut i32) {
     let mut in_str = false;
     let mut quote = '\0';
     let mut escaped = false;
