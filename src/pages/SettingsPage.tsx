@@ -115,7 +115,8 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   };
 
   const orderedWidgetSubs = useMemo(() => {
-    const visible = subscriptions.filter((s) => s.showInFloating !== false);
+    // 不查询额度（quotaMode=none）的供应商不会出现在小组件与悬浮窗中，列表里也不展示以免误会
+    const visible = subscriptions.filter((s) => s.showInFloating !== false && s.quotaMode !== "none");
     const order = optimisticOrder ?? settings.widgetSubOrder ?? [];
     if (order.length === 0) return visible;
     const orderMap = new Map(order.map((id, i) => [id, i]));
@@ -372,10 +373,14 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   value={Math.round(floatOpacity * 100)}
                   tooltip={{ formatter: (v) => `${v}%` }}
                   onChange={(v) => {
+                    // 拖动过程中只实时更新预览，不弹提示（避免每个刻度都 toast）
                     const opacity = v / 100;
                     setFloatOpacity(opacity);
                     void api.setFloatingOpacity(opacity);
-                    void saveSetting("floatOpacity", String(opacity));
+                  }}
+                  onAfterChange={(v) => {
+                    // 鼠标松开后才持久化并提示一次
+                    void saveSetting("floatOpacity", String(v / 100), `✓ 悬浮窗透明度已设为 ${v}%`);
                   }}
                   style={{ flex: 1 }}
                 />
@@ -412,7 +417,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               style={{ marginTop: 12 }}
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  按住拖拽调整顺序；取消勾选的供应商不会出现在 AI 额度总览与小组件中
+                  按住拖拽调整顺序
                 </Text>
               }
               styles={orderedWidgetSubs.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
@@ -533,6 +538,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   }}
                 />
               )}
+              <Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 8 }}>
+                提示：取消勾选的供应商不会出现在 AI 额度总览与小组件中；配置为「不查询额度」的供应商不会在此列表中显示。
+              </Text>
             </SurfaceCard>
           </>
         );
