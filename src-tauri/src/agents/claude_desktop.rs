@@ -39,8 +39,37 @@ fn is_third_party_mode() -> bool {
     true
 }
 
+/// 桌面端对无法识别的网关别名不显示 Effort（思考等级）控件；
+/// behavesAs 声明别名背后的 Claude 模型后，选择器继承该模型的档位控制（Desktop 4.29+）。
+///
+/// 目标必须是 Desktop 模型目录里**带 effort 档位**的模型：`claude-*-4-5` 世代只有
+/// Thinking 开关没有档位阶梯（目录中也不存在），4-6 世代起才有完整档位。
+fn alias_behaves_as(alias: &str) -> Option<&'static str> {
+    let lower = alias.to_lowercase();
+    if lower.starts_with("claude-opus") {
+        Some("claude-opus-4-6")
+    } else if lower.starts_with("claude-haiku") {
+        Some("claude-haiku-5-5")
+    } else if lower.starts_with("claude-sonnet") {
+        Some("claude-sonnet-4-6")
+    } else {
+        None
+    }
+}
+
 fn profile_id() -> &'static str {
     "00000000-0000-4000-8000-000000157210"
+}
+
+/// Desktop 的 effort 档位枚举只接受这五个值；其它值会被整条 drop 并报配置警告。
+const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn effort_rank(level: &str) -> u8 {
+    EFFORT_LEVELS.iter().position(|&l| l == level).unwrap_or(0) as u8
+}
+
+fn normalize_effort_level(raw: &str) -> Option<&'static str> {
+    EFFORT_LEVELS.iter().copied().find(|&l| l == raw)
 }
 
 fn profile_path() -> PathBuf {
@@ -149,26 +178,37 @@ impl Agent for ClaudeDesktopAgent {
         for (i, b) in ordered.iter().enumerate() {
             let sub = ctx.find_sub(&b.sub_id);
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+            let alias = self.public_model_id(i, &b.model_id);
             let mut m = json!({
-                "name": self.public_model_id(i, &b.model_id),
+                "name": alias,
                 "labelOverride": match sub {
                     // 展示统一用模型显示名称（未设置时回退模型 ID）。
                     Some(s) => format!("{} / {}", s.name, spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str())),
                     None => b.model_id.clone(),
                 },
             });
-            if let Some(spec) = spec {
-                if spec.context_limit_k >= 500 {
-                    m["supports1m"] = json!(true);
-                    m["prefer1m"] = json!(true);
-                }
+            if let Some(behaves) = alias_behaves_as(&alias) {
+                m["behavesAs"] = json!(behaves);
             }
+            // 不声明 supports1m/prefer1m：按模型默认窗口（200K）运行，超限触发 Desktop 压缩；
+            // 1M 声明是纯承诺，上游不支持时会在长对话中途报错。
             models.push(m);
         }
         if !models.is_empty() {
             root["inferenceModels"] = Value::Array(models);
         }
+        // 静态 inferenceModels 覆盖 picker 主列表；modelDiscoveryEnabled=true 仍保留 capability 通道（Effort 档位依赖 discovery /v1/models 响应）。
         root["modelDiscoveryEnabled"] = json!(true);
+        // 全局默认 effort 档位；各模型的可用档位上限仍由 behavesAs 指向的 Claude 模型目录决定。
+        if let Some(level) = ordered
+            .iter()
+            .filter_map(|b| ctx.find_spec(&b.sub_id, &b.model_id))
+            .filter_map(|s| s.reasoning_levels.last())
+            .filter_map(|l| normalize_effort_level(l))
+            .max_by_key(|l| effort_rank(l))
+        {
+            root["defaultModelEffort"] = json!(level);
+        }
         if root.get("coworkEgressAllowedHosts").is_none() {
             root["coworkEgressAllowedHosts"] = json!(["*"]);
         }

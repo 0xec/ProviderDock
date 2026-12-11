@@ -527,6 +527,60 @@ fn session_lock_redirects_background_model_to_locked_binding() {
     assert_eq!(r3.sub.unwrap().id, "sub_b");
 }
 
+#[test]
+fn claude_desktop_preview_emits_effort_and_behaves_as() {
+    // 静态 inferenceModels 条目需带 behavesAs（别名映射）与 maxEffort（档位数组），
+    // 否则 Claude Desktop 选择器不显示 Effort 控件。
+    let sub = SubscriptionAccount {
+        id: "sub_ds".into(),
+        provider_id: "deepseek".into(),
+        name: "DS".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        models: vec![ModelSpec::new(
+            "deepseek-chat",
+            1000,
+            8,
+            &["text"],
+            &["low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_ds".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_ds".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &[sub],
+    };
+    let text = cd.preview_config(&ctx);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let m = v["inferenceModels"][0].clone();
+    assert_eq!(m["name"], "claude-sonnet-4-5");
+    // 别名映射到目录里带 effort 档位的模型（4-6 世代），而非无档位的 4-5。
+    assert_eq!(m["behavesAs"], "claude-sonnet-4-6");
+    // Desktop 的条目 schema 里 maxEffort 只接受单个枚举值，写数组会触发
+    // "maxEffort dropped: not an accepted value" 警告；档位经 behavesAs 目录继承，
+    // 全局默认档位写顶层 defaultModelEffort。
+    assert!(m.get("maxEffort").is_none(), "entry maxEffort must stay absent: {:?}", m);
+    // 不声明 1M：按默认窗口运行，超限触发压缩（1M 声明会让上游在不支持时中途报错）。
+    assert!(m.get("supports1m").is_none(), "supports1m must stay absent: {:?}", m);
+    assert!(m.get("prefer1m").is_none(), "prefer1m must stay absent: {:?}", m);
+    assert_eq!(v["defaultModelEffort"], json!("max"));
+}
+
 // =========================================================================
 // 3. Protocol IR & Bidirectional Codecs (3x3 Request / Response / Stream)
 // =========================================================================
@@ -807,6 +861,90 @@ fn vendor_cost_extraction_works_through_protocol_usage_parser() {
     assert_eq!(usage.input_tokens, 1000);
     assert_eq!(usage.output_tokens, 500);
     assert!((usage.upstream_cost - 0.1234).abs() < 1e-6);
+}
+
+#[test]
+fn context_report_sizes_a_call_against_the_window() {
+    use crate::protocol::ir::context_report;
+
+    // 37k prompt + 14k out of a 200k window, measured the way the log reads it.
+    assert_eq!(
+        context_report(37_000, 14_000, 200).as_deref(),
+        Some("used=51000/200000 (26%) left=149000")
+    );
+    // Unknown window (no model resolved) and empty usage stay out of the log.
+    assert_eq!(context_report(37_000, 14_000, 0), None);
+    assert_eq!(context_report(0, 0, 200), None);
+    // A call that overran the window still reads, clamped at 100%.
+    assert_eq!(
+        context_report(210_000, 5_000, 200).as_deref(),
+        Some("used=215000/200000 (100%) left=0")
+    );
+}
+
+#[test]
+fn gateway_effort_log_compares_incoming_and_outgoing_bodies() {
+    use crate::protocol::ir::{effort_round, read_incoming, read_outgoing, EffortRound};
+    use serde_json::json;
+
+    let level_of = |v: &Value| read_incoming(v).level;
+
+    // An ordinary request: nothing to explain, so no extra log line for it.
+    assert!(level_of(&json!({"model": "m1"})).is_none());
+
+    // "In" reads each vendor's spelling: Responses `reasoning.effort`, Chat `reasoning_effort`,and
+    // Anthropic `thinking.budget_tokens` (bucketed); an explicit off reads as no effort.
+    assert_eq!(level_of(&json!({"reasoning": {"effort": "high"}})).as_deref(), Some("high"));
+    assert_eq!(
+        level_of(&json!({"reasoning_effort": "medium"})).as_deref(),
+        Some("medium")
+    );
+    assert!(level_of(&json!({"reasoning_effort": "none"})).is_none());
+    assert_eq!(
+        level_of(&json!({"thinking": {"type": "enabled", "budget_tokens": 16384}})).as_deref(),
+        Some("high(16384tok)")
+    );
+    assert_eq!(
+        level_of(&json!({"thinking": {"type": "adaptive"}})).as_deref(),
+        Some("adaptive")
+    );
+    assert!(level_of(&json!({"thinking": {"type": "disabled"}})).is_none());
+
+    // "Out" reads the body actually dispatched: a Chat `reasoning_effort` becomes an Anthropic
+    // budget once the IR re-encodes it.
+    let anth_out = read_outgoing(
+        &codec_for(WireProtocol::Anthropic)
+            .encode_request(
+                &codec_for(WireProtocol::OpenAiChat)
+                    .decode_request(&json!({
+                        "model": "m1", "reasoning_effort": "medium",
+                        "messages": [{"role": "user", "content": "hi"}]
+                    }))
+                    .unwrap(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(anth_out.level.as_deref(), Some("medium(8192tok)"));
+
+    // Passthrough keeps the client's spelling, so in/out compare equal.
+    assert_eq!(
+        effort_round(
+            &read_incoming(&json!({"reasoning_effort": "high"})),
+            &read_incoming(&json!({"reasoning_effort": "high"}))
+        ),
+        EffortRound::Same
+    );
+
+    // The client asked and the upstream request carries none → dropped (logged as WARN).
+    let no_thinking_out = read_outgoing(&json!({"model": "m1"}));
+    assert!(no_thinking_out.level.is_none());
+    assert_eq!(
+        effort_round(
+            &read_incoming(&json!({"reasoning_effort": "high"})),
+            &no_thinking_out
+        ),
+        EffortRound::Dropped
+    );
 }
 
 // =========================================================================
