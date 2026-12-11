@@ -4,6 +4,7 @@
 use crate::agents;
 use crate::state::AppState;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 fn mcp_list(app: &AppState) -> Vec<Value> {
     app.db
@@ -37,18 +38,42 @@ fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
     agents::sync_mcp(agent_id, &enabled_mcp_for(app, agent_id))
 }
 
-pub fn save_mcp_server(app: &AppState, mcp_id: &str, name: &str, transport: &str, desc: &str) -> String {
+pub fn save_mcp_server(
+    app: &AppState,
+    mcp_id: &str,
+    name: &str,
+    transport: &str,
+    desc: &str,
+    headers: Option<&HashMap<String, String>>,
+) -> String {
     let name = name.trim();
     let transport = transport.trim();
     let desc = desc.trim();
     if name.is_empty() || transport.is_empty() {
         return "⚠ 请填写 MCP 名称和命令/地址".into();
     }
+    // 仅远程服务允许携带请求头；过滤空 KEY，写入 DB 的 headers 字段
+    let headers_json = if crate::agents::config_io::is_remote_mcp_transport(transport) {
+        let mut map = serde_json::Map::new();
+        if let Some(h) = headers {
+            for (k, v) in h {
+                let k = k.trim();
+                if k.is_empty() {
+                    continue;
+                }
+                map.insert(k.to_string(), json!(v.trim()));
+            }
+        }
+        Value::Object(map)
+    } else {
+        json!({})
+    };
     let mut list = mcp_list(app);
     if mcp_id.trim().is_empty() {
         let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let map = json!({
-            "id": id, "name": name, "transport": transport, "desc": desc, "targets": {}
+            "id": id, "name": name, "transport": transport, "desc": desc,
+            "headers": headers_json, "targets": {}
         });
         list.push(map.clone());
         if let Ok(db) = app.db.lock() {
@@ -61,6 +86,7 @@ pub fn save_mcp_server(app: &AppState, mcp_id: &str, name: &str, transport: &str
             map["name"] = json!(name);
             map["transport"] = json!(transport);
             map["desc"] = json!(desc);
+            map["headers"] = headers_json;
             if let Ok(db) = app.db.lock() {
                 let _ = db.save_mcp_server(map);
             }
