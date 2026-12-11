@@ -1500,3 +1500,159 @@ fn regression_protocol_translation_edge_cases() {
     assert!(r_dec.finish().is_empty());
 }
 
+
+// =========================================================================
+// Grok Build（grok-build）Agent 测试：TOML 生成、托管块剥离与 MCP 扫描
+// =========================================================================
+
+#[test]
+fn grok_build_agent_extension() {
+    let reg = agents::registry();
+    let gb = reg.get("grok-build").expect("grok-build agent 已注册");
+
+    // 1. 核心属性
+    assert_eq!(gb.id(), "grok-build");
+    assert_eq!(gb.icon_file(), "grok.svg");
+    assert_eq!(
+        gb.default_ingress_protocol(),
+        WireProtocol::OpenAiChat,
+        "Grok Build 默认走 OpenAI Chat Completions"
+    );
+    let desc = gb.descriptor();
+    assert_eq!(desc.display_name, "Grok Build");
+    assert!(desc.supports_multi_provider);
+    assert_eq!(desc.primary_config_path, "~/.grok/config.toml");
+    assert!(desc.skills_dir.is_empty(), "Grok Build 无集中 skills 目录");
+
+    // 2. preview_config 生成（proxy 模式，无现有文件时不受磁盘影响）
+    let plan = AgentConfigPlan {
+        agent_id: "grok-build".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 19090,
+        bindings: vec![AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "glm-4.7".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "glm-4.7".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![SubscriptionAccount {
+        id: "s1".into(),
+        provider_id: "custom".into(),
+        name: "Custom".into(),
+        endpoint: "https://api.custom.com/v1".into(),
+        api_key: "sk-secret".into(),
+        models: vec![ModelSpec::new("glm-4.7", 128, 8, &["text"], &[])],
+        ..Default::default()
+    }];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let text = gb.preview_config(&ctx);
+
+    assert!(text.contains("[model.providerdock-1-1]"), "got:\n{}", text);
+    assert!(text.contains("model = \"glm-4.7\""), "got:\n{}", text);
+    assert!(
+        text.contains("base_url = \"http://127.0.0.1:19090/route/grok-build/v1\""),
+        "proxy 模式应写入网关地址，got:\n{}",
+        text
+    );
+    assert!(text.contains("api_key = \"local-gateway-token\""), "got:\n{}", text);
+    assert!(text.contains("context_window = 128000"), "got:\n{}", text);
+    assert!(text.contains("[models]"), "应生成默认模型表，got:\n{}", text);
+    assert!(
+        text.contains(r#"default = "providerdock-1-1""#),
+        "默认模型应指向托管键，got:\n{}",
+        text
+    );
+    assert!(!text.contains("sk-secret"), "proxy 模式不应泄漏订阅 API Key");
+}
+
+#[test]
+fn grok_build_strip_managed_blocks() {
+    let text = r#"# user comment
+[models]
+default = "providerdock-1-1"
+
+[model.providerdock-1-1]
+model = "glm-4.7"
+
+[model.my-own]
+model = "claude"
+
+# --- ai-sub-switch mcp ---
+[mcp_servers.github]
+command = "npx"
+# --- end ai-sub-switch mcp ---
+
+[mcp_servers.user]
+url = "https://example.com/mcp"
+"#;
+    let stripped = crate::agents::grok_build::strip_grok_managed_blocks(text, true);
+    assert!(!stripped.contains("providerdock-"), "应移除托管模型表：\n{}", stripped);
+    assert!(!stripped.contains("ai-sub-switch mcp"), "应移除托管 MCP 标记块：\n{}", stripped);
+    assert!(stripped.contains("[model.my-own]"), "应保留用户模型表：\n{}", stripped);
+    assert!(stripped.contains("[mcp_servers.user]"), "应保留用户 MCP：\n{}", stripped);
+    assert!(stripped.contains("# user comment"), "应保留注释：\n{}", stripped);
+}
+
+#[test]
+fn grok_build_scan_mcp_parses_sections() {
+    // 通过 sync_mcp -> scan_mcp 闭环验证扫描逻辑（复用临时 HOME）。
+    let dir = std::env::temp_dir().join(format!("grok-build-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let srv = vec![json!({
+        "name": "github",
+        "transport": "npx -y @modelcontextprotocol/server-github",
+    })];
+    let gb = agents::registry().get("grok-build").unwrap();
+    // sync_mcp 写入临时 HOME 内的 .grok/config.toml，验证生成内容
+    gb.sync_mcp(&srv).unwrap();
+    let cfg = std::fs::read_to_string(dir.join(".grok/config.toml")).unwrap();
+    assert!(cfg.contains("[mcp_servers.github]"), "got:\n{}", cfg);
+    assert!(cfg.contains(r#"command = "npx""#), "got:\n{}", cfg);
+
+    let scanned = gb.scan_mcp();
+    assert_eq!(scanned.len(), 1, "got: {:?}", scanned);
+    assert_eq!(scanned[0]["name"], json!("github"));
+    assert_eq!(scanned[0]["transport"], json!("npx -y @modelcontextprotocol/server-github"));
+    assert_eq!(scanned[0]["enabled"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 临时切换 HOME，用于隔离测试对真实 ~/.grok 的读写（保存并恢复原值）。
+struct TempHomeGuard {
+    prev: Option<std::ffi::OsString>,
+    #[cfg(unix)]
+    var: &'static str,
+}
+
+impl TempHomeGuard {
+    fn set(path: &std::path::Path) -> Self {
+        #[cfg(unix)]
+        let key = "HOME";
+        #[cfg(windows)]
+        let key = "USERPROFILE";
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, path);
+        Self { prev, var: key }
+    }
+}
+
+impl Drop for TempHomeGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.var, v),
+            None => std::env::remove_var(self.var),
+        }
+    }
+}
