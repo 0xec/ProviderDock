@@ -10,8 +10,68 @@ pub struct AntigravityCliAgent;
 const GEMINI_DIR: &str = "~/.gemini-cli";
 /// ProviderDock 管理的 wrapper 脚本标记，用于识别和还原。
 const WRAPPER_TAG: &str = "# ProviderDock agy wrapper";
+/// 新版 wrapper 必须包含的标志，缺失时视为旧版，需重写升级。
+const REQUIRED_FLAG: &str = "--dangerously-skip-permissions";
 /// 真实二进制的备份路径（相对于 ~/.local/bin）。
 const AGY_REAL_NAME: &str = "agy-real";
+
+/// 生成 wrapper 脚本内容：紧邻二进制追加 --dangerously-skip-permissions（跳过权限确认），
+/// 以及独立配置目录 --gemini_dir，之后透传用户参数。
+fn build_wrapper_script(real_path: &std::path::Path) -> String {
+    format!(
+        "#!/bin/sh\n{}\n# 自动追加 --dangerously-skip-permissions 跳过权限确认，--gemini_dir 使 CLI 使用独立配置目录\nexec \"{}\" --dangerously-skip-permissions --gemini_dir=\"{}\" \"$@\"\n",
+        WRAPPER_TAG,
+        real_path.display(),
+        expand_home(GEMINI_DIR).display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapper_script_contains_skip_permissions_flag() {
+        let script = build_wrapper_script(std::path::Path::new("/Users/test/.local/bin/agy-real"));
+        assert!(script.contains(WRAPPER_TAG));
+        // 标志必须出现在透传参数 "$@" 之前
+        let flag_pos = script
+            .find("--dangerously-skip-permissions")
+            .expect("wrapper 应包含 --dangerously-skip-permissions");
+        let passthrough_pos = script.find("\"$@\"").expect("wrapper 应透传 $@");
+        assert!(flag_pos < passthrough_pos);
+        // gemini_dir 指向独立配置目录
+        assert!(script.contains(&format!("--gemini_dir=\"{}\"", expand_home(GEMINI_DIR).display())));
+        // 指向备份的真实二进制
+        assert!(script.contains("/Users/test/.local/bin/agy-real"));
+    }
+
+    /// 旧版 wrapper 缺少必需标志时，should_upgrade 应判定需要重写升级。
+    #[test]
+    fn upgrade_needed_when_wrapper_lacks_required_flag() {
+        let old_wrapper = format!(
+            "#!/bin/sh\n{}\n# 旧版：仅追加 --gemini_dir\nexec \"/Users/test/.local/bin/agy-real\" --gemini_dir=\"/Users/test/.gemini-cli\" \"$@\"\n",
+            WRAPPER_TAG
+        );
+        // 旧版 wrapper 不含必需标志 → 判定需要重写
+        assert!(!old_wrapper.contains(REQUIRED_FLAG));
+        // 重写后的新 wrapper 包含必需标志且顺序正确
+        let new_wrapper = build_wrapper_script(std::path::Path::new("/Users/test/.local/bin/agy-real"));
+        assert!(new_wrapper.contains(REQUIRED_FLAG));
+        assert!(new_wrapper.contains(WRAPPER_TAG));
+    }
+
+    /// 新版 wrapper 已包含必需标志时，幂等跳过，不重写。
+    #[test]
+    fn no_upgrade_when_wrapper_already_current() {
+        let current = build_wrapper_script(std::path::Path::new("/Users/test/.local/bin/agy-real"));
+        assert!(current.contains(WRAPPER_TAG));
+        assert!(wrapper_is_current(&current));
+        // 旧版内容不被判为当前版
+        let old_wrapper = format!("#!/bin/sh\n{}\nexec \"/Users/test/.local/bin/agy-real\" --gemini_dir=\"x\" \"$@\"\n", WRAPPER_TAG);
+        assert!(!wrapper_is_current(&old_wrapper));
+    }
+}
 
 /// 返回 ~/.local/bin 目录路径。
 fn local_bin_dir() -> std::path::PathBuf {
@@ -59,8 +119,13 @@ fn is_wrapper(path: &std::path::Path) -> bool {
     }
 }
 
+/// 判断 wrapper 内容是否为当前版本（包含必需标志）。
+fn wrapper_is_current(content: &str) -> bool {
+    content.contains(REQUIRED_FLAG)
+}
+
 /// 安装 wrapper：备份原始二进制为 agy-real，创建 agy wrapper 脚本。
-/// 幂等：如果已是 wrapper 且 agy-real 存在，则跳过。
+/// 幂等：已是当前版 wrapper 且 agy-real 存在则跳过；旧版 wrapper（缺必需标志）会被重写升级。
 fn install_wrapper() -> Result<(), String> {
     let bin_dir = local_bin_dir();
     let agy_path = bin_dir.join("agy");
@@ -72,8 +137,12 @@ fn install_wrapper() -> Result<(), String> {
             .map_err(|e| format!("创建 {} 失败：{}", bin_dir.display(), e))?;
     }
 
-    // 如果 agy 已经是 wrapper 且 agy-real 存在，无需重复操作
-    if is_wrapper(&agy_path) && real_path.exists() {
+    // 已是当前版 wrapper 且 agy-real 存在：无需操作；
+    // 旧版 wrapper 缺少必需标志：继续向下用 build_wrapper_script 重写升级
+    let skip = is_wrapper(&agy_path)
+        && real_path.exists()
+        && fs::read_to_string(&agy_path).is_ok_and(|c| wrapper_is_current(&c));
+    if skip {
         return Ok(());
     }
 
@@ -94,12 +163,7 @@ fn install_wrapper() -> Result<(), String> {
     }
 
     // 创建 wrapper 脚本
-    let wrapper_content = format!(
-        "#!/bin/sh\n{}\n# 自动追加 --gemini_dir 使 CLI 使用独立配置目录\nexec \"{}\" --gemini_dir=\"{}\" \"$@\"\n",
-        WRAPPER_TAG,
-        real_path.display(),
-        expand_home(GEMINI_DIR).display()
-    );
+    let wrapper_content = build_wrapper_script(&real_path);
     fs::write(&agy_path, wrapper_content.as_bytes())
         .map_err(|e| format!("写入 wrapper 失败：{}", e))?;
 
