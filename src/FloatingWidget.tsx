@@ -188,9 +188,14 @@ function WidgetBody({ dark }: { dark: boolean }) {
     }
   };
 
+  // The tint rides on top of the native backdrop installed by the backend
+  // (window.rs float_backdrop): below 100% the frosted NSVisualEffectView
+  // shows through this translucent layer; at 100% the backend swaps in an
+  // opaque solid layer and this alpha-1.0 tint makes the surface fully
+  // opaque too.
   const surfaceBg = dark
-    ? `rgba(24, 24, 26, ${(0.56 * opacity).toFixed(3)})`
-    : `rgba(248, 248, 250, ${(0.72 * opacity).toFixed(3)})`;
+    ? `rgba(19, 19, 21, ${opacity.toFixed(3)})`
+    : `rgba(248, 248, 250, ${opacity.toFixed(3)})`;
   const surfaceBorder = dark ? "1px solid rgba(255, 255, 255, 0.14)" : "1px solid rgba(0, 0, 0, 0.08)";
   const textPrimary = dark ? "rgba(255, 255, 255, 0.92)" : "rgba(0, 0, 0, 0.88)";
   const textMuted = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.52)";
@@ -205,8 +210,6 @@ function WidgetBody({ dark }: { dark: boolean }) {
           height: "100%",
           borderRadius: 999,
           background: surfaceBg,
-          backdropFilter: "blur(24px)",
-          WebkitBackdropFilter: "blur(24px)",
           border: surfaceBorder,
           padding: "0 14px",
           cursor: "move",
@@ -236,8 +239,6 @@ function WidgetBody({ dark }: { dark: boolean }) {
         height: "100%",
         borderRadius: 18,
         background: surfaceBg,
-        backdropFilter: "blur(28px) saturate(160%)",
-        WebkitBackdropFilter: "blur(28px) saturate(160%)",
         border: surfaceBorder,
         boxShadow: "0 10px 28px rgba(0, 0, 0, 0.28)",
         display: "flex",
