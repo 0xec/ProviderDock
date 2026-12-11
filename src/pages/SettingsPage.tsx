@@ -136,10 +136,10 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     }
   };
 
-  const saveSetting = async (key: string, value: string): Promise<boolean> => {
+  const saveSetting = async (key: string, value: string, successMsg?: string): Promise<boolean> => {
     try {
       const msg = await api.setSetting(key, value);
-      if (msg) toast(msg);
+      toast(msg || successMsg || "✓ 设置已保存");
       await reload();
       if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
         notifyThemeChanged();
@@ -391,7 +391,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             >
               <Segmented
                 value={settings.widgetBarWidthStyle}
-                onChange={(v) => saveSetting("widgetBarWidthStyle", String(v))}
+                onChange={(v) =>
+                  saveSetting(
+                    "widgetBarWidthStyle",
+                    String(v),
+                    v === "halfWidth"
+                      ? "✓ 小组件单条进度条已设为固定半宽"
+                      : "✓ 小组件单条进度条已设为横向拉满"
+                  )
+                }
                 options={[
                   { label: "横向拉满", value: "fullWidth" },
                   { label: "固定半宽", value: "halfWidth" },
