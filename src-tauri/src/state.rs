@@ -298,6 +298,10 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
     let subs = app.subs();
     let mut list = vec![];
     for plan in app.plans() {
+        // Antigravity CLI 暂时隐藏：共存问题未解决前不对外展示该条目（保留注册与数据）。
+        if plan.agent_id == "antigravity-cli" {
+            continue;
+        }
         let Some(agent) = crate::agents::registry().get(&plan.agent_id) else {
             continue;
         };
