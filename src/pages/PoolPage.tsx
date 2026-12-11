@@ -3,7 +3,6 @@ import type { InputRef } from "antd";
 import {
   App as AntApp,
   Button,
-  Collapse,
   Checkbox,
   Col,
   Empty,
@@ -92,6 +91,15 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const [editSub, setEditSub] = useState<Subscription | null>(null);
   const [addModelOpen, setAddModelOpen] = useState(false);
   const [paramModel, setParamModel] = useState<ModelSpec | null>(null);
+  const dragFrom = useRef(-1);
+  const dragOver = useRef(-1);
+  const rowRefs = useRef<(HTMLElement | null)[]>([]);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const [draggingIdx, setDraggingIdx] = useState(-1);
+  const [dragOverIdx, setDragOverIdx] = useState(-1);
+
+  useEffect(() => () => dragCleanup.current?.(), []);
 
   const sub = subscriptions.find((s) => s.id === selectedSubId) ?? subscriptions[0];
 
@@ -109,69 +117,119 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
           }}
         >
           <div style={{ flex: 1, overflow: "auto", padding: "6px 4px" }}>
-            <Collapse
-              defaultActiveKey={["plans"]}
-              expandIconPosition="end"
-              expandIcon={() => null}
-              style={{
-                background: "transparent",
-                borderColor: "transparent",
-                margin: 0,
-              }}
-              items={[
-                {
-                  key: "plans",
-                  collapsible: "disabled",
-                  style: {
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    borderRadius: 8,
-                    overflow: "hidden",
-                    background: dark ? "rgba(255,255,255,0.09)" : token.colorFillTertiary,
-                  },
-                  styles: {
-                    body: { padding: 0, overflow: "hidden" },
-                    header: { cursor: "default", height: 50, minHeight: 50, boxSizing: "border-box" },
-                  },
-                  label: (
-                    <Flex align="center" justify="space-between" style={{ width: "100%" }}>
-                      <Text strong style={{ fontSize: 13 }}>
-                        已添加的 Plan（{subscriptions.length}）
-                      </Text>
-                      <Tooltip title="添加订阅">
-                        <Button
-                          size="small"
-                          type="primary"
-                          icon={<PlusOutlined />}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditSub(null);
-                            setEditorOpen(true);
-                          }}
-                        />
-                      </Tooltip>
-                    </Flex>
-                  ),
-                  children: (
-                    <div style={{ padding: "0 0 4px" }}>
-                      {subscriptions.length === 0 ? (
-                        <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32, marginBottom: 32 }} />
-                      ) : (
+            <Flex align="center" justify="space-between" style={{ padding: "8px 10px 6px" }}>
+              <Text strong style={{ fontSize: 13 }}>
+                已添加的 Plan（{subscriptions.length}）
+              </Text>
+              <Tooltip title="添加订阅">
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => {
+                    setEditSub(null);
+                    setEditorOpen(true);
+                  }}
+                />
+              </Tooltip>
+            </Flex>
+            {subscriptions.length === 0 ? (
+              <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32, marginBottom: 32 }} />
+            ) : (
               <Flex vertical gap={2}>
-                {subscriptions.map((s) => {
+                {subscriptions.map((s, index) => {
                   const selected = s.id === sub?.id;
+                  const isDragging = draggingIdx === index;
+                  const showTopLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx > index;
+                  const showBottomLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx < index;
                   return (
                     <Flex
                       key={s.id}
+                      ref={(el) => {
+                        rowRefs.current[index] = el;
+                      }}
                       align="center"
                       gap={10}
-                      onClick={() => setSelectedSubId(s.id)}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0 || subscriptions.length < 2) return;
+                        const startY = e.clientY;
+                        let active = false;
+                        dragCleanup.current?.();
+
+                        const findTargetIndex = (clientY: number) => {
+                          const count = subscriptions.length;
+                          for (let i = 0; i < count; i++) {
+                            const el = rowRefs.current[i];
+                            if (!el) continue;
+                            const rect = el.getBoundingClientRect();
+                            if (clientY <= rect.bottom) {
+                              return i;
+                            }
+                          }
+                          return count - 1;
+                        };
+
+                        const onMove = (ev: MouseEvent) => {
+                          if (!active) {
+                            if (Math.abs(ev.clientY - startY) <= 4) return;
+                            active = true;
+                            dragFrom.current = index;
+                            dragOver.current = index;
+                            setDraggingIdx(index);
+                            setDragOverIdx(index);
+                          }
+                          const nextIdx = findTargetIndex(ev.clientY);
+                          if (dragOver.current !== nextIdx) {
+                            dragOver.current = nextIdx;
+                            setDragOverIdx(nextIdx);
+                          }
+                        };
+
+                        const teardown = (commit: boolean) => {
+                          window.removeEventListener("mousemove", onMove);
+                          window.removeEventListener("mouseup", onUp);
+                          dragCleanup.current = null;
+                          if (active) {
+                            suppressClickRef.current = true;
+                            const from = dragFrom.current;
+                            const to = dragOver.current;
+                            setDraggingIdx(-1);
+                            setDragOverIdx(-1);
+                            dragFrom.current = -1;
+                            dragOver.current = -1;
+                            if (commit && from >= 0 && to >= 0 && from !== to) {
+                              run(() => api.moveSubscription(from, to));
+                            }
+                          }
+                        };
+                        const onUp = () => teardown(true);
+
+                        dragCleanup.current = () => teardown(false);
+                        window.addEventListener("mousemove", onMove);
+                        window.addEventListener("mouseup", onUp);
+                      }}
+                      onClick={() => {
+                        if (suppressClickRef.current) {
+                          suppressClickRef.current = false;
+                          return;
+                        }
+                        setSelectedSubId(s.id);
+                      }}
                       style={{
-                        cursor: "pointer",
+                        cursor: draggingIdx >= 0 ? "grabbing" : "pointer",
+                        userSelect: "none",
+                        WebkitUserSelect: "none",
                         padding: "7px 9px",
                         margin: "3px 3px",
                         borderRadius: 8,
                         background: selected ? token.colorPrimary : "transparent",
-                        transition: "background 0.15s ease",
+                        opacity: isDragging ? 0.45 : 1,
+                        boxShadow: showTopLine
+                          ? `inset 0 2px 0 0 ${token.colorPrimary}`
+                          : showBottomLine
+                          ? `inset 0 -2px 0 0 ${token.colorPrimary}`
+                          : undefined,
+                        transition: "background 0.15s ease, opacity 0.12s ease",
                       }}
                     >
                       <BrandAvatar
@@ -204,14 +262,9 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       </Flex>
                     </Flex>
                   );
-                      })}
-                    </Flex>
-                      )}
-                    </div>
-                  ),
-                },
-              ]}
-            />
+                })}
+              </Flex>
+            )}
           </div>
         </Flex>
       )}
