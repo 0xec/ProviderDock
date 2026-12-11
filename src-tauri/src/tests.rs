@@ -575,10 +575,68 @@ fn claude_desktop_preview_emits_effort_and_behaves_as() {
     // "maxEffort dropped: not an accepted value" 警告；档位经 behavesAs 目录继承，
     // 全局默认档位写顶层 defaultModelEffort。
     assert!(m.get("maxEffort").is_none(), "entry maxEffort must stay absent: {:?}", m);
-    // 不声明 1M：按默认窗口运行，超限触发压缩（1M 声明会让上游在不支持时中途报错）。
-    assert!(m.get("supports1m").is_none(), "supports1m must stay absent: {:?}", m);
-    assert!(m.get("prefer1m").is_none(), "prefer1m must stay absent: {:?}", m);
+    // 上游窗口 1000K：声明 1M 让别名跑满；prefer1m 让单条目直接用它，
+    // 否则桌面端只多出一个名字带 1M 的次级条目，得用户手动选。
+    assert_eq!(m["supports1m"], json!(true));
+    assert_eq!(m["prefer1m"], json!(true));
     assert_eq!(v["defaultModelEffort"], json!("max"));
+}
+
+#[test]
+fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
+    // supports1m 是纯承诺：Desktop 照此发请求，上游接不住就会在长对话中途失败，
+    // 所以只在订阅目录里的模型窗口够大时声明。
+    let sub = SubscriptionAccount {
+        id: "sub_ctx".into(),
+        provider_id: "glm".into(),
+        name: "GLM".into(),
+        endpoint: "https://open.bigmodel.cn/api/anthropic".into(),
+        models: vec![
+            ModelSpec::new("big-model", 999, 32, &["text"], &[]),
+            ModelSpec::new("small-model", 200, 32, &["text"], &[]),
+        ],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_ctx".into(),
+                model_id: "big-model".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_ctx".into(),
+                model_id: "small-model".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_ctx".into(),
+            model_id: "small-model".into(),
+        },
+        env: Default::default(),
+    };
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &[sub],
+    };
+    let v: Value = serde_json::from_str(&cd.preview_config(&ctx)).unwrap();
+    let entries = v["inferenceModels"].as_array().unwrap().clone();
+    let big = entries
+        .iter()
+        .find(|m| m["name"] == "claude-sonnet-4-5")
+        .expect("first binding");
+    assert_eq!(big["supports1m"], json!(true));
+    assert_eq!(big["prefer1m"], json!(true));
+    let small = entries
+        .iter()
+        .find(|m| m["name"] == "claude-opus-4-5")
+        .expect("second binding");
+    assert!(small.get("supports1m").is_none(), "got: {:?}", small);
+    assert!(small.get("prefer1m").is_none(), "got: {:?}", small);
 }
 
 // =========================================================================
