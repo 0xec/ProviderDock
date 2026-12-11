@@ -51,7 +51,10 @@ fn is_wrapper(path: &std::path::Path) -> bool {
         return false;
     }
     match fs::read_to_string(path) {
-        Ok(content) => content.lines().next().map(|l| l.contains(WRAPPER_TAG)).unwrap_or(false),
+        Ok(content) => content
+            .lines()
+            .take(2)
+            .any(|l| l.contains(WRAPPER_TAG)),
         Err(_) => false,
     }
 }
