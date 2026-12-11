@@ -53,7 +53,7 @@ function useMacSurface() {
       boxShadow: "none",
     },
     pillBg: dark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.05)",
-    sidebarBg: dark ? SIDEBAR_DARK_BG : "#EBEBF0",
+    sidebarBg: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
   };
 }
 
@@ -108,7 +108,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             borderRight: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
-          <div style={{ flex: 1, overflow: "auto", padding: "8px 8px 8px" }}>
+          <div style={{ flex: 1, overflow: "auto", padding: "6px 4px" }}>
             <Collapse
               defaultActiveKey={["plans"]}
               expandIconPosition="end"
@@ -116,6 +116,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
               style={{
                 background: "transparent",
                 borderColor: "transparent",
+                margin: 0,
               }}
               items={[
                 {
@@ -129,7 +130,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                   },
                   styles: {
                     body: { padding: 0, overflow: "hidden" },
-                    header: { cursor: "default" },
+                    header: { cursor: "default", height: 50, minHeight: 50, boxSizing: "border-box" },
                   },
                   label: (
                     <Flex align="center" justify="space-between" style={{ width: "100%" }}>
@@ -167,7 +168,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       style={{
                         cursor: "pointer",
                         padding: "7px 9px",
-                        margin: "3px 0",
+                        margin: "3px 3px",
                         borderRadius: 8,
                         background: selected ? token.colorPrimary : "transparent",
                         transition: "background 0.15s ease",
