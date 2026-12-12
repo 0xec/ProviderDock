@@ -774,7 +774,7 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let builder = TrayIconBuilder::with_id("providerdock-tray").icon(icon);
 
-    builder
+    let builder = builder
         .menu(&menu)
         .show_menu_on_left_click(true)
         .tooltip("ProviderDock")
@@ -788,8 +788,17 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 app.exit(0);
             }
             _ => {}
-        })
-        .build(app)?;
+        });
+
+    #[cfg(windows)]
+    let builder = builder.on_tray_icon_event(|tray, event| {
+        use tauri::tray::TrayIconEvent;
+        if let TrayIconEvent::DoubleClick { .. } = event {
+            show_main_window(tray.app_handle());
+        }
+    });
+
+    builder.build(app)?;
     Ok(())
 }
 
