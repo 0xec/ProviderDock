@@ -81,6 +81,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
   const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
   const [appVersion, setAppVersion] = useState("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => setAppVersion(""));
@@ -578,7 +579,31 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Title level={4} style={{ marginTop: 0 }}>插件与关于</Title>
             <Paragraph type="secondary">查看已加载的 Agent 适配器、Provider 插件与扩展目录。</Paragraph>
             <SettingRow label="版本">
-              <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
+              <Space>
+                <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
+                <Button
+                  size="small"
+                  loading={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true);
+                    try {
+                      const info = await api.checkForUpdates();
+                      if (info.hasUpdate) {
+                        toast(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
+                        window.open(info.downloadUrl, "_blank");
+                      } else {
+                        toast("当前已是最新版本");
+                      }
+                    } catch {
+                      toast("⚠ 检查更新失败");
+                    } finally {
+                      setCheckingUpdate(false);
+                    }
+                  }}
+                >
+                  检查更新
+                </Button>
+              </Space>
             </SettingRow>
             <SettingRow label="Provider 插件目录">
               <Text code>~/.providerdock/plugins/providers/</Text>
