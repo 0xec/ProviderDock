@@ -26,6 +26,7 @@ pub struct AppInner {
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub local_usage_syncing: AtomicBool,
+    pub cloud_sync: Arc<crate::cloud_sync::CloudSyncRuntime>,
 }
 
 pub type AppState = Arc<AppInner>;
@@ -66,6 +67,7 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             local_usage_syncing: AtomicBool::new(false),
+            cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
         })
     }
 
@@ -83,6 +85,7 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             local_usage_syncing: AtomicBool::new(false),
+            cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
         })
     }
 
@@ -144,6 +147,48 @@ impl AppInner {
     pub fn emit_theme_changed(&self) {
         if let Some(handle) = self.app_handle.get() {
             let _ = handle.emit("theme-changed", &json!({}));
+        }
+    }
+
+    pub fn emit_cloud_sync_updated(&self) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("cloud-sync-updated", &json!({}));
+        }
+    }
+
+    pub fn notify_sync_dirty(&self) {
+        self.cloud_sync.notify_dirty();
+    }
+
+    /// 从数据库重新加载订阅与 Agent 方案到内存路由状态，并清空会话模型锁定缓存。
+    pub fn reload_from_db(&self) {
+        let (subs, mut plans) = match self.db.lock() {
+            Ok(db) => (
+                db.load_subscriptions().unwrap_or_default(),
+                db.load_agent_plans().unwrap_or_default(),
+            ),
+            Err(_) => return,
+        };
+        for ag in crate::agents::registry().all() {
+            let ag_id = ag.id();
+            if !plans.iter().any(|p| p.agent_id == ag_id) {
+                plans.push(AgentConfigPlan {
+                    agent_id: ag_id.to_string(),
+                    enabled: false,
+                    route_mode: "proxy".into(),
+                    gateway_port: 18080,
+                    bindings: vec![],
+                    default_binding: AgentBinding::default(),
+                    env: Default::default(),
+                });
+            }
+        }
+        if let Ok(mut r) = self.router.write() {
+            r.subs = subs;
+            r.plans = plans;
+        }
+        if let Ok(mut lock) = self.session_lock.lock() {
+            *lock = SessionModelLock::default();
         }
     }
 

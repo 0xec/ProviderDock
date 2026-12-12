@@ -1,0 +1,205 @@
+//! 基于系统 iCloud Drive 目录的原子文件同步后端（macOS 自动为服务目录应用应用图标徽章）。
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "macos")]
+const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn pd_set_badged_folder_icon(
+        folder_path_utf8: *const std::ffi::c_char,
+        icon_png_bytes: *const u8,
+        icon_png_len: usize,
+    ) -> i32;
+}
+
+/// 为 macOS 上的指定目录应用「蓝色文件夹 + ProviderDock 图标徽章」自定义图标。
+/// 若目录已存在 `Icon\r` 自定义图标资源则跳过，避免重复写入触发 iCloud 冗余同步。
+pub fn apply_folder_icon(dir: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        if dir.join("Icon\r").exists() {
+            return Ok(());
+        }
+        let path_str = dir
+            .to_str()
+            .ok_or_else(|| "iCloud 服务目录路径包含无效 UTF-8 字符".to_string())?;
+        let c_path = std::ffi::CString::new(path_str)
+            .map_err(|_| "iCloud 服务目录路径包含空字符".to_string())?;
+        let rc = unsafe {
+            pd_set_badged_folder_icon(c_path.as_ptr(), APP_ICON_PNG.as_ptr(), APP_ICON_PNG.len())
+        };
+        if rc != 0 {
+            return Err(format!("设置文件夹程序图标失败（错误码 {}）", rc));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct IcloudStorage {
+    service_dir: PathBuf,
+    profile_dir: PathBuf,
+    apply_icon: bool,
+}
+
+pub fn validate_profile_name(profile: &str) -> Result<String, String> {
+    let trimmed = profile.trim();
+    if trimmed.is_empty() {
+        return Ok("default".to_string());
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(format!("非法的同步配置名: {}", profile));
+    }
+    Ok(trimmed.to_string())
+}
+
+impl IcloudStorage {
+    pub fn from_system(profile: &str) -> Result<Self, String> {
+        let base = crate::paths::icloud_service_dir().ok_or_else(|| {
+            "未检测到本地 iCloud Drive 目录，请确认已在系统中登录并开启 iCloud Drive".to_string()
+        })?;
+        let clean_profile = validate_profile_name(profile)?;
+        Ok(Self {
+            profile_dir: base.join(&clean_profile),
+            service_dir: base,
+            apply_icon: true,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn from_base_dir(base_dir: PathBuf, profile: &str) -> Result<Self, String> {
+        let clean_profile = validate_profile_name(profile)?;
+        Ok(Self {
+            profile_dir: base_dir.join(&clean_profile),
+            service_dir: base_dir,
+            apply_icon: false,
+        })
+    }
+
+    pub fn profile_dir(&self) -> &Path {
+        &self.profile_dir
+    }
+
+    pub fn ensure_dir(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.profile_dir)
+            .map_err(|e| format!("创建 iCloud 服务目录失败 {}: {}", self.profile_dir.display(), e))?;
+        if self.apply_icon {
+            if let Err(e) = apply_folder_icon(&self.service_dir) {
+                crate::logger::warn("providerdock.sync", &format!("设置 iCloud 目录图标失败: {}", e));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_file(&self, filename: &str) -> Result<Option<Vec<u8>>, String> {
+        let target = self.profile_dir.join(filename);
+        if target.is_file() {
+            let bytes = fs::read(&target)
+                .map_err(|e| format!("读取 iCloud 备份文件失败 {}: {}", target.display(), e))?;
+            return Ok(Some(bytes));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let placeholder = self.profile_dir.join(format!(".{}.icloud", filename));
+            if placeholder.exists() {
+                let _ = std::process::Command::new("/usr/bin/brctl")
+                    .arg("download")
+                    .arg(&placeholder)
+                    .output();
+                for _ in 0..25 {
+                    if target.is_file() {
+                        let bytes = fs::read(&target).map_err(|e| {
+                            format!("读取 iCloud 备份文件失败 {}: {}", target.display(), e)
+                        })?;
+                        return Ok(Some(bytes));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                return Err("iCloud 备份文件正在从云端下载中，请稍后重试".into());
+            }
+        }
+
+        Ok(None)
+    }
+
+    pub fn write_file_atomic(&self, filename: &str, data: &[u8]) -> Result<(), String> {
+        self.ensure_dir()?;
+        let target = self.profile_dir.join(filename);
+        let tmp = self
+            .profile_dir
+            .join(format!(".tmp-{}-{}", filename, uuid::Uuid::new_v4().simple()));
+
+        {
+            let mut f = fs::File::create(&tmp)
+                .map_err(|e| format!("创建 iCloud 临时文件失败 {}: {}", tmp.display(), e))?;
+            f.write_all(data)
+                .map_err(|e| format!("写入 iCloud 临时文件失败 {}: {}", tmp.display(), e))?;
+            let _ = f.sync_all();
+        }
+
+        #[cfg(windows)]
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("写入 iCloud 文件失败 {}: {}", target.display(), e));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icloud_atomic_read_write_and_profile_validation() {
+        assert!(validate_profile_name("../bad").is_err());
+        assert!(validate_profile_name("a/b").is_err());
+        assert_eq!(validate_profile_name("").unwrap(), "default");
+
+        let base = std::env::temp_dir().join(format!("pd_icloud_test_{}", uuid::Uuid::new_v4()));
+        let storage = IcloudStorage::from_base_dir(base.clone(), "work").unwrap();
+        storage.ensure_dir().unwrap();
+        assert!(base.join("work").is_dir());
+        assert!(storage.read_file("meta.json").unwrap().is_none());
+
+        storage.write_file_atomic("meta.json", b"hello").unwrap();
+        storage.write_file_atomic("meta.json", b"world").unwrap();
+        assert_eq!(storage.read_file("meta.json").unwrap().unwrap(), b"world");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_applies_badged_folder_icon() {
+        let dir = std::env::temp_dir().join(format!("pd_folder_icon_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        apply_folder_icon(&dir).unwrap();
+        assert!(dir.join("Icon\r").exists(), "expected macOS custom folder Icon\\r");
+        // Calling a second time should short-circuit cleanly
+        apply_folder_icon(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

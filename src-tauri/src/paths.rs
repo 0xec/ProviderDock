@@ -59,6 +59,40 @@ pub fn backups_dir() -> PathBuf {
     app_dir().join("backups")
 }
 
+pub fn cloud_sync_rollback_path() -> PathBuf {
+    backups_dir().join("cloud-sync-rollback.json")
+}
+
+pub fn icloud_drive_root() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let root = home_dir()?
+            .join("Library")
+            .join("Mobile Documents")
+            .join("com~apple~CloudDocs");
+        if root.is_dir() {
+            return Some(root);
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        let root = home_dir()?.join("iCloudDrive");
+        if root.is_dir() {
+            return Some(root);
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+pub fn icloud_service_dir() -> Option<PathBuf> {
+    icloud_drive_root().map(|r| r.join("ProviderDock"))
+}
+
 pub fn central_skills_dir() -> PathBuf {
     app_dir().join("skills")
 }

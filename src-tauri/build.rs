@@ -5,6 +5,8 @@ fn main() {
     compile_macos_widget_bridge();
     #[cfg(target_os = "macos")]
     compile_smapp_bridge();
+    #[cfg(target_os = "macos")]
+    compile_folder_icon_bridge();
     tauri_build::build()
 }
 
@@ -46,6 +48,46 @@ fn compile_smapp_bridge() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=smapp");
     println!("cargo:rustc-link-lib=framework=ServiceManagement");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+}
+
+#[cfg(target_os = "macos")]
+fn compile_folder_icon_bridge() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let m_src = PathBuf::from("macos-native/folder_icon.m");
+    println!("cargo:rerun-if-changed={}", m_src.display());
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let obj_path = out_dir.join("folder_icon.o");
+    let lib_path = out_dir.join("libfolder_icon.a");
+
+    let status = Command::new("clang")
+        .args([
+            "-c",
+            "-O",
+            "-fobjc-arc",
+            "-fmodules",
+            "-mmacosx-version-min=13.0",
+            "-o",
+            obj_path.to_str().unwrap(),
+            m_src.to_str().unwrap(),
+        ])
+        .status()
+        .expect("failed to invoke clang");
+    assert!(status.success(), "clang failed compiling folder_icon.m");
+
+    let ar_status = Command::new("ar")
+        .args(["rcs", lib_path.to_str().unwrap(), obj_path.to_str().unwrap()])
+        .status()
+        .expect("failed to invoke ar");
+    assert!(ar_status.success(), "ar failed creating libfolder_icon.a");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=folder_icon");
+    println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
     println!("cargo:rustc-link-lib=framework=Foundation");
 }
 

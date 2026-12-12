@@ -6,6 +6,7 @@
 //! plus domain-internal helpers in `common` and cross-emit hooks in `hooks`.
 
 pub mod agents_ops;
+pub mod cloud_sync;
 pub mod common;
 pub mod hooks;
 pub mod mcp;
