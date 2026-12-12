@@ -55,6 +55,9 @@ pub fn scan_skills(app: &AppState) -> String {
             }
         }
     }
+    if scan.migrated > 0 || seen.len() != existing.len() {
+        app.notify_sync_dirty();
+    }
     format!(
         "✓ 扫描完成：共 {} 个 Skill（本次迁移并链接 {} 个）",
         scan.discovered, scan.migrated
@@ -83,6 +86,7 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
         if let Ok(db) = app.db.lock() {
             let _ = db.save_skill(map);
         }
+        app.notify_sync_dirty();
         let name = map
             .get("name")
             .and_then(|v| v.as_str())
@@ -122,6 +126,7 @@ pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
             crate::logger::warn("providerdock.db", &format!("删除 Skill 记录失败: {}", e));
         }
     }
+    app.notify_sync_dirty();
     format!("已删除 Skill「{}」", name)
 }
 
@@ -132,6 +137,9 @@ pub async fn search_skills(query: &str) -> Result<Vec<Value>, String> {
 pub fn install_skills(app: &AppState, items: &[Value]) -> String {
     let (installed, errors) = skills::install_skills(items);
     let _ = scan_skills(app);
+    if installed > 0 {
+        app.notify_sync_dirty();
+    }
     if let Some(first) = errors.first() {
         format!("⚠ 已安装 {} 个，失败: {}", installed, first)
     } else {
@@ -187,6 +195,9 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
                 }
             }
         }
+    }
+    if updated > 0 {
+        app.notify_sync_dirty();
     }
     if let Some(first) = errors.first() {
         format!("⚠ 已更新 {} 个，失败: {}", updated, first)

@@ -219,12 +219,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         else unlistenUpdate = fn;
       })
       .catch(() => {});
+    // Listen for cloud sync updates to refresh snapshot in UI
+    let unlistenCloudSync: (() => void) | undefined;
+    listen("cloud-sync-updated", () => {
+      scheduleReload();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenCloudSync = fn;
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
       window.clearInterval(t);
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       unlisten?.();
       unlistenUpdate?.();
+      unlistenCloudSync?.();
     };
   }, [reload]);
 

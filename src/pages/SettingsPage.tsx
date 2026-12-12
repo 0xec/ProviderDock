@@ -23,6 +23,7 @@ import { useApp } from "../store";
 import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../ui";
+import CloudSyncSection from "../components/CloudSyncSection";
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
@@ -356,6 +357,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 打开日志目录
               </Button>
             </SettingRow>
+            <CloudSyncSection />
           </>
         );
       case "4":
