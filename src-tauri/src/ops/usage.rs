@@ -12,27 +12,33 @@ pub fn logs(app: &AppState, limit: i64) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub fn date_range_bounds(range: &str) -> (String, Option<String>) {
+    let today = chrono::Local::now().date_naive();
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let days: Option<u64> = match range {
+        "today" => Some(1),
+        "all" => None,
+        other => Some(other.parse::<u64>().unwrap_or(30).clamp(1, 3650)),
+    };
+    let cutoff_str = days.map(|d| {
+        today
+            .checked_sub_days(chrono::Days::new(d.saturating_sub(1)))
+            .unwrap_or(today)
+            .format("%Y-%m-%d")
+            .to_string()
+    });
+    (today_str, cutoff_str)
+}
+
 pub fn logs_page(
     app: &AppState,
     agent_filter: &str,
     range: &str,
+    source_filter: &str,
     page: i64,
     page_size: i64,
 ) -> Value {
-    let today = chrono::Local::now();
-    let today_str = today.format("%Y-%m-%d").to_string();
-    let cutoff_str: Option<String> = match range {
-        "today" => Some(today_str.clone()),
-        "all" => None,
-        other => {
-            let d = other.parse::<i64>().unwrap_or(30).max(1);
-            Some(
-                (today - chrono::Duration::days(d - 1))
-                    .format("%Y-%m-%d")
-                    .to_string(),
-            )
-        }
-    };
+    let (today_str, cutoff_str) = date_range_bounds(range);
 
     let mut agent_names: Vec<String> = vec![];
     if !agent_filter.is_empty() && agent_filter != "all" && agent_filter != "全部" {
@@ -63,6 +69,7 @@ pub fn logs_page(
                 &agent_names,
                 cutoff_str.as_deref(),
                 &today_str,
+                source_filter,
                 safe_size,
                 offset,
             )
@@ -76,9 +83,29 @@ pub fn logs_page(
     })
 }
 
-pub fn analytics(app: &AppState, agent_filter: &str, metric_idx: i32, range: &str) -> Value {
-    let all = logs(app, 100000);
-    compute_analytics(&all, agent_filter, metric_idx, range)
+pub fn analytics(
+    app: &AppState,
+    agent_filter: &str,
+    metric_idx: i32,
+    range: &str,
+    source_filter: &str,
+) -> Value {
+    let (today_str, cutoff_str) = date_range_bounds(range);
+    let rows = app
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| {
+            db.load_usage_logs_filtered(cutoff_str.as_deref(), &today_str, source_filter, 100_000)
+                .ok()
+        })
+        .unwrap_or_default();
+    compute_analytics(&rows, agent_filter, metric_idx, range)
+}
+
+pub fn sync_local(app: &AppState, reset_cursors: bool) -> Value {
+    let report = crate::usage_import::run_all(app, reset_cursors);
+    serde_json::to_value(report).unwrap_or_else(|_| json!({}))
 }
 
 pub fn clear_logs(app: &AppState) -> String {
