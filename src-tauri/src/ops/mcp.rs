@@ -30,7 +30,7 @@ fn enabled_mcp_for(app: &AppState, agent_id: &str) -> Vec<Value> {
         .collect()
 }
 
-fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
+pub(crate) fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
     let plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     if !plan.enabled {
         return Ok(());
@@ -105,6 +105,7 @@ pub fn save_mcp_server(
         if let Ok(db) = app.db.lock() {
             let _ = db.save_mcp_server(&map);
         }
+        app.notify_sync_dirty();
         return format!("✓ 已添加 MCP「{}」", name);
     }
     for map in list.iter_mut() {
@@ -117,6 +118,7 @@ pub fn save_mcp_server(
             if let Ok(db) = app.db.lock() {
                 let _ = db.save_mcp_server(map);
             }
+            app.notify_sync_dirty();
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
             for plan in app.plans() {
                 if plan.enabled && targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -146,6 +148,7 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     if let Ok(db) = app.db.lock() {
         let _ = db.delete_mcp_server(mcp_id);
     }
+    app.notify_sync_dirty();
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
     for plan in app.plans() {
         if plan.enabled && targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -174,6 +177,7 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
         if let Ok(db) = app.db.lock() {
             let _ = db.save_mcp_server(map);
         }
+        app.notify_sync_dirty();
         let name = map
             .get("name")
             .and_then(|v| v.as_str())
@@ -205,6 +209,7 @@ pub fn scan_mcp(app: &AppState) -> String {
     let mut list = mcp_list(app);
     let mut discovered = 0;
     let mut added = 0;
+    let mut mcp_dirty = false;
     for ag in agents::builtin_agents() {
         let found = agents::scan_mcp(&ag.id);
         for item in found {
@@ -259,6 +264,7 @@ pub fn scan_mcp(app: &AppState) -> String {
                     if let Ok(db) = app.db.lock() {
                         let _ = db.save_mcp_server(map);
                     }
+                    mcp_dirty = true;
                 }
             } else {
                 let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -275,8 +281,12 @@ pub fn scan_mcp(app: &AppState) -> String {
                     let _ = db.save_mcp_server(&map);
                 }
                 added += 1;
+                mcp_dirty = true;
             }
         }
+    }
+    if mcp_dirty {
+        app.notify_sync_dirty();
     }
     if discovered == 0 {
         "未在各 Agent 配置中发现 MCP 服务器".into()

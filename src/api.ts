@@ -217,6 +217,58 @@ export type UpdateInfo = {
   hasUpdate: boolean;
 };
 
+export type CloudSyncProvider = "s3" | "icloud";
+
+export type CloudSyncS3Input = {
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  endpoint: string;
+  rootDir: string;
+};
+
+export type CloudSyncConfigInput = {
+  provider: CloudSyncProvider;
+  enabled: boolean;
+  autoSync: boolean;
+  syncIntervalSeconds: number;
+  profile: string;
+  encryptionKey: string;
+  clearEncryptionKey: boolean;
+  s3: CloudSyncS3Input;
+};
+
+export type CloudSyncState = {
+  config: {
+    provider: CloudSyncProvider;
+    enabled: boolean;
+    autoSync: boolean;
+    syncIntervalSeconds: number;
+    profile: string;
+    hasEncryptionKey: boolean;
+    s3: {
+      region: string;
+      bucket: string;
+      accessKeyId: string;
+      hasSecretAccessKey: boolean;
+      endpoint: string;
+      rootDir: string;
+    };
+  };
+  status: {
+    lastSyncAt: string;
+    lastCheckAt: string;
+    lastDirection: string;
+    lastError: string;
+  };
+  syncing: boolean;
+  icloudAvailable: boolean;
+  icloudServiceDir: string;
+  icloudProfileDir: string;
+  rollbackPath: string;
+};
+
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   settings: () => invoke<Settings>("get_settings"),
@@ -369,4 +421,14 @@ export const api = {
   setFloatingOpacity: (opacity: number) =>
     invoke<number>("set_floating_opacity", { opacity }),
   openBackupDir: () => invoke<string>("open_backup_directory"),
+
+  getCloudSyncState: () => invoke<CloudSyncState>("get_cloud_sync_state"),
+  saveCloudSyncConfig: (input: CloudSyncConfigInput) =>
+    invoke<string>("save_cloud_sync_config", { input }),
+  clearCloudSyncConfig: () => invoke<string>("clear_cloud_sync_config"),
+  testCloudSyncConnection: (input: CloudSyncConfigInput) =>
+    invoke<string>("test_cloud_sync_connection", { input }),
+  uploadCloudSync: () => invoke<string>("upload_cloud_sync"),
+  downloadCloudSync: () => invoke<string>("download_cloud_sync"),
+  openIcloudSyncDir: () => invoke<string>("open_icloud_sync_dir"),
 };

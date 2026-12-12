@@ -46,7 +46,7 @@ pub fn set_setting(app: &state::AppInner, key: &str, value: &str) {
 
 // ---------- Open directory helpers ----------
 
-fn open_path(path: &str) {
+pub(crate) fn open_path(path: &str) {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer").arg(path).spawn();

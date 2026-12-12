@@ -1,0 +1,461 @@
+//! 中央 Skills 目录的打包归档与安全还原。
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+const MAX_SINGLE_FILE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_TOTAL_RAW_BYTES: usize = 50 * 1024 * 1024;
+const MAX_ARCHIVE_JSON_BYTES: u64 = 96 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedSkillFile {
+    pub skill_id: String,
+    pub rel_path: String,
+    #[serde(default)]
+    pub executable: bool,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsArchive {
+    #[serde(default)]
+    pub files: Vec<ArchivedSkillFile>,
+}
+
+fn validate_rel_path(rel_path: &str) -> Result<(), String> {
+    if rel_path.is_empty()
+        || rel_path.contains('\0')
+        || rel_path.contains('\\')
+        || rel_path.starts_with('/')
+    {
+        return Err(format!("非法的 Skill 文件相对路径: {}", rel_path));
+    }
+    let p = Path::new(rel_path);
+    if p.is_absolute() {
+        return Err(format!("Skill 归档路径不允许使用绝对路径: {}", rel_path));
+    }
+    let mut has_normal = false;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            _ => return Err(format!("非法的 Skill 归档路径组件: {}", rel_path)),
+        }
+    }
+    if !has_normal {
+        return Err(format!("空的 Skill 文件路径: {}", rel_path));
+    }
+    Ok(())
+}
+
+fn should_skip_entry(name: &str) -> bool {
+    name == ".git" || name == "node_modules" || name == ".DS_Store"
+}
+
+fn sanitize_skill_meta(name: &str, bytes: &[u8]) -> Vec<u8> {
+    if name != ".providerdock-meta.json" && name != ".ai-sub-switch-meta.json" {
+        return bytes.to_vec();
+    }
+    if let Ok(mut val) = serde_json::from_slice::<Value>(bytes) {
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("repoDir");
+            if let Ok(cleaned) = serde_json::to_vec_pretty(&val) {
+                return cleaned;
+            }
+        }
+    }
+    bytes.to_vec()
+}
+
+fn collect_skill_files(
+    skill_id: &str,
+    root: &Path,
+    dir: &Path,
+    total_bytes: &mut usize,
+    out: &mut Vec<ArchivedSkillFile>,
+) -> Result<(), String> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("读取 Skill 目录失败 {}: {}", dir.display(), e))?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if should_skip_entry(&name) {
+            continue;
+        }
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_skill_files(skill_id, root, &path, total_bytes, out)?;
+        } else if ft.is_file() {
+            let meta = entry
+                .metadata()
+                .map_err(|e| format!("读取文件元数据失败 {}: {}", path.display(), e))?;
+            if meta.len() as usize > MAX_SINGLE_FILE_BYTES {
+                return Err(format!(
+                    "Skill 文件 {} 体积超过 10MB 限制，无法打包同步",
+                    path.display()
+                ));
+            }
+            let raw = fs::read(&path)
+                .map_err(|e| format!("读取 Skill 文件失败 {}: {}", path.display(), e))?;
+            let content = sanitize_skill_meta(&name, &raw);
+            if content.len() > MAX_SINGLE_FILE_BYTES {
+                return Err(format!(
+                    "Skill 文件 {} 体积超过 10MB 限制，无法打包同步",
+                    path.display()
+                ));
+            }
+            *total_bytes = total_bytes.saturating_add(content.len());
+            if *total_bytes > MAX_TOTAL_RAW_BYTES {
+                return Err("本地 Skills 总大小超过 50MB 云同步限制".into());
+            }
+
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| format!("计算相对路径失败: {}", path.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = false;
+
+            out.push(ArchivedSkillFile {
+                skill_id: skill_id.to_string(),
+                rel_path: rel,
+                executable,
+                content_base64: STANDARD.encode(content),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 将 `~/.providerdock/skills` 打包为确定性顺序的 gzip+base64 字符串。
+pub fn pack_central_skills(central_dir: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+
+    if central_dir.is_dir() {
+        let mut dirs: Vec<PathBuf> = fs::read_dir(central_dir)
+            .map_err(|e| format!("读取中央 Skills 目录失败: {}", e))?
+            .flatten()
+            .filter_map(|entry| {
+                let ft = entry.file_type().ok()?;
+                if ft.is_symlink() || !ft.is_dir() {
+                    return None;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    return None;
+                }
+                Some(entry.path())
+            })
+            .collect();
+        dirs.sort();
+
+        for dir in dirs {
+            let skill_id = dir
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            crate::skills::validate_skill_id(&skill_id)?;
+            collect_skill_files(&skill_id, &dir, &dir, &mut total_bytes, &mut files)?;
+        }
+    }
+
+    files.sort_by(|a, b| (&a.skill_id, &a.rel_path).cmp(&(&b.skill_id, &b.rel_path)));
+    let archive = SkillsArchive { files };
+    let json_bytes =
+        serde_json::to_vec(&archive).map_err(|e| format!("序列化 Skills 归档失败: {}", e))?;
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&json_bytes)
+        .map_err(|e| format!("压缩 Skills 归档失败: {}", e))?;
+    let compressed = gz
+        .finish()
+        .map_err(|e| format!("完成压缩 Skills 归档失败: {}", e))?;
+    Ok(STANDARD.encode(compressed))
+}
+
+fn remove_agent_links_for_skill(skill_id: &str, central_skill_dir: &Path) {
+    for ag in crate::agents::builtin_agents() {
+        if ag.skills_dir.is_empty() {
+            continue;
+        }
+        let link_path = crate::paths::expand_home(&ag.skills_dir).join(skill_id);
+        let is_link = link_path
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_link {
+            let target_matches = fs::read_link(&link_path)
+                .map(|raw| {
+                    let resolved = if raw.is_relative() {
+                        link_path.parent().map(|p| p.join(&raw)).unwrap_or(raw)
+                    } else {
+                        raw
+                    };
+                    resolved == central_skill_dir
+                        || matches!(
+                            (fs::canonicalize(&resolved), fs::canonicalize(central_skill_dir)),
+                            (Ok(a), Ok(b)) if a == b
+                        )
+                })
+                .unwrap_or(false);
+            if target_matches {
+                #[cfg(windows)]
+                {
+                    let _ = fs::remove_dir(&link_path).or_else(|_| fs::remove_file(&link_path));
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = fs::remove_file(&link_path);
+                }
+            }
+        }
+    }
+}
+
+/// 解包还原云端 Skills 到中央目录，并按需为本机已安装 Agent 重建符号链接。
+/// 返回单 Agent 链接的轻量警告（不影响主恢复流程）。
+pub fn restore_central_skills(
+    central_dir: &Path,
+    archive_b64: &str,
+    skill_rows: &[Value],
+    sync_agent_links: bool,
+) -> Result<Vec<String>, String> {
+    let archive: SkillsArchive = if archive_b64.trim().is_empty() {
+        SkillsArchive::default()
+    } else {
+        let compressed = STANDARD
+            .decode(archive_b64.trim())
+            .map_err(|_| "Skills 归档 Base64 解码失败".to_string())?;
+        let mut gz = GzDecoder::new(compressed.as_slice()).take(MAX_ARCHIVE_JSON_BYTES + 1);
+        let mut json_bytes = Vec::new();
+        gz.read_to_end(&mut json_bytes)
+            .map_err(|e| format!("解压 Skills 归档失败: {}", e))?;
+        if json_bytes.len() as u64 > MAX_ARCHIVE_JSON_BYTES {
+            return Err("Skills 归档解压体积超出安全限制".into());
+        }
+        serde_json::from_slice(&json_bytes)
+            .map_err(|e| format!("解析 Skills 归档内容失败: {}", e))?
+    };
+
+    let mut expected_ids = HashSet::new();
+    let mut decoded_files: Vec<(String, String, bool, Vec<u8>)> =
+        Vec::with_capacity(archive.files.len());
+    let mut total_bytes = 0usize;
+
+    for file in &archive.files {
+        let sid = crate::skills::validate_skill_id(&file.skill_id)?.to_string();
+        validate_rel_path(&file.rel_path)?;
+        let bytes = STANDARD
+            .decode(file.content_base64.trim())
+            .map_err(|_| format!("Skill {} 文件 {} Base64 损坏", sid, file.rel_path))?;
+        if bytes.len() > MAX_SINGLE_FILE_BYTES {
+            return Err(format!("Skill {} 文件 {} 超出大小限制", sid, file.rel_path));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_TOTAL_RAW_BYTES {
+            return Err("Skills 归档总体积超出 50MB 安全限制".into());
+        }
+        expected_ids.insert(sid.clone());
+        decoded_files.push((sid, file.rel_path.clone(), file.executable, bytes));
+    }
+
+    fs::create_dir_all(central_dir)
+        .map_err(|e| format!("创建中央 Skills 目录失败: {}", e))?;
+
+    let stage_root = central_dir.join(format!(
+        ".cloud_sync_stage_{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    ));
+    let _ = fs::remove_dir_all(&stage_root);
+    fs::create_dir_all(&stage_root)
+        .map_err(|e| format!("创建 Skills 暂存目录失败: {}", e))?;
+
+    let write_res: Result<(), String> = (|| {
+        for sid in &expected_ids {
+            fs::create_dir_all(stage_root.join(sid))
+                .map_err(|e| format!("创建 Skill 暂存子目录失败 {}: {}", sid, e))?;
+        }
+        for (sid, rel_path, executable, bytes) in decoded_files {
+            let dst = stage_root.join(&sid).join(&rel_path);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建文件目录失败 {}: {}", dst.display(), e))?;
+            }
+            fs::write(&dst, bytes)
+                .map_err(|e| format!("写入 Skill 文件失败 {}: {}", dst.display(), e))?;
+            #[cfg(unix)]
+            if executable {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&dst) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(perms.mode() | 0o111);
+                    let _ = fs::set_permissions(&dst, perms);
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = executable;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err(e);
+    }
+
+    // 删除云端中已移除的本地 Skill 目录及其 Agent 符号链接
+    if let Ok(entries) = fs::read_dir(central_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir() && !expected_ids.contains(&name) {
+                if sync_agent_links {
+                    remove_agent_links_for_skill(&name, &p);
+                }
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    for sid in &expected_ids {
+        let src = stage_root.join(sid);
+        let dst = central_dir.join(sid);
+        if dst.exists() {
+            fs::remove_dir_all(&dst)
+                .map_err(|e| format!("清理旧 Skill 目录失败 {}: {}", dst.display(), e))?;
+        }
+        fs::rename(&src, &dst)
+            .map_err(|e| format!("替换 Skill 目录失败 {}: {}", dst.display(), e))?;
+    }
+    let _ = fs::remove_dir_all(&stage_root);
+
+    let mut warnings = Vec::new();
+    if sync_agent_links {
+        let registry = crate::agents::registry();
+        for row in skill_rows {
+            let Some(skill_id) = row.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if !expected_ids.contains(skill_id) {
+                continue;
+            }
+            let Some(targets) = row.get("targets").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            for (agent_id, val) in targets {
+                let enabled = val.as_bool().unwrap_or(false);
+                let Some(agent) = registry.get(agent_id) else {
+                    continue;
+                };
+                if !agent.is_installed() {
+                    continue;
+                }
+                if agent.descriptor().skills_dir.is_empty() {
+                    continue;
+                }
+                if let Err(e) = crate::skills::set_enabled_for_agent(skill_id, agent_id, enabled) {
+                    warnings.push(format!("Skill {} -> {}: {}", skill_id, agent_id, e));
+                }
+            }
+        }
+    }
+
+    Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_and_restore_skips_git_and_strips_repodir() {
+        let base = std::env::temp_dir().join(format!("pd_skills_test_{}", uuid::Uuid::new_v4()));
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        fs::create_dir_all(src_dir.join("alpha/.git")).unwrap();
+        fs::create_dir_all(src_dir.join("alpha/node_modules")).unwrap();
+        fs::create_dir_all(src_dir.join("beta")).unwrap();
+        fs::write(src_dir.join("alpha/SKILL.md"), "---\nname: Alpha\n---\n").unwrap();
+        fs::write(
+            src_dir.join("alpha/.providerdock-meta.json"),
+            r#"{"source":"owner/repo","repoDir":"/Users/secret/local/repo"}"#,
+        )
+        .unwrap();
+        fs::write(src_dir.join("alpha/.git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(src_dir.join("alpha/node_modules/x.js"), "ignored").unwrap();
+        fs::write(src_dir.join("beta/SKILL.md"), "---\nname: Beta\n---\n").unwrap();
+
+        let packed = pack_central_skills(&src_dir).unwrap();
+        assert!(!packed.is_empty());
+
+        // Pre-populate stale skill in dst to verify deletion
+        fs::create_dir_all(dst_dir.join("stale-skill")).unwrap();
+        fs::write(dst_dir.join("stale-skill/SKILL.md"), "old").unwrap();
+
+        let warnings = restore_central_skills(&dst_dir, &packed, &[], false).unwrap();
+        assert!(warnings.is_empty());
+        assert!(dst_dir.join("alpha/SKILL.md").exists());
+        assert!(dst_dir.join("beta/SKILL.md").exists());
+        assert!(!dst_dir.join("alpha/.git").exists());
+        assert!(!dst_dir.join("alpha/node_modules").exists());
+        assert!(!dst_dir.join("stale-skill").exists());
+
+        let meta: Value = serde_json::from_str(
+            &fs::read_to_string(dst_dir.join("alpha/.providerdock-meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(meta.get("repoDir").is_none());
+        assert_eq!(meta["source"], "owner/repo");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_rejects_path_traversal() {
+        let archive = SkillsArchive {
+            files: vec![ArchivedSkillFile {
+                skill_id: "good-skill".into(),
+                rel_path: "../evil.txt".into(),
+                executable: false,
+                content_base64: STANDARD.encode(b"bad"),
+            }],
+        };
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&serde_json::to_vec(&archive).unwrap()).unwrap();
+        let b64 = STANDARD.encode(gz.finish().unwrap());
+        let dst = std::env::temp_dir().join(format!("pd_skills_trav_{}", uuid::Uuid::new_v4()));
+        let err = restore_central_skills(&dst, &b64, &[], false).unwrap_err();
+        assert!(err.contains("非法"));
+        let _ = fs::remove_dir_all(&dst);
+    }
+}

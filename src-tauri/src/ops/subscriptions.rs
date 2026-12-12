@@ -149,6 +149,7 @@ pub fn save_subscription(
         );
     }
     app.emit_subscriptions_updated();
+    app.notify_sync_dirty();
     (Some(saved_sub.id), final_toast)
 }
 
@@ -173,6 +174,7 @@ pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<Strin
         }
     }
     app.emit_subscriptions_updated();
+    app.notify_sync_dirty();
     Ok(format!("✓ 已调整「{}」顺序", name))
 }
 
@@ -194,6 +196,7 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
         }
     }
     app.emit_subscriptions_updated();
+    app.notify_sync_dirty();
     if updated.show_in_floating {
         format!("✓ 已将「{}」显示在悬浮窗", updated.name)
     } else {
@@ -237,6 +240,7 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
     }
     let agent_errs = refresh_enabled_agent_configs(app);
     app.emit_subscriptions_updated();
+    app.notify_sync_dirty();
     if agent_errs.is_empty() {
         format!("已删除订阅「{}」", name)
     } else {
@@ -448,6 +452,7 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
             }
         }
     }
+    app.notify_sync_dirty();
     let msg = if removed == 1 {
         format!("✓ 已从 {} 移除模型 {}", sub.name, last_removed)
     } else {

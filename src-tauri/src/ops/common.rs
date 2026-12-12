@@ -21,6 +21,7 @@ pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
         let _ = db.save_agent_plan(plan);
     }
     app.replace_plan(plan.clone());
+    app.notify_sync_dirty();
 }
 
 /// Persist a subscription to disk and refresh the in-memory router state.
@@ -33,6 +34,7 @@ pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
             *s = sub.clone();
         }
     }
+    app.notify_sync_dirty();
 }
 
 /// Build a [`PlanCtx`] for an agent config write with the live plan and

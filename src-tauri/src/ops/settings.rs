@@ -70,6 +70,9 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
         }
     }
     set_setting(app, key, value);
+    if crate::cloud_sync::is_synced_setting_key(key) {
+        app.notify_sync_dirty();
+    }
     if key == "gatewayAutoStart" {
         if value == "true" {
             if !app.gateway.is_running() {
@@ -115,6 +118,7 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
     let was_running = app.gateway.is_running();
     app.gateway.port.store(port, Ordering::SeqCst);
     set_setting(app, "gatewayPort", &port.to_string());
+    app.notify_sync_dirty();
     if was_running {
         app.gateway.stop();
         let _ = app.gateway.start(port, app.clone(), app.models_dev.clone());

@@ -7,6 +7,7 @@
 mod agents;
 mod analytics;
 mod autostart;
+mod cloud_sync;
 mod crypto;
 mod gateway;
 mod icons;
@@ -553,6 +554,47 @@ fn open_backup_directory() -> String {
 }
 
 #[tauri::command]
+fn get_cloud_sync_state(app: tauri::State<'_, App>) -> Value {
+    ops::cloud_sync::get_cloud_sync_state(&app.inner().clone())
+}
+
+#[tauri::command]
+fn save_cloud_sync_config(
+    app: tauri::State<'_, App>,
+    input: ops::cloud_sync::CloudSyncConfigInput,
+) -> Result<String, String> {
+    ops::cloud_sync::save_cloud_sync_config(&app.inner().clone(), input)
+}
+
+#[tauri::command]
+fn clear_cloud_sync_config(app: tauri::State<'_, App>) -> Result<String, String> {
+    ops::cloud_sync::clear_cloud_sync_config(&app.inner().clone())
+}
+
+#[tauri::command]
+async fn test_cloud_sync_connection(
+    app: tauri::State<'_, App>,
+    input: ops::cloud_sync::CloudSyncConfigInput,
+) -> Result<String, String> {
+    ops::cloud_sync::test_cloud_sync_connection(&app.inner().clone(), input).await
+}
+
+#[tauri::command]
+async fn upload_cloud_sync(app: tauri::State<'_, App>) -> Result<String, String> {
+    ops::cloud_sync::upload_cloud_sync(&app.inner().clone()).await
+}
+
+#[tauri::command]
+async fn download_cloud_sync(app: tauri::State<'_, App>) -> Result<String, String> {
+    ops::cloud_sync::download_cloud_sync(&app.inner().clone()).await
+}
+
+#[tauri::command]
+fn open_icloud_sync_dir(app: tauri::State<'_, App>) -> Result<String, String> {
+    ops::cloud_sync::open_icloud_sync_dir(&app.inner().clone())
+}
+
+#[tauri::command]
 fn gateway_running(app: tauri::State<'_, App>) -> bool {
     app.gateway.is_running()
 }
@@ -727,6 +769,9 @@ pub fn run() {
             // Background local usage import loop.
             spawn_local_usage_import_loop(state.clone());
 
+            // Background cloud sync periodic pull & debounced auto upload loops.
+            cloud_sync::spawn_background_loops(state.clone());
+
             // Background update check from GitHub releases.
             updater::spawn_check(app.handle().clone());
 
@@ -785,6 +830,13 @@ pub fn run() {
             gateway_stop,
             open_log_directory,
             open_backup_directory,
+            get_cloud_sync_state,
+            save_cloud_sync_config,
+            clear_cloud_sync_config,
+            test_cloud_sync_connection,
+            upload_cloud_sync,
+            download_cloud_sync,
+            open_icloud_sync_dir,
             gateway_running,
             toggle_floating_widget,
             set_floating_always_on_top,
