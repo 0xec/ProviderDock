@@ -77,6 +77,7 @@ pub fn open_backup_directory() -> String {
 const FLOAT_MIN_OPACITY: f64 = 0.2;
 
 /// The persisted "floatOpacity" setting clamped to the slider range.
+#[cfg(target_os = "macos")]
 fn float_opacity(state: &state::AppInner) -> f64 {
     get_setting(state, "floatOpacity")
         .and_then(|v| v.parse::<f64>().ok())
@@ -347,7 +348,7 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
         .map(|v| v != "0" && v != "false")
         .unwrap_or(true);
     let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
-    let mut builder =
+    let builder =
         WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
             .title("AI 额度总览")
             .inner_size(w, h)
@@ -359,9 +360,7 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
             .skip_taskbar(true)
             .shadow(false);
     #[cfg(target_os = "macos")]
-    {
-        builder = builder.visible_on_all_workspaces(true);
-    }
+    let builder = builder.visible_on_all_workspaces(true);
     let win = builder.build().map_err(|e| e.to_string())?;
     refresh_float_backdrop(app, state);
     // Off-monitor saved points pin the widget to (0, 0) so it stays reachable.
