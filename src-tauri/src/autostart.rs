@@ -102,6 +102,7 @@ fn unregister_legacy_launch_agent() {
 
 // SMAppService 桥接（build.rs 编译 macos-native/smapp.m 生成 libsmapp.a）。
 // 返回 0 表示成功；其余为 NSError code。
+#[cfg(target_os = "macos")]
 extern "C" {
     fn smapp_main_register() -> i32;
     fn smapp_main_unregister() -> i32;

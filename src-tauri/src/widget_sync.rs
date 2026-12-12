@@ -1,4 +1,7 @@
-use crate::state::{subscriptions_model, AppInner, AppState};
+use crate::state::{AppInner, AppState};
+#[cfg(target_os = "macos")]
+use crate::state::subscriptions_model;
+#[cfg(target_os = "macos")]
 use serde_json::{json, Value};
 
 #[cfg(target_os = "macos")]
