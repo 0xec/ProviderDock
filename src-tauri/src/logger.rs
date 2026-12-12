@@ -64,19 +64,41 @@ pub fn warn(category: &str, msg: &str) {
     log(category, "WARN ", msg);
 }
 
-fn redact_secrets(text: &str) -> String {
-    // Cheap and simple: mask bearer tokens and sk- prefixed keys.
+fn is_token_delim(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '&' | ',' | ';' | ')' | ']' | '}' | '<' | '>'
+        )
+}
+
+fn redact_prefix_ci(text: &str, prefix: &str, replacement: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = prefix.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find("Bearer ") {
-        out.push_str(&rest[..idx]);
-        out.push_str("Bearer ***");
-        rest = &rest[idx + 7..];
-        match rest.find(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
-            Some(end) => rest = &rest[end..],
-            None => rest = "",
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let after = start + prefix.len();
+        out.push_str(&text[pos..start]);
+        out.push_str(replacement);
+        let rest = &text[after..];
+        match rest.find(is_token_delim) {
+            Some(end) => pos = after + end,
+            None => {
+                pos = text.len();
+                break;
+            }
         }
     }
-    out.push_str(rest);
+    out.push_str(&text[pos..]);
     out
+}
+
+fn redact_secrets(text: &str) -> String {
+    let s = redact_prefix_ci(text, "Bearer ", "Bearer ***");
+    let s = redact_prefix_ci(&s, "sk-", "sk-***");
+    let s = redact_prefix_ci(&s, "api_key=", "api_key=***");
+    let s = redact_prefix_ci(&s, "apikey=", "apikey=***");
+    redact_prefix_ci(&s, "key=", "key=***")
 }

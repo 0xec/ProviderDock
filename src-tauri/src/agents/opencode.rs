@@ -77,7 +77,8 @@ impl Agent for OpenCodeAgent {
                 let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
                 let label = match sub {
-                    Some(s) => format!("{} ({})", b.model_id, s.name),
+                    // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
+                    Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
                     None => b.model_id.clone(),
                 };
                 models.insert(b.model_id.clone(), model_spec_to_opencode(spec, &label));
@@ -106,10 +107,16 @@ impl Agent for OpenCodeAgent {
                 let entry = match idx {
                     Some(i) => &mut built[i].1,
                     None => {
-                        let is_responses = sub.protocol.to_lowercase().contains("responses");
-                        let anth_only = !is_responses
-                            && sub.protocol.to_lowercase().contains("anthropic")
-                            && !sub.protocol.to_lowercase().contains("openai");
+                        let single_proto = if !sub.protocol.contains('/') {
+                            WireProtocol::from_label(&sub.protocol)
+                        } else {
+                            None
+                        };
+                        let is_responses = single_proto == Some(WireProtocol::OpenAiResponses);
+                        let anth_only = single_proto == Some(WireProtocol::Anthropic)
+                            || (single_proto.is_none()
+                                && sub.protocol.to_lowercase().contains("anthropic")
+                                && !sub.protocol.to_lowercase().contains("openai"));
                         let package = if is_responses {
                             "@opencode/ai/providers/openai"
                         } else if anth_only {
@@ -163,6 +170,9 @@ impl Agent for OpenCodeAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let path = primary_path();
+        let real = expand_home(&path);
+        // Validate existing config strictly so syntax errors abort instead of wiping user settings.
+        let _ = read_jsonc_strict(&real)?;
         let content = self.preview_config(ctx);
         atomic_write("opencode", &path, &content)?;
         Ok(format!("已写入 {}", path))
@@ -171,15 +181,46 @@ impl Agent for OpenCodeAgent {
     fn restore(&self) -> Result<(), String> {
         let path = primary_path();
         restore_backup_if_exists("opencode_prompt", "~/.config/opencode/AGENTS.md")?;
-        restore_backup_if_exists("opencode_mcp", &path)?;
-        restore_backup("opencode", &path)
+        let real = expand_home(&path);
+        if backup_file_path("opencode", &real).exists() {
+            restore_backup("opencode", &path)
+        } else {
+            remove_owned_mcp_entries("opencode", &path, "mcp.servers")?;
+            if real.exists() {
+                if let Ok(mut root) = read_jsonc_strict(&real) {
+                    if let Some(obj) = root.as_object_mut() {
+                        if let Some(provs) = obj.get_mut("providers").and_then(|v| v.as_object_mut()) {
+                            provs.remove("ai-sub-switch");
+                        }
+                        if obj
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.starts_with("ai-sub-switch/"))
+                            .unwrap_or(false)
+                        {
+                            obj.remove("model");
+                        }
+                        let _ = write_atomic(&real, json_pretty(&root).as_bytes());
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write("opencode", &primary_path(), "mcp", servers, true)
+        // OpenCode V2 reads MCP servers from mcp.servers; the flat V1 map is
+        // only decoded as a legacy diagnostic. Preserve foreign entries.
+        merge_json_mcp_and_write_preserving("opencode", &primary_path(), "mcp.servers", servers, true)
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        read_json_mcp(&primary_path(), "mcp")
+        let path = primary_path();
+        let v2 = read_json_mcp(&path, "mcp.servers");
+        if !v2.is_empty() {
+            return v2;
+        }
+        // Legacy V1 flat layout, shown for display until the next sync migrates it.
+        read_json_mcp(&path, "mcp")
     }
 }
