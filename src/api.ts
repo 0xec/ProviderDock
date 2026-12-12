@@ -210,9 +210,17 @@ export type SkillSearchResult = {
   installed?: boolean;
 };
 
+export type UpdateInfo = {
+  currentVersion: string;
+  latestVersion: string;
+  downloadUrl: string;
+  hasUpdate: boolean;
+};
+
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   settings: () => invoke<Settings>("get_settings"),
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
 
   toggleAgentEnabled: (agentId: string) =>
     invoke<string>("toggle_agent_enabled", { agentId }),

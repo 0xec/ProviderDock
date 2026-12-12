@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
     #[cfg(target_os = "macos")]
     compile_macos_widget_bridge();
     #[cfg(target_os = "macos")]

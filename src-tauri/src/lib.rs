@@ -23,6 +23,7 @@ mod state;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod updater;
 mod usage_import;
 mod util;
 mod widget_sync;
@@ -584,6 +585,14 @@ fn set_floating_opacity(
     window::set_floating_opacity(&app, &state.inner().clone(), opacity)
 }
 
+#[tauri::command]
+async fn check_for_updates() -> Result<updater::UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    updater::check_latest_version(current)
+        .await
+        .ok_or_else(|| "无法检查更新".to_string())
+}
+
 /// Persisted background quota refresh: fires shortly after startup, then at
 /// each subscription's configured interval.
 fn spawn_quota_refresh_loop(state: App) {
@@ -718,6 +727,9 @@ pub fn run() {
             // Background local usage import loop.
             spawn_local_usage_import_loop(state.clone());
 
+            // Background update check from GitHub releases.
+            updater::spawn_check(app.handle().clone());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -777,6 +789,7 @@ pub fn run() {
             toggle_floating_widget,
             set_floating_always_on_top,
             set_floating_opacity,
+            check_for_updates,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
