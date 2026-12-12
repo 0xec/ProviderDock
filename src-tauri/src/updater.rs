@@ -12,6 +12,7 @@ struct GithubRelease {
 }
 
 #[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
