@@ -379,6 +379,19 @@ impl Agent for ClaudeDesktopAgent {
         };
         read_json_mcp(&target.to_string_lossy(), "mcpServers")
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "partial",
+            note: "仅支持读取 Cowork / Local Agent Mode 本地会话；普通 Chat 对话因客户端不落盘 Token 记录，需开启本地路由模式统计",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(
+            crate::usage_import::claude_desktop::ClaudeDesktopUsageSource::default(),
+        ))
+    }
 }
 
 #[cfg(test)]
