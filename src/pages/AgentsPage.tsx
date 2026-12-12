@@ -284,7 +284,6 @@ export default function AgentsPage({
 
               <Flex align="center" gap={12} wrap>
                 <Segmented
-                  disabled={!enabled}
                   value={agent.routeMode === "proxy" ? "proxy" : "direct"}
                   onChange={(v) => run(() => api.setAgentRouteMode(agent.id, String(v)))}
                   options={[
@@ -294,7 +293,9 @@ export default function AgentsPage({
                 />
                 <Text type={agent.routeMode === "proxy" && enabled ? undefined : "secondary"} style={{ flex: 1 }} ellipsis>
                   {!enabled
-                    ? "已还原默认配置，开启开关即可接管"
+                    ? agent.routeMode === "proxy"
+                      ? "未启用 · 启用后将走本地网关（自动分流 + 精确统计）"
+                      : "未启用 · 启用后将直连服务商真实端点"
                     : agent.routeMode === "proxy"
                     ? "本地网关 · 自动分流 + 精确统计"
                     : "直连服务商真实端点"}
@@ -307,7 +308,9 @@ export default function AgentsPage({
               title="已启用模型"
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置
+                  {enabled
+                    ? "拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置"
+                    : "拖拽调整顺序，点 ★ 设为默认，点 × 移除，启用 Agent 后写入配置"}
                 </Text>
               }
               styles={agent.bindings.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
@@ -328,7 +331,7 @@ export default function AgentsPage({
                           rowRefs.current[index] = el;
                         }}
                         onMouseDown={(e) => {
-                          if (!agent.enabled || e.button !== 0 || agent.bindings.length < 2) return;
+                          if (e.button !== 0 || agent.bindings.length < 2) return;
                           if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
                           e.preventDefault();
                           const startY = e.clientY;
@@ -387,10 +390,10 @@ export default function AgentsPage({
                           window.addEventListener("mouseup", onUp);
                         }}
                         style={{
-                          cursor: !agent.enabled ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
+                          cursor: agent.bindings.length < 2 ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
                           userSelect: "none",
                           WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : agent.enabled ? 1 : 0.6,
+                          opacity: isDragging ? 0.45 : 1,
                           boxShadow: showTopLine
                             ? `inset 0 2px 0 0 ${token.colorPrimary}`
                             : showBottomLine
@@ -406,7 +409,6 @@ export default function AgentsPage({
                               <Button
                                 type="text"
                                 size="small"
-                                disabled={!agent.enabled}
                                 icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
                                 onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
                               />
@@ -416,7 +418,6 @@ export default function AgentsPage({
                               type="text"
                               size="small"
                               danger
-                              disabled={!agent.enabled}
                               icon={<CloseOutlined />}
                               onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
                             />,
@@ -457,7 +458,6 @@ export default function AgentsPage({
                       key={s.id}
                       sub={s}
                       bound={boundFor(s.id)}
-                      disabled={!enabled}
                       onToggle={(mid) => run(() => api.toggleModelBinding(agent.id, s.id, mid))}
                       onToggleAll={() => run(() => api.toggleAllModelsForSub(agent.id, s.id))}
                     />
@@ -483,20 +483,19 @@ export default function AgentsPage({
                   renderItem={(m) => {
                     const on = !!m.targets?.[agent.id];
                     return (
-                      <List.Item key={m.id} style={{ padding: "8px 0", opacity: enabled ? 1 : 0.5 }}>
+                      <List.Item key={m.id} style={{ padding: "8px 0" }}>
                         <Flex align="center" gap={12} style={{ width: "100%", minWidth: 0 }}>
                           <Checkbox
                             checked={on}
-                            disabled={!enabled}
                             onChange={() => run(() => api.toggleMcpTarget(m.id, agent.id))}
                           />
                           <Flex vertical style={{ flex: 1, minWidth: 0 }}>
                             <Space size={6}>
                               <Text strong>{m.name}</Text>
                               {on && (
-                                <Pill tone="success">
-                                  <CheckOutlined style={{ fontSize: 10 }} />
-                                  已同步
+                                <Pill tone={enabled ? "success" : "neutral"}>
+                                  {enabled && <CheckOutlined style={{ fontSize: 10 }} />}
+                                  {enabled ? "已同步" : "启用后同步"}
                                 </Pill>
                               )}
                             </Space>
@@ -609,13 +608,11 @@ function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
 function SubRow({
   sub,
   bound,
-  disabled,
   onToggle,
   onToggleAll,
 }: {
   sub: Subscription;
   bound: string[];
-  disabled: boolean;
   onToggle: (modelId: string) => void;
   onToggleAll: () => void;
 }) {
@@ -640,7 +637,7 @@ function SubRow({
   }));
 
   return (
-    <List.Item style={{ padding: "8px 0", opacity: disabled ? 0.5 : 1 }}>
+    <List.Item style={{ padding: "8px 0" }}>
       <Flex align="center" gap={12} wrap style={{ width: "100%" }}>
         <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={28} />
         <Flex vertical style={{ minWidth: 160, flex: 1, overflow: "hidden" }}>
@@ -664,7 +661,7 @@ function SubRow({
         <Flex align="center" gap={12} style={{ flex: 1, justifyContent: "flex-end" }}>
           <Dropdown
             trigger={["click"]}
-            disabled={disabled || total === 0}
+            disabled={total === 0}
             dropdownRender={() => (
               <SurfaceCard
                 size="small"
@@ -696,7 +693,7 @@ function SubRow({
           >
             <Button
               size="small"
-              disabled={disabled || total === 0}
+              disabled={total === 0}
               type={bound.length > 0 ? "primary" : "default"}
               ghost={bound.length > 0}
             >

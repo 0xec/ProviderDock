@@ -437,4 +437,17 @@ impl Agent for CodexAgent {
         let text = fs::read_to_string(expand_home("~/.codex/config.toml")).unwrap_or_default();
         crate::agents::config_io::scan_toml_mcp(&text)
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读增量解析 ~/.codex/sessions/**/rollout-*.jsonl",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(
+            crate::usage_import::codex::CodexUsageSource::default(),
+        ))
+    }
 }
