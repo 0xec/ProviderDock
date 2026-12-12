@@ -1912,7 +1912,6 @@ fn grok_build_scan_mcp_parses_sections() {
 /// 临时切换 HOME，用于隔离测试对真实 ~/.grok 的读写（保存并恢复原值）。
 struct TempHomeGuard {
     prev: Option<std::ffi::OsString>,
-    #[cfg(unix)]
     var: &'static str,
 }
 
