@@ -483,4 +483,72 @@ mod tests {
         assert!(!ok_report.skipped_busy);
         assert!(!app.local_usage_syncing.load(Ordering::SeqCst));
     }
+
+    #[ignore]
+    #[test]
+    fn local_harnesses_readonly_smoke() {
+        use crate::modelsdev::ModelsDev;
+        use crate::protocol::ir::{estimate_cost, total_input_tokens};
+        use crate::usage_import::antigravity::AntigravityUsageSource;
+        use crate::usage_import::grok_build::GrokBuildUsageSource;
+        use crate::usage_import::omp::OmpUsageSource;
+        use crate::usage_import::pricing::resolve_pricing;
+        use std::collections::HashSet;
+
+        let now_ms = Local::now().timestamp_millis();
+        let since_30d = now_ms - DEFAULT_LOOKBACK_MS;
+        let settle_before = now_ms - SETTLE_WINDOW_MS;
+        let models_dev = ModelsDev::new();
+
+        let sources: [(&str, Box<dyn UsageSource>); 3] = [
+            ("omp", Box::new(OmpUsageSource::default())),
+            ("grok-build", Box::new(GrokBuildUsageSource::default())),
+            ("antigravity", Box::new(AntigravityUsageSource::default())),
+        ];
+
+        for (label, source) in sources {
+            let cursors = MemoryCursorStore::default();
+            let batch = source.scan(&cursors, since_30d, settle_before);
+            let mut seen_ids = HashSet::new();
+            let mut dup_ids = 0usize;
+            let mut total_input = 0i64;
+            let mut total_output = 0i64;
+            let mut total_cache_read = 0i64;
+            let mut total_cache_write = 0i64;
+            let mut upstream_cost_sum = 0.0f64;
+            let mut est_cost_sum = 0.0f64;
+
+            for rec in &batch.records {
+                if !seen_ids.insert(rec.ext_id.clone()) {
+                    dup_ids += 1;
+                    println!("[{label}] DUPLICATE ext_id: {}", rec.ext_id);
+                }
+                total_input += total_input_tokens(&rec.usage);
+                total_output += rec.usage.output_tokens;
+                total_cache_read += rec.usage.cache_read_tokens;
+                total_cache_write += rec.usage.cache_creation_tokens;
+                upstream_cost_sum += rec.usage.upstream_cost;
+                let resolved = resolve_pricing(&[], &models_dev, rec.provider_hint.as_deref(), &rec.model);
+                est_cost_sum += estimate_cost(&rec.usage, &resolved.pricing);
+            }
+
+            println!(
+                "[{label}] records={} dup_ext_ids={} warnings={} input_total={} output={} cache_read={} cache_write={} upstream_cost=${:.6} est_cost=${:.6}",
+                batch.records.len(),
+                dup_ids,
+                batch.warnings.len(),
+                total_input,
+                total_output,
+                total_cache_read,
+                total_cache_write,
+                upstream_cost_sum,
+                est_cost_sum,
+            );
+            for w in &batch.warnings {
+                println!("[{label}] warning: {w}");
+            }
+            assert_eq!(dup_ids, 0, "{label} produced duplicate ext_id");
+            assert!(batch.warnings.is_empty(), "{label} warnings: {:?}", batch.warnings);
+        }
+    }
 }
