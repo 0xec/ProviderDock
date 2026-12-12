@@ -21,6 +21,26 @@ pub enum ProbeKind {
     /// 因此"无工具定义 + 小 body"可安全判定为客户端后台功能发起的请求
     /// （标题生成、摘要压缩、内部评审等）。
     ToollessSmallRequest,
+    /// Claude Desktop 网关健康检查：`max_tokens: 1` + 单条 `.` 用户消息。
+    /// 它验证的是自己声明的模型，不能改道到默认绑定——默认绑定的上游可能
+    /// 拒绝这个很小的输出预算（如 Command Code 的 gpt-6-luna 要求至少 3）。
+    GatewayHealthCheck,
+}
+
+/// 识别 Claude Desktop 的网关健康检查请求。
+///
+/// Desktop 会优先挑名字含 `haiku` 的模型发一条 `max_tokens: 1`、内容为 `.`
+/// 的消息；它与标题生成等后台通道形状相同，但语义上是模型连通性检查。
+fn is_gateway_health_check(req_json: &Value) -> bool {
+    if req_json.get("max_tokens").and_then(|v| v.as_i64()) != Some(1) {
+        return false;
+    }
+    let Some(messages) = req_json.get("messages").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    messages.len() == 1
+        && messages[0].get("role").and_then(|v| v.as_str()) == Some("user")
+        && messages[0].get("content").and_then(|v| v.as_str()) == Some(".")
 }
 
 /// 判定一个请求是否为客户端后台探针（公共逻辑，所有 harness 共享）。
@@ -30,7 +50,7 @@ pub enum ProbeKind {
 /// - 不带 `tools` 也不带 `functions` 字段（主对话链路必带其一）；
 /// - body 总长度小于 [`PROBE_MAX_BODY_BYTES`]。
 ///
-/// 返回 `Some(kind)` 表示判定为后台探针，调用方应改道到默认绑定或拒绝；
+/// 返回 `Some(kind)` 表示判定为后台探针，调用方按 kind 决定改道或保留原路由；
 /// 返回 `None` 表示按正常用户请求处理。
 pub fn classify_probe(req_json: &Value, body_len: usize) -> Option<ProbeKind> {
     if !req_json.is_object() {
@@ -41,6 +61,9 @@ pub fn classify_probe(req_json: &Value, body_len: usize) -> Option<ProbeKind> {
     }
     if body_len >= PROBE_MAX_BODY_BYTES {
         return None;
+    }
+    if is_gateway_health_check(req_json) {
+        return Some(ProbeKind::GatewayHealthCheck);
     }
     Some(ProbeKind::ToollessSmallRequest)
 }
@@ -133,5 +156,31 @@ mod tests {
     #[test]
     fn non_object_body_is_not_probe() {
         assert_eq!(classify_probe(&json!("array-ish"), 10), None);
+    }
+
+    #[test]
+    fn gateway_health_check_is_classified_separately() {
+        let body = json!({
+            "model": "claude-haiku-4-5",
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "."}]
+        });
+        assert_eq!(
+            classify_probe(&body, 128),
+            Some(ProbeKind::GatewayHealthCheck)
+        );
+    }
+
+    #[test]
+    fn dot_message_with_larger_budget_is_still_background_probe() {
+        let body = json!({
+            "model": "x",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "."}]
+        });
+        assert_eq!(
+            classify_probe(&body, 128),
+            Some(ProbeKind::ToollessSmallRequest)
+        );
     }
 }

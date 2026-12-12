@@ -1168,6 +1168,102 @@ async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
 }
 
 #[tokio::test]
+async fn e2e_health_probe_keeps_resolved_binding_instead_of_default() {
+    let anth_reply = json!({
+        "id": "msg_health_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "model-b",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 1}
+    })
+    .to_string();
+    let (up_port, up_rx) = start_mock_upstream("200 OK", "application/json", anth_reply).await;
+
+    // 默认绑定指向一个已关闭的端口：若健康检查被改道，请求会在那里失败。
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    let default_sub = SubscriptionAccount {
+        id: "sub_default".into(),
+        provider_id: "custom".into(),
+        name: "Default".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", closed_port),
+        api_key: "sk-default".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let probe_sub = SubscriptionAccount {
+        id: "sub_probe".into(),
+        provider_id: "custom".into(),
+        name: "Probe".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", up_port),
+        api_key: "sk-probe".into(),
+        models: vec![ModelSpec::new("model-b", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_default".into(),
+                model_id: "model-a".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_default".into(),
+                model_id: "model-a".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_probe".into(),
+                model_id: "model-b".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_default".into(),
+            model_id: "model-a".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![default_sub, probe_sub], vec![plan]);
+
+    // Claude Desktop 健康检查：索引 2 的别名 claude-haiku-4-5 对应 sub_probe/model-b。
+    let body = json!({
+        "model": "claude-haiku-4-5",
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "."}]
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+
+    let (up_head, up_body) = tokio::time::timeout(std::time::Duration::from_secs(5), up_rx)
+        .await
+        .expect("health probe should reach the resolved binding, not the default")
+        .unwrap();
+    assert!(up_head.starts_with("POST /v1/messages "));
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up_json["model"], "model-b");
+    assert_eq!(up_json["max_tokens"], 1);
+
+    assert!(resp_text.starts_with("HTTP/1.1 200"));
+    let resp_body = resp_text.split("\r\n\r\n").nth(1).unwrap();
+    let resp_json: Value = serde_json::from_str(resp_body).unwrap();
+    assert_eq!(resp_json["content"][0]["text"], "ok");
+}
+
+#[tokio::test]
 async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
     let chat_sse = concat!(
         "data: {\"id\":\"chat_e2e\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\n",
