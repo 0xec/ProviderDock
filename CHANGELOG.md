@@ -1,8 +1,10 @@
 # Changelog
 
-## [v0.4.0] - 2026-12-12
+## [v0.4.0] - 2026-12-13
 
 ### 新增功能
+- **Windows 托盘双击**:
+  - 双击系统托盘图标可打开主窗口（Windows 专属）
 - **本地用量读取与融合分析**:
   - 新增本地用量导入框架、增量同步游标、JSONL 解析与计费规则支撑，可将非路由本地会话记录写入统一用量日志
   - 新增 OpenCode、Claude Code、Claude Desktop、Codex、omp、Antigravity、Grok Build 的本地用量读取入口，并在用量分析页支持按来源筛选、手动同步与重新扫描
