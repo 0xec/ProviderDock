@@ -99,6 +99,30 @@ fn remove_symlink(path: &Path) -> std::io::Result<()> {
     }
 }
 
+// Junctions may echo the target in a different but equivalent form (case,
+// short paths, `\\?\` prefix), so compare on canonical paths rather than
+// exact string equality.
+fn link_points_to(path: &Path, expected: &Path) -> bool {
+    let raw = match std::fs::read_link(path) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let raw = if raw.is_relative() {
+        path.parent()
+            .map(|p| p.join(&raw))
+            .unwrap_or(raw)
+    } else {
+        raw
+    };
+    if raw == expected {
+        return true;
+    }
+    match (std::fs::canonicalize(&raw), std::fs::canonicalize(expected)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn replace_dir_safely(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
     let parent = dst_dir
         .parent()
@@ -451,6 +475,9 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                 .map(|m| m.file_type().is_symlink())
                 .unwrap_or(false);
             if is_link {
+                if link_points_to(&entry_path, &central_path) {
+                    continue;
+                }
                 let raw_target = std::fs::read_link(&entry_path).unwrap_or_default();
                 let target = if raw_target.is_relative() {
                     entry_path
@@ -460,9 +487,6 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                 } else {
                     raw_target
                 };
-                if target == central_path {
-                    continue;
-                }
                 if target.exists() && target.is_dir() {
                     if !central_path.exists() && !copy_dir_recursive(&target, &central_path) {
                         let _ = std::fs::remove_dir_all(&central_path);
@@ -567,9 +591,7 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                     .symlink_metadata()
                     .map(|m| m.file_type().is_symlink())
                     .unwrap_or(false)
-                    && std::fs::read_link(&link_path)
-                        .map(|t| t == dir)
-                        .unwrap_or(false);
+                    && link_points_to(&link_path, &dir);
                 targets.insert(aid, json!(linked));
             }
             let prev_update = existing_by_id
@@ -596,14 +618,38 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
     }
 }
 
-#[cfg(unix)]
-fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(src, dst)
-}
-
 #[cfg(windows)]
 fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(src, dst)
+    match std::os::windows::fs::symlink_dir(src, dst) {
+        Ok(()) => Ok(()),
+        // Creating a symlink needs Developer Mode or elevation; a directory
+        // junction works for standard users with no special privilege.
+        Err(e) => match create_dir_junction(src, dst) {
+            Ok(()) => Ok(()),
+            Err(jerr) => Err(std::io::Error::new(
+                e.kind(),
+                format!("symlink: {}; junction: {}", e, jerr),
+            )),
+        },
+    }
+}
+
+/// Create a directory junction without elevation, via the NTFS reparse-point
+/// API (DeviceIoControl + FSCTL_SET_REPARSE_POINT) wrapped by the `junction`
+/// crate instead of shelling out to `cmd`/`mklink`. The junction path must
+/// not exist yet (callers remove any stale link beforehand) and the target
+/// must exist; works on NTFS volumes only.
+#[cfg(windows)]
+fn create_dir_junction(target: &Path, junction: &Path) -> std::io::Result<()> {
+    if let Some(parent) = junction.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    junction::create(target, junction)
+}
+
+#[cfg(not(windows))]
+fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(src, dst)
 }
 
 pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> Result<(), String> {
@@ -628,18 +674,16 @@ pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> R
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
         if is_link {
-            if std::fs::read_link(&link_path)
-                .map(|t| t == central_path)
-                .unwrap_or(false)
-            {
+            if link_points_to(&link_path, &central_path) {
                 return Ok(());
             }
             let _ = remove_symlink(&link_path);
         } else if link_path.exists() {
             return Err("目标位置已存在非符号链接目录，请先点击「扫描本地」迁移".into());
         }
-        link_dir(&central_path, &link_path)
-            .map_err(|_| format!("创建符号链接失败: {}", link_path.display()))?;
+        link_dir(&central_path, &link_path).map_err(|e| {
+            format!("创建符号链接失败: {}（{}）", link_path.display(), e)
+        })?;
         return Ok(());
     }
 
@@ -663,11 +707,7 @@ pub fn delete_skill_files(skill_id: &str) -> Result<(), String> {
             .symlink_metadata()
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
-        if is_link
-            && std::fs::read_link(&link_path)
-                .map(|t| t == central_path)
-                .unwrap_or(false)
-        {
+        if is_link && link_points_to(&link_path, &central_path) {
             let _ = remove_symlink(&link_path);
         }
     }
@@ -965,4 +1005,40 @@ pub fn skill_agents() -> Vec<Value> {
         .into_iter()
         .map(|(id, name, dir)| json!({"id": id, "name": name, "skillsDir": dir}))
         .collect()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_dir_junction_links_target() {
+        let root = std::env::temp_dir().join(format!(
+            "providerdock-junction-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let target = root.join("target");
+        let junction = root.join("junction");
+        std::fs::create_dir_all(&target).unwrap();
+
+        create_dir_junction(&target, &junction).unwrap();
+        assert!(junction::exists(&junction).unwrap());
+        assert_eq!(
+            std::fs::canonicalize(junction::get_target(&junction).unwrap()).unwrap(),
+            std::fs::canonicalize(&target).unwrap()
+        );
+
+        // 通过 junction 写入的文件应落在目标目录里
+        std::fs::write(junction.join("probe.txt"), b"probe").unwrap();
+        assert!(target.join("probe.txt").exists());
+
+        // 删除 junction 本身不影响目标目录
+        std::fs::remove_dir(&junction).unwrap();
+        assert!(target.join("probe.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
