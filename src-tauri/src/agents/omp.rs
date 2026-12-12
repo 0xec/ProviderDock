@@ -287,4 +287,15 @@ impl Agent for OmpAgent {
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.omp/agent/mcp.json", "mcpServers")
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读增量解析 ~/.omp/agent/sessions/**/*.jsonl（含精确成本与首字延迟）",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(crate::usage_import::omp::OmpUsageSource::default()))
+    }
 }
