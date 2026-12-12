@@ -1,24 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   App as AntApp,
   Button,
   Col,
+  Dropdown,
   Flex,
   Modal,
   Row,
   Segmented,
+  Space,
   Statistic,
   type StatisticProps,
   Table,
   Tabs,
+  Tag,
   Tooltip,
   Typography,
   theme,
 } from "antd";
+import { DownOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import CountUpPkg from "react-countup";
 import { Column } from "@ant-design/charts";
 import { useApp } from "../store";
-import { api } from "../api";
+import { api, type UsageLog } from "../api";
 import { Icon } from "../Icon";
 import { SurfaceCard } from "../ui";
 
@@ -174,43 +179,61 @@ export default function AnalyticsPage() {
   }, [token.colorBgBase]);
   const [range, setRange] = useState("today");
   const [agentFilter, setAgentFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [metricIdx, setMetricIdx] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [syncSeq, setSyncSeq] = useState(0);
   const [chartState, setChartState] = useState<{ data: Analytics | null; key: string }>({
     data: null,
     key: "",
   });
   const data = chartState.data;
   const [errorBody, setErrorBody] = useState("");
+  const initialSyncRef = useRef(false);
+
+  useEffect(() => {
+    if (initialSyncRef.current) return;
+    initialSyncRef.current = true;
+    api
+      .syncLocalUsage(false)
+      .then(async (report) => {
+        if (report && !report.skippedBusy && report.totalInserted + report.totalUpdated > 0) {
+          setSyncSeq((s) => s + 1);
+          await reload();
+        }
+      })
+      .catch(() => {});
+  }, [reload]);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .analytics(agentFilter, metricIdx, range)
+      .analytics(agentFilter, metricIdx, range, sourceFilter)
       .then((res) => {
         if (!cancelled) {
-          setChartState({ data: res, key: `${range}-${metricIdx}-${agentFilter}` });
+          setChartState({ data: res, key: `${range}-${metricIdx}-${agentFilter}-${sourceFilter}` });
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, metricIdx, range, usageLogs.length, usageLogs[0]?.id]);
+  }, [agentFilter, metricIdx, range, sourceFilter, syncSeq, usageLogs.length, usageLogs[0]?.id]);
 
   const [page, setPage] = useState(1);
-  const [logItems, setLogItems] = useState<any[]>([]);
+  const [logItems, setLogItems] = useState<UsageLog[]>([]);
   const [logTotal, setLogTotal] = useState(0);
   const [logsLoading, setLogsLoading] = useState(false);
 
   useEffect(() => {
     setPage(1);
-  }, [agentFilter, range]);
+  }, [agentFilter, range, sourceFilter]);
 
   useEffect(() => {
     let cancelled = false;
     setLogsLoading(true);
     api
-      .logsPage(agentFilter, range, page, 20)
+      .logsPage(agentFilter, range, page, 20, sourceFilter)
       .then((res) => {
         if (!cancelled) {
           setLogItems(res?.items ?? []);
@@ -224,7 +247,7 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, range, page, usageLogs.length, usageLogs[0]?.id]);
+  }, [agentFilter, range, sourceFilter, page, syncSeq, usageLogs.length, usageLogs[0]?.id]);
 
   const agentIndex = useMemo(() => {
     const byKey = new Map<string, { id: string; name: string; glyph?: string }>();
@@ -275,6 +298,52 @@ export default function AnalyticsPage() {
     ];
   }, [agents, usageLogs, agentIndex, iconColor]);
 
+  const selectedAgent = useMemo(
+    () =>
+      agentFilter === "all"
+        ? undefined
+        : agents.find(
+            (a) =>
+              a.id.toLowerCase() === agentFilter.toLowerCase() ||
+              a.name.toLowerCase() === agentFilter.toLowerCase(),
+          ),
+    [agents, agentFilter],
+  );
+  const showLocalCapabilityAlert =
+    agentFilter !== "all" &&
+    sourceFilter !== "gateway" &&
+    !!selectedAgent &&
+    selectedAgent.localUsageSupport !== "full" &&
+    !!selectedAgent.localUsageNote;
+
+  const handleSyncLocal = async (resetCursors: boolean) => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const report = await api.syncLocalUsage(resetCursors);
+      if (report.skippedBusy) {
+        toast("⚠ 本地用量正在同步中，请稍后再试");
+        return;
+      }
+      const changed = report.totalInserted + report.totalUpdated;
+      if (changed > 0) {
+        const parts: string[] = [];
+        if (report.totalInserted > 0) parts.push(`新增 ${report.totalInserted} 条`);
+        if (report.totalUpdated > 0) parts.push(`更新 ${report.totalUpdated} 条`);
+        toast(`✓ 本地用量同步完成：${parts.join("，")}`);
+      } else {
+        toast(resetCursors ? "✓ 近 30 天本地用量已重新扫描，暂无新增或更新" : "✓ 本地用量已是最新");
+      }
+      setSyncSeq((s) => s + 1);
+      await reload();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast(`同步本地用量失败：${msg}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const clearLogs = () => {
     const count = Math.max(logTotal, usageLogs.length);
     modal.confirm({
@@ -286,6 +355,7 @@ export default function AnalyticsPage() {
       onOk: async () => {
         const msg = await api.clearLogs();
         if (msg) toast(msg);
+        setSyncSeq((s) => s + 1);
         await reload();
       },
     });
@@ -304,7 +374,7 @@ export default function AnalyticsPage() {
     cost: 70,
     io: 110,
     cache: 118,
-    status: 80,
+    status: 88,
     speed: 84,
     ttft: 58,
   });
@@ -315,7 +385,7 @@ export default function AnalyticsPage() {
       title: "时间",
       dataIndex: "time",
       ellipsis: true,
-      render: (_: any, r: any) =>
+      render: (_: unknown, r: UsageLog) =>
         range === "today" || !r.date
           ? r.time
           : `${String(r.date).slice(5).replace("-", "/")} ${r.time}`,
@@ -335,31 +405,68 @@ export default function AnalyticsPage() {
       title: "输入/输出",
       align: "right" as const,
       ellipsis: true,
-      render: (_: any, r: any) => `${formatCompactNumber(r.input)} / ${formatCompactNumber(r.output)}`,
+      render: (_: unknown, r: UsageLog) => `${formatCompactNumber(r.input)} / ${formatCompactNumber(r.output)}`,
     },
     {
       key: "cache",
       title: "缓存命中",
       align: "right" as const,
       ellipsis: true,
-      render: (_: any, r: any) => <Text type="success">{formatCompactNumber(r.cache)} ({r.cachePct})</Text>,
+      render: (_: unknown, r: UsageLog) => <Text type="success">{formatCompactNumber(r.cache)} ({r.cachePct})</Text>,
     },
     {
       key: "status",
       title: "状态",
       dataIndex: "status",
       align: "right" as const,
-      render: (v: number, r: any) =>
-        v >= 400 ? (
+      render: (v: number, r: UsageLog) => {
+        if (r.source === "local") {
+          if (v >= 400) {
+            return r.errorBody ? (
+              <Tooltip title="点击查看错误详情">
+                <Tag
+                  color="error"
+                  style={{ marginInlineEnd: 0, cursor: "pointer" }}
+                  onClick={() => setErrorBody(r.errorBody)}
+                >
+                  本地失败
+                </Tag>
+              </Tooltip>
+            ) : (
+              <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                本地失败
+              </Tag>
+            );
+          }
+          return (
+            <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+              本地
+            </Tag>
+          );
+        }
+        return v >= 400 ? (
           <Button type="link" size="small" danger onClick={() => setErrorBody(r.errorBody || "（无内容）")}>
             HTTP {v}
           </Button>
         ) : (
           <Text type="success">HTTP {v}</Text>
-        ),
+        );
+      },
     },
-    { key: "speed", title: "速度", dataIndex: "speed", align: "right" as const },
-    { key: "ttft", title: "首字", dataIndex: "ttft", align: "right" as const },
+    {
+      key: "speed",
+      title: "速度",
+      dataIndex: "speed",
+      align: "right" as const,
+      render: (v: string) => v || "—",
+    },
+    {
+      key: "ttft",
+      title: "首字",
+      dataIndex: "ttft",
+      align: "right" as const,
+      render: (v: string) => v || "—",
+    },
   ];
 
   const logColumns = baseLogColumns.map((col, idx) => ({
@@ -390,17 +497,73 @@ export default function AnalyticsPage() {
       <Flex gap={12} align="center" wrap>
         <Segmented
           value={range}
-          onChange={(v) => setRange(String(v))}
+          onChange={(v) => {
+            setRange(String(v));
+            setPage(1);
+          }}
           options={[
             { label: "今日", value: "today" },
             { label: "7 天", value: "7" },
             { label: "30 天", value: "30" },
           ]}
         />
-        <Segmented value={agentFilter} onChange={(v) => setAgentFilter(String(v))} options={agentOptions} />
+        <Segmented
+          value={sourceFilter}
+          onChange={(v) => {
+            setSourceFilter(String(v));
+            setPage(1);
+          }}
+          options={[
+            { label: "全部来源", value: "all" },
+            { label: "本地路由", value: "gateway" },
+            { label: "本地读取", value: "local" },
+          ]}
+        />
+        <Segmented
+          value={agentFilter}
+          onChange={(v) => {
+            setAgentFilter(String(v));
+            setPage(1);
+          }}
+          options={agentOptions}
+        />
         <div style={{ flex: 1 }} />
+        <Space.Compact>
+          <Button
+            icon={<SyncOutlined />}
+            loading={syncing}
+            onClick={() => handleSyncLocal(false)}
+          >
+            同步本地用量
+          </Button>
+          <Dropdown
+            trigger={["click"]}
+            disabled={syncing}
+            menu={{
+              items: [
+                {
+                  key: "rescan-30d",
+                  icon: <ReloadOutlined />,
+                  label: "重新扫描近 30 天",
+                  onClick: () => handleSyncLocal(true),
+                },
+              ],
+            }}
+          >
+            <Button icon={<DownOutlined />} disabled={syncing} aria-label="更多同步选项" />
+          </Dropdown>
+        </Space.Compact>
         <Button onClick={clearLogs}>清空统计</Button>
       </Flex>
+
+      {showLocalCapabilityAlert && (
+        <Alert
+          type="info"
+          showIcon
+          title={selectedAgent.localUsageNote}
+          style={{ paddingBlock: 8 }}
+        />
+      )}
 
       <Row gutter={12}>
         <Col span={6}>
