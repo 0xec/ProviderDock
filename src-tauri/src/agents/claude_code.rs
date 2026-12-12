@@ -172,4 +172,17 @@ impl Agent for ClaudeCodeAgent {
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.claude.json", "mcpServers")
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读增量解析 ~/.claude/projects/**/*.jsonl（含子代理与流式去重）",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(
+            crate::usage_import::claude_code::ClaudeCodeUsageSource::default(),
+        ))
+    }
 }

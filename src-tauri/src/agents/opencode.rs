@@ -231,4 +231,17 @@ impl Agent for OpenCodeAgent {
         // Legacy V1 flat layout, shown for display until the next sync migrates it.
         read_json_mcp(&path, "mcp")
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读解析 ~/.local/share/opencode/opencode.db（兼容旧版 storage/message JSON）",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(
+            crate::usage_import::opencode::OpenCodeUsageSource::default(),
+        ))
+    }
 }
