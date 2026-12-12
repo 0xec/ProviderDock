@@ -21,7 +21,7 @@ impl Provider for ExternalJsonProvider {
     }
 }
 
-/// Load user plugins from ~/.ai-sub-switch/plugins/providers/*.json.
+/// Load user plugins from ~/.providerdock/plugins/providers/*.json.
 pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
     let dir = crate::paths::providers_plugin_dir();
     let entries = match std::fs::read_dir(&dir) {
@@ -38,7 +38,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
             Ok(t) => t,
             Err(e) => {
                 crate::logger::warn(
-                    "aisub.plugin",
+                    "providerdock.plugin",
                     &format!("无法读取外部 Provider {}: {}", path.display(), e),
                 );
                 continue;
@@ -48,7 +48,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
             Ok(v @ Value::Object(_)) => v,
             _ => {
                 crate::logger::warn(
-                    "aisub.plugin",
+                    "providerdock.plugin",
                     &format!("外部 Provider JSON 无效: {}", path.display()),
                 );
                 continue;
@@ -68,7 +68,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
             .to_string();
         if id.is_empty() || name.is_empty() {
             crate::logger::warn(
-                "aisub.plugin",
+                "providerdock.plugin",
                 &format!("外部 Provider 缺少 id/displayName: {}", path.display()),
             );
             continue;
@@ -107,7 +107,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
             "none" => "none",
             _ => "balance",
         };
-        crate::logger::info("aisub.plugin", &format!("已加载外部 Provider: {}", id));
+        crate::logger::info("providerdock.plugin", &format!("已加载外部 Provider: {}", id));
         out.push(Arc::new(ExternalJsonProvider {
             desc: ProviderDescriptor {
                 id,
