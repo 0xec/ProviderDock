@@ -31,29 +31,48 @@ pub fn sync_widget_state(app: &AppInner) {
     {
         let subs = subscriptions_model(app);
         let quota_display_mode =
-            crate::ops::get_setting(app, "quotaDisplayMode").unwrap_or_else(|| "used".to_string());
-        let widget_bar_width_style = crate::ops::get_setting(app, "widgetBarWidthStyle")
+            crate::window::get_setting(app, "quotaDisplayMode").unwrap_or_else(|| "used".to_string());
+        let widget_bar_width_style = crate::window::get_setting(app, "widgetBarWidthStyle")
             .unwrap_or_else(|| "fullWidth".to_string());
-        let widget_sub_order: Vec<String> = crate::ops::get_setting(app, "widgetSubOrder")
+        let widget_sub_order: Vec<String> = crate::window::get_setting(app, "widgetSubOrder")
             .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
             .unwrap_or_default();
+        let widget_sub_selected: Option<Vec<String>> = crate::window::get_setting(app, "widgetSubSelected")
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok());
         let mut items: Vec<Value> = Vec::new();
         for s in subs {
             let show = s
                 .get("showInFloating")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if !show {
+            let qmode = s
+                .get("quotaMode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("balance");
+            if !show || qmode == "none" {
                 continue;
             }
+            // widgetSubSelected 保存的是被取消勾选（排除）的订阅 id 列表；
+            // 空数组表示全部选中，新增订阅默认勾选。
+            if let Some(selected) = widget_sub_selected.as_ref() {
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                if selected.iter().any(|x| x == id) {
+                    continue;
+                }
+            }
+            let windows = if qmode == "balance" {
+                json!([])
+            } else {
+                s.get("windows").cloned().unwrap_or_else(|| json!([]))
+            };
             items.push(json!({
                 "id": s.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
                 "providerId": s.get("providerId").and_then(|v| v.as_str()).unwrap_or_default(),
                 "name": s.get("name").and_then(|v| v.as_str()).unwrap_or_default(),
-                "quotaMode": s.get("quotaMode").and_then(|v| v.as_str()).unwrap_or("balance"),
+                "quotaMode": qmode,
                 "refreshIntervalMinutes": s.get("refreshIntervalMinutes").and_then(|v| v.as_i64()).unwrap_or(15),
                 "balanceText": s.get("balanceText").and_then(|v| v.as_str()).unwrap_or_default(),
-                "windows": s.get("windows").cloned().unwrap_or_else(|| json!([])),
+                "windows": windows,
                 "cardMetrics": s.get("cardMetrics").cloned().unwrap_or_else(|| json!([])),
             }));
         }
@@ -70,10 +89,14 @@ pub fn sync_widget_state(app: &AppInner) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        let float_visible = crate::window::get_setting(app, "floatVisible")
+            .map(|v| v == "true")
+            .unwrap_or(true);
         let payload = json!({
             "updatedAtEpochMs": now_ms,
             "quotaDisplayMode": quota_display_mode,
             "widgetBarWidthStyle": widget_bar_width_style,
+            "floatVisible": float_visible,  // New field: sync float widget visibility
             "items": items,
         });
         macos_bridge::sync_json(&payload.to_string());

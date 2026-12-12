@@ -3,7 +3,6 @@ use crate::agents::{application_exists, command_exists, config_dir_exists, Agent
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
-use std::fs;
 
 pub struct AntigravityAgent;
 
@@ -40,12 +39,7 @@ impl Agent for AntigravityAgent {
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
         let real = expand_home("~/.gemini/config/config.json");
-        let mut root = if real.exists() {
-            serde_json::from_str::<Value>(&fs::read_to_string(&real).unwrap_or_default())
-                .unwrap_or(json!({}))
-        } else {
-            json!({})
-        };
+        let mut root = read_jsonc(&real);
         if !root.is_object() {
             root = json!({});
         }
@@ -71,7 +65,8 @@ impl Agent for AntigravityAgent {
                 })
                 .unwrap_or(false);
             let display = match sub {
-                Some(s) => format!("{} ({})", b.model_id, s.name),
+                // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
+                Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
                 None => b.model_id.clone(),
             };
             model_list.push(json!({
@@ -96,10 +91,7 @@ impl Agent for AntigravityAgent {
         }
         let is_proxy = plan.route_mode == "proxy";
         let gw_url = if is_proxy {
-            format!(
-                "http://127.0.0.1:{}/route/antigravity/v1",
-                plan.gateway_port
-            )
+            format!("http://127.0.0.1:{}/route/antigravity/v1", plan.gateway_port)
         } else {
             match def_sub {
                 Some(s) => {
@@ -122,28 +114,48 @@ impl Agent for AntigravityAgent {
             "enabled": true,
             "url": gw_url,
             "apiKey": gw_key,
-            "wireProtocol": "openai",
-            "models": models_obj
+            "wireProtocol": "openai"
         });
+        // Antigravity 的模型发现只读取顶层 `models.list`（Tier 1 Inline），
+        // `gateway.models` 仅供网关路由自身使用，两处同步写入。
+        root["models"] = models_obj;
         json_pretty(&root)
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let path = "~/.gemini/config/config.json";
+        let real = expand_home(path);
+        let _ = read_jsonc_strict(&real)?;
         atomic_write("antigravity", path, &self.preview_config(ctx))?;
         Ok(format!("已写入 {}", path))
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("antigravity_mcp", "~/.gemini/antigravity/mcp_config.json")?;
+        // Remove only ProviderDock-owned MCP entries so user-added MCP servers stay intact.
+        remove_owned_mcp_entries("antigravity", "~/.gemini/config/mcp_config.json", "mcpServers")?;
         restore_backup_if_exists("antigravity_prompt", "~/.gemini/GEMINI.md")?;
-        restore_backup("antigravity", "~/.gemini/config/config.json")
+        let real = expand_home("~/.gemini/config/config.json");
+        if backup_file_path("antigravity", &real).exists() {
+            restore_backup("antigravity", "~/.gemini/config/config.json")
+        } else if real.exists() {
+            let mut root = read_jsonc_strict(&real)?;
+            if let Some(obj) = root.as_object_mut() {
+                obj.remove("gateway");
+                obj.remove("models");
+            }
+            write_atomic(&real, json_pretty(&root).as_bytes())
+                .map_err(|e| format!("还原 Antigravity 配置失败：{}", e))
+        } else {
+            Ok(())
+        }
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write(
+        // Antigravity keeps its MCP servers in the shared global config, which its
+        // own settings UI also edits, so preserve entries this app does not own.
+        merge_json_mcp_and_write_preserving(
             "antigravity",
-            "~/.gemini/antigravity/mcp_config.json",
+            "~/.gemini/config/mcp_config.json",
             "mcpServers",
             servers,
             false,
@@ -151,6 +163,6 @@ impl Agent for AntigravityAgent {
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        read_json_mcp("~/.gemini/antigravity/mcp_config.json", "mcpServers")
+        read_json_mcp("~/.gemini/config/mcp_config.json", "mcpServers")
     }
 }

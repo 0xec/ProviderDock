@@ -1,3 +1,9 @@
+//! Tauri command surface and application bootstrap.
+//!
+//! Commands are thin adapters: argument marshalling plus one call into the
+//! service/domain layers (`ops::*`, `state::*`, `window::*`). All business
+//! logic lives behind those seams; window lifecycle and tray live in `window`.
+
 mod agents;
 mod analytics;
 mod autostart;
@@ -17,16 +23,17 @@ mod state;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod util;
 mod widget_sync;
+mod window;
 
 use serde_json::Value;
 use std::sync::atomic::Ordering;
-use tauri::image::Image;
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
-use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
 type App = state::AppState;
+
+// ---------- Snapshot & agent plan commands ----------
 
 #[tauri::command]
 fn get_snapshot(app: tauri::State<'_, App>) -> Value {
@@ -35,23 +42,23 @@ fn get_snapshot(app: tauri::State<'_, App>) -> Value {
         "agents": state::agents_model(&hub),
         "subscriptions": state::subscriptions_model(&hub),
         "providers": state::provider_catalog_model(),
-        "mcpServers": ops::mcp_servers(&hub),
-        "skills": ops::skills_model(&hub),
-        "skillAgents": ops::skill_agents_model(),
-        "usageLogs": ops::logs(&hub, 1000),
-        "settings": ops::get_settings(&hub),
+        "mcpServers": ops::mcp::mcp_servers(&hub),
+        "skills": ops::skills_ops::skills_model(&hub),
+        "skillAgents": ops::skills_ops::skill_agents_model(),
+        "usageLogs": ops::usage::logs(&hub, 1000),
+        "settings": ops::settings::get_settings(&hub),
         "centralSkillsDir": paths::central_skills_dir().to_string_lossy().to_string(),
     })
 }
 
 #[tauri::command]
 fn toggle_agent_enabled(app: tauri::State<'_, App>, agent_id: String) -> String {
-    ops::toggle_agent_enabled(&app.inner().clone(), &agent_id).unwrap_or_default()
+    ops::agents_ops::toggle_agent_enabled(&app.inner().clone(), &agent_id).unwrap_or_default()
 }
 
 #[tauri::command]
 fn set_agent_route_mode(app: tauri::State<'_, App>, agent_id: String, mode: String) -> String {
-    ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode).unwrap_or_default()
+    ops::agents_ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -61,7 +68,7 @@ fn toggle_model_binding(
     sub_id: String,
     model_id: String,
 ) -> String {
-    ops::toggle_model_binding(&app.inner().clone(), &agent_id, &sub_id, &model_id)
+    ops::agents_ops::toggle_model_binding(&app.inner().clone(), &agent_id, &sub_id, &model_id)
         .unwrap_or_default()
 }
 
@@ -71,7 +78,8 @@ fn toggle_all_models_for_sub(
     agent_id: String,
     sub_id: String,
 ) -> String {
-    ops::toggle_all_models_for_sub(&app.inner().clone(), &agent_id, &sub_id).unwrap_or_default()
+    ops::agents_ops::toggle_all_models_for_sub(&app.inner().clone(), &agent_id, &sub_id)
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -81,7 +89,7 @@ fn move_model_binding(
     from_index: usize,
     to_index: usize,
 ) -> String {
-    ops::move_model_binding(&app.inner().clone(), &agent_id, from_index, to_index)
+    ops::agents_ops::move_model_binding(&app.inner().clone(), &agent_id, from_index, to_index)
         .unwrap_or_default()
 }
 
@@ -92,17 +100,18 @@ fn set_default_model(
     sub_id: String,
     model_id: String,
 ) -> String {
-    ops::set_default_model(&app.inner().clone(), &agent_id, &sub_id, &model_id).unwrap_or_default()
+    ops::agents_ops::set_default_model(&app.inner().clone(), &agent_id, &sub_id, &model_id)
+        .unwrap_or_default()
 }
 
 #[tauri::command]
 fn preview_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String {
-    ops::preview_agent_config(&app.inner().clone(), &agent_id)
+    ops::agents_ops::preview_agent_config(&app.inner().clone(), &agent_id)
 }
 
 #[tauri::command]
 fn sync_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String {
-    ops::sync_agent_config(&app.inner().clone(), &agent_id).unwrap_or_default()
+    ops::agents_ops::sync_agent_config(&app.inner().clone(), &agent_id).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -111,8 +120,10 @@ fn save_agent_env(
     agent_id: String,
     env: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    ops::save_agent_env(&app.inner().clone(), &agent_id, env)
+    ops::agents_ops::save_agent_env(&app.inner().clone(), &agent_id, env)
 }
+
+// ---------- Subscription commands ----------
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -132,7 +143,7 @@ async fn save_subscription_account(
     show_in_floating: Option<bool>,
 ) -> Result<Value, String> {
     let hub = app.inner().clone();
-    let (id, toast) = ops::save_subscription(
+    let (id, toast) = ops::subscriptions::save_subscription(
         &hub,
         &sub_id,
         &provider_id,
@@ -159,13 +170,22 @@ async fn save_subscription_account(
 }
 
 #[tauri::command]
+fn move_subscription(
+    app: tauri::State<'_, App>,
+    from_index: usize,
+    to_index: usize,
+) -> Result<String, String> {
+    ops::subscriptions::move_subscription(&app.inner().clone(), from_index, to_index)
+}
+
+#[tauri::command]
 fn delete_subscription_account(app: tauri::State<'_, App>, sub_id: String) -> String {
-    ops::delete_subscription(&app.inner().clone(), &sub_id)
+    ops::subscriptions::delete_subscription(&app.inner().clone(), &sub_id)
 }
 
 #[tauri::command]
 fn toggle_subscription_floating(app: tauri::State<'_, App>, sub_id: String) -> String {
-    ops::toggle_subscription_floating(&app.inner().clone(), &sub_id)
+    ops::subscriptions::toggle_subscription_floating(&app.inner().clone(), &sub_id)
 }
 
 #[tauri::command]
@@ -176,7 +196,17 @@ fn update_model_limits(
     ctx_k: i32,
     out_k: i32,
 ) -> String {
-    ops::update_model_limits(&app.inner().clone(), &sub_id, &model_id, ctx_k, out_k)
+    ops::subscriptions::update_model_limits(&app.inner().clone(), &sub_id, &model_id, ctx_k, out_k)
+}
+
+#[tauri::command]
+fn update_model_display_name(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    display_name: String,
+) -> String {
+    ops::subscriptions::update_model_display_name(&app.inner().clone(), &sub_id, &model_id, &display_name)
 }
 
 #[tauri::command]
@@ -186,7 +216,7 @@ fn toggle_model_modality(
     model_id: String,
     modality: String,
 ) -> String {
-    ops::toggle_model_modality(&app.inner().clone(), &sub_id, &model_id, &modality)
+    ops::subscriptions::toggle_model_modality(&app.inner().clone(), &sub_id, &model_id, &modality)
 }
 
 #[tauri::command]
@@ -196,17 +226,17 @@ fn toggle_model_reasoning(
     model_id: String,
     level: String,
 ) -> String {
-    ops::toggle_model_reasoning(&app.inner().clone(), &sub_id, &model_id, &level)
+    ops::subscriptions::toggle_model_reasoning(&app.inner().clone(), &sub_id, &model_id, &level)
 }
 
 #[tauri::command]
 fn remote_catalog_for_sub(app: tauri::State<'_, App>, sub_id: String) -> Vec<String> {
-    ops::remote_catalog_for_sub(&app.inner().clone(), &sub_id)
+    ops::subscriptions::remote_catalog_for_sub(&app.inner().clone(), &sub_id)
 }
 
 #[tauri::command]
 fn add_models_to_sub(app: tauri::State<'_, App>, sub_id: String, model_ids: Vec<String>) -> String {
-    ops::add_models_to_sub(&app.inner().clone(), &sub_id, &model_ids)
+    ops::subscriptions::add_models_to_sub(&app.inner().clone(), &sub_id, &model_ids)
 }
 
 #[tauri::command]
@@ -215,7 +245,7 @@ fn remove_models_from_sub(
     sub_id: String,
     model_ids: Vec<String>,
 ) -> String {
-    ops::remove_models_from_sub(&app.inner().clone(), &sub_id, &model_ids)
+    ops::subscriptions::remove_models_from_sub(&app.inner().clone(), &sub_id, &model_ids)
 }
 
 #[tauri::command]
@@ -223,7 +253,7 @@ async fn fetch_remote_models_for_sub(
     app: tauri::State<'_, App>,
     sub_id: String,
 ) -> Result<Value, String> {
-    match ops::fetch_remote_models(&app.inner().clone(), &sub_id).await {
+    match ops::subscriptions::fetch_remote_models(&app.inner().clone(), &sub_id).await {
         Ok(toast) => Ok(serde_json::json!({"ok": true, "toast": toast})),
         Err(e) => Ok(
             serde_json::json!({"ok": false, "toast": format!("⚠ 拉取 /models 失败: {}", e), "error": e}),
@@ -237,7 +267,10 @@ async fn enrich_model_from_models_dev(
     sub_id: String,
     model_id: String,
 ) -> Result<String, String> {
-    Ok(ops::enrich_model_from_models_dev(&app.inner().clone(), &sub_id, &model_id).await)
+    Ok(
+        ops::subscriptions::enrich_model_from_models_dev(&app.inner().clone(), &sub_id, &model_id)
+            .await,
+    )
 }
 
 #[tauri::command]
@@ -249,6 +282,8 @@ async fn refresh_models_dev_catalog(app: tauri::State<'_, App>) -> Result<String
     })
 }
 
+// ---------- MCP commands ----------
+
 #[tauri::command]
 fn save_mcp_server(
     app: tauri::State<'_, App>,
@@ -256,48 +291,51 @@ fn save_mcp_server(
     name: String,
     transport: String,
     desc: String,
+    headers: Option<std::collections::HashMap<String, String>>,
 ) -> String {
-    ops::save_mcp_server(&app.inner().clone(), &mcp_id, &name, &transport, &desc)
+    ops::mcp::save_mcp_server(&app.inner().clone(), &mcp_id, &name, &transport, &desc, headers.as_ref())
 }
 
 #[tauri::command]
 fn delete_mcp_server(app: tauri::State<'_, App>, mcp_id: String) -> String {
-    ops::delete_mcp_server(&app.inner().clone(), &mcp_id)
+    ops::mcp::delete_mcp_server(&app.inner().clone(), &mcp_id)
 }
 
 #[tauri::command]
 fn toggle_mcp_target(app: tauri::State<'_, App>, mcp_id: String, agent_id: String) -> String {
-    ops::toggle_mcp_target(&app.inner().clone(), &mcp_id, &agent_id)
+    ops::mcp::toggle_mcp_target(&app.inner().clone(), &mcp_id, &agent_id)
 }
 
 #[tauri::command]
 fn scan_agent_mcp_servers(app: tauri::State<'_, App>) -> String {
-    ops::scan_mcp(&app.inner().clone())
+    ops::mcp::scan_mcp(&app.inner().clone())
 }
 
 #[tauri::command]
 fn sync_all_mcp_servers(app: tauri::State<'_, App>) -> String {
-    ops::sync_all_mcp(&app.inner().clone())
+    ops::mcp::sync_all_mcp(&app.inner().clone())
 }
+
+// ---------- Skills commands ----------
 
 #[tauri::command]
 fn scan_agent_skills(app: tauri::State<'_, App>) -> String {
-    ops::scan_skills(&app.inner().clone())
+    ops::skills_ops::scan_skills(&app.inner().clone())
 }
 
 #[tauri::command]
 fn toggle_skill_target(app: tauri::State<'_, App>, skill_id: String, agent_id: String) -> String {
-    ops::toggle_skill_target(&app.inner().clone(), &skill_id, &agent_id)
+    ops::skills_ops::toggle_skill_target(&app.inner().clone(), &skill_id, &agent_id)
 }
 
 #[tauri::command]
 fn delete_skill(app: tauri::State<'_, App>, skill_id: String) -> String {
-    ops::delete_skill(&app.inner().clone(), &skill_id)
+    ops::skills_ops::delete_skill(&app.inner().clone(), &skill_id)
 }
 
 #[tauri::command]
 async fn search_skills_sh(query: String) -> Result<Value, String> {
-    Ok(match ops::search_skills(&query).await {
+    Ok(match ops::skills_ops::search_skills(&query).await {
         Ok(results) => serde_json::json!({"ok": true, "results": results}),
         Err(e) => serde_json::json!({"ok": false, "error": e, "results": []}),
     })
@@ -310,7 +348,7 @@ async fn install_skills_from_sh(
 ) -> Result<String, String> {
     let hub = app.inner().clone();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || ops::install_skills(&hub, &items))
+        tauri::async_runtime::spawn_blocking(move || ops::skills_ops::install_skills(&hub, &items))
             .await
             .unwrap_or_default(),
     )
@@ -320,7 +358,7 @@ async fn install_skills_from_sh(
 async fn check_skill_updates(app: tauri::State<'_, App>) -> Result<String, String> {
     let hub = app.inner().clone();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || ops::check_skill_updates(&hub))
+        tauri::async_runtime::spawn_blocking(move || ops::skills_ops::check_skill_updates(&hub))
             .await
             .unwrap_or_default(),
     )
@@ -330,7 +368,7 @@ async fn check_skill_updates(app: tauri::State<'_, App>) -> Result<String, Strin
 async fn update_skill(app: tauri::State<'_, App>, skill_id: String) -> Result<String, String> {
     let hub = app.inner().clone();
     Ok(
-        tauri::async_runtime::spawn_blocking(move || ops::update_skills(&hub, &[skill_id]))
+        tauri::async_runtime::spawn_blocking(move || ops::skills_ops::update_skills(&hub, &[skill_id]))
             .await
             .unwrap_or_default(),
     )
@@ -340,7 +378,7 @@ async fn update_skill(app: tauri::State<'_, App>, skill_id: String) -> Result<St
 async fn update_all_skills(app: tauri::State<'_, App>) -> Result<String, String> {
     let hub = app.inner().clone();
     Ok(tauri::async_runtime::spawn_blocking(move || {
-        let list = ops::skills_model(&hub);
+        let list = ops::skills_ops::skills_model(&hub);
         let ids: Vec<String> = list
             .iter()
             .filter(|m| {
@@ -350,11 +388,13 @@ async fn update_all_skills(app: tauri::State<'_, App>) -> Result<String, String>
             })
             .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(String::from))
             .collect();
-        ops::update_skills(&hub, &ids)
+        ops::skills_ops::update_skills(&hub, &ids)
     })
     .await
     .unwrap_or_default())
 }
+
+// ---------- Analytics commands ----------
 
 #[tauri::command]
 fn compute_analytics(
@@ -363,7 +403,7 @@ fn compute_analytics(
     metric_idx: i32,
     range: Option<String>,
 ) -> Value {
-    ops::analytics(
+    ops::usage::analytics(
         &app.inner().clone(),
         &agent_filter,
         metric_idx,
@@ -379,13 +419,15 @@ fn get_usage_logs_page(
     page: i64,
     page_size: i64,
 ) -> Value {
-    ops::logs_page(&app.inner().clone(), &agent_filter, &range, page, page_size)
+    ops::usage::logs_page(&app.inner().clone(), &agent_filter, &range, page, page_size)
 }
 
 #[tauri::command]
 fn clear_usage_logs(app: tauri::State<'_, App>) -> String {
-    ops::clear_logs(&app.inner().clone())
+    ops::usage::clear_logs(&app.inner().clone())
 }
+
+// ---------- Quota refresh commands ----------
 
 #[tauri::command]
 async fn refresh_all_quotas(app: tauri::State<'_, App>) -> Result<String, String> {
@@ -417,14 +459,10 @@ async fn refresh_quota_for_sub(
         None => return Ok(serde_json::json!({"ok": false, "toast": "未找到要刷新的订阅"})),
     };
     if sub.api_key.trim().is_empty() {
-        return Ok(
-            serde_json::json!({"ok": false, "toast": format!("⚠ 「{}」未配置 API Key，无法刷新额度", sub.name)}),
-        );
+        return Ok(serde_json::json!({"ok": false, "toast": format!("⚠ 「{}」未配置 API Key，无法刷新额度", sub.name)}));
     }
     if sub.quota_mode == model::QuotaMode::None {
-        return Ok(
-            serde_json::json!({"ok": false, "toast": format!("「{}」已关闭额度查询", sub.name)}),
-        );
+        return Ok(serde_json::json!({"ok": false, "toast": format!("「{}」已关闭额度查询", sub.name)}));
     }
     Ok(match state::fetch_quota_for(&hub, &sub).await {
         Ok(_) => serde_json::json!({"ok": true, "toast": format!("✓ 已刷新「{}」额度", sub.name)}),
@@ -434,56 +472,51 @@ async fn refresh_quota_for_sub(
     })
 }
 
+// ---------- Settings, icons & gateway commands ----------
+
 #[tauri::command]
 fn icon_data_uri(app: tauri::State<'_, App>, name: String, color_hex: String) -> String {
-    ops::icon_data_uri(&app.inner().clone(), &name, &color_hex)
+    ops::settings::icon_data_uri(&app.inner().clone(), &name, &color_hex)
 }
 
 #[tauri::command]
 fn get_settings(app: tauri::State<'_, App>) -> Value {
-    ops::get_settings(&app.inner().clone())
+    ops::settings::get_settings(&app.inner().clone())
 }
 
 #[tauri::command]
 fn set_setting(app: tauri::State<'_, App>, key: String, value: String) -> String {
-    ops::set_setting_value(&app.inner().clone(), &key, &value)
+    ops::settings::set_setting_value(&app.inner().clone(), &key, &value)
 }
 
 #[tauri::command]
 fn set_gateway_port(app: tauri::State<'_, App>, port: u16) -> String {
-    ops::set_gateway_port(&app.inner().clone(), port)
+    ops::settings::set_gateway_port(&app.inner().clone(), port)
 }
 
 #[tauri::command]
 fn gateway_toggle(app: tauri::State<'_, App>) -> String {
-    ops::gateway_toggle(&app.inner().clone())
+    ops::settings::gateway_toggle(&app.inner().clone())
 }
 
 #[tauri::command]
 fn gateway_start(app: tauri::State<'_, App>) -> String {
-    ops::gateway_start(&app.inner().clone())
+    ops::settings::gateway_start(&app.inner().clone())
 }
 
 #[tauri::command]
 fn gateway_stop(app: tauri::State<'_, App>) -> String {
-    ops::gateway_stop(&app.inner().clone())
+    ops::settings::gateway_stop(&app.inner().clone())
 }
 
 #[tauri::command]
-fn open_log_directory(app: tauri::State<'_, App>) -> String {
-    let dir = paths::logs_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    open_path(&dir.to_string_lossy());
-    let _ = &app;
-    String::new()
+fn open_log_directory() -> String {
+    window::open_log_directory()
 }
 
 #[tauri::command]
 fn open_backup_directory() -> String {
-    let dir = paths::backups_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    open_path(&dir.to_string_lossy());
-    String::new()
+    window::open_backup_directory()
 }
 
 #[tauri::command]
@@ -491,49 +524,14 @@ fn gateway_running(app: tauri::State<'_, App>) -> bool {
     app.gateway.is_running()
 }
 
+// ---------- Float widget commands ----------
+
 #[tauri::command]
 async fn toggle_floating_widget(
     app: tauri::AppHandle,
     state: tauri::State<'_, App>,
 ) -> Result<bool, String> {
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-
-    if let Some(w) = app.get_webview_window("float") {
-        let visible = w.is_visible().unwrap_or(false);
-        if visible {
-            let _ = w.hide();
-            Ok(false)
-        } else {
-            let _ = w.show();
-            let _ = w.set_focus();
-            Ok(true)
-        }
-    } else {
-        let pill = crate::ops::get_setting(&state.inner().clone(), "winWidgetMode")
-            .map(|v| v == "1")
-            .unwrap_or(false);
-        let always_on_top = crate::ops::get_setting(&state.inner().clone(), "floatAlwaysOnTop")
-            .map(|v| v != "0" && v != "false")
-            .unwrap_or(true);
-        let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
-        let mut builder =
-            WebviewWindowBuilder::new(&app, "float", WebviewUrl::App("index.html?float=1".into()))
-                .title("AI 额度总览")
-                .inner_size(w, h)
-                .decorations(false)
-                .transparent(true)
-                .resizable(true)
-                .always_on_top(always_on_top)
-                .skip_taskbar(true)
-                .shadow(false);
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.visible_on_all_workspaces(true);
-        }
-        let win = builder.build().map_err(|e| e.to_string())?;
-        let _ = win.show();
-        Ok(true)
-    }
+    window::toggle_floating_widget(&app, &state.inner().clone())
 }
 
 #[tauri::command]
@@ -542,86 +540,52 @@ fn set_floating_always_on_top(
     state: tauri::State<'_, App>,
     always_on_top: bool,
 ) -> Result<bool, String> {
-    use tauri::Manager;
-    crate::ops::set_setting(
-        &state.inner().clone(),
-        "floatAlwaysOnTop",
-        if always_on_top { "1" } else { "0" },
-    );
-    if let Some(w) = app.get_webview_window("float") {
-        w.set_always_on_top(always_on_top)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(always_on_top)
+    window::set_floating_always_on_top(&app, &state.inner().clone(), always_on_top)
 }
 
-fn open_path(path: &str) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+#[tauri::command]
+fn set_floating_opacity(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, App>,
+    opacity: f64,
+) -> Result<f64, String> {
+    window::set_floating_opacity(&app, &state.inner().clone(), opacity)
 }
 
-#[cfg(target_os = "macos")]
-fn set_dock_icon_visible(app: &tauri::AppHandle, visible: bool) {
-    let policy = if visible {
-        tauri::ActivationPolicy::Regular
-    } else {
-        tauri::ActivationPolicy::Accessory
-    };
-    let _ = app.set_activation_policy(policy);
-}
+/// Persisted background quota refresh: fires shortly after startup, then at
+/// each subscription's configured interval.
+fn spawn_quota_refresh_loop(state: App) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let mut last_refreshed: std::collections::HashMap<String, std::time::Instant> =
+            std::collections::HashMap::new();
+        loop {
+            let now = std::time::Instant::now();
+            let subs = state.subs();
+            let active_ids: std::collections::HashSet<String> =
+                subs.iter().map(|s| s.id.clone()).collect();
+            last_refreshed.retain(|id, _| active_ids.contains(id));
 
-fn show_main_window(app: &tauri::AppHandle) {
-    #[cfg(target_os = "macos")]
-    set_dock_icon_visible(app, true);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-    }
-}
-
-fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let open = MenuItemBuilder::with_id("tray_open", "打开窗口").build(app)?;
-    let quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
-    let menu = MenuBuilder::new(app)
-        .item(&open)
-        .separator()
-        .item(&quit)
-        .build()?;
-
-    let icon = Image::new(include_bytes!("../icons/tray.rgba"), 44, 44);
-
-    #[cfg(target_os = "macos")]
-    let builder = TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon);
-    #[cfg(not(target_os = "macos"))]
-    let builder = TrayIconBuilder::with_id("providerdock-tray").icon(icon);
-
-    builder
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .tooltip("ProviderDock")
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "tray_open" => show_main_window(app),
-            "tray_quit" => {
-                if let Some(state) = app.try_state::<App>() {
-                    state.gateway.stop();
+            for sub in subs {
+                if sub.api_key.trim().is_empty() || sub.quota_mode == model::QuotaMode::None {
+                    continue;
                 }
-                app.exit(0);
+                let interval = std::time::Duration::from_secs(
+                    (sub.refresh_interval_minutes.max(1) as u64) * 60,
+                );
+                let due = last_refreshed
+                    .get(&sub.id)
+                    .map(|prev| now.duration_since(*prev) >= interval)
+                    .unwrap_or(true);
+                if !due {
+                    continue;
+                }
+                last_refreshed.insert(sub.id.clone(), std::time::Instant::now());
+                let _ = state::fetch_quota_for(&state, &sub).await;
             }
-            _ => {}
-        })
-        .build(app)?;
-    Ok(())
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -637,27 +601,51 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    window::save_main_position(window);
                     let _ = window.hide();
                     #[cfg(target_os = "macos")]
-                    set_dock_icon_visible(window.app_handle(), false);
+                    window::set_dock_icon_visible(window.app_handle(), false);
+                }
+                if let tauri::WindowEvent::Focused(false) = event {
+                    window::save_main_position(window);
+                }
+            }
+            if window.label() == "float" {
+                // Remember where the float widget was closed so the next open
+                // restores the position (validated against monitors on create).
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    window::save_float_position(window);
+                }
+                // Also persist on focus loss (e.g. user drags the widget, then
+                // clicks elsewhere / switches apps): dragging moves the window
+                // without any close event, so the position would otherwise be
+                // lost when the app is quit or killed.
+                if let tauri::WindowEvent::Focused(false) = event {
+                    window::save_float_position(window);
                 }
             }
         })
         .setup(|app| {
-            setup_tray(app.handle())?;
+            // Register managed state *before* any window is created: window
+            // event handlers (CloseRequested/Focused) save geometry via
+            // win.state::<AppInner>(), which panics if manage() hasn't run yet.
             let state = state::AppInner::new();
+            app.manage(state.clone());
+
+            window::setup_tray(app.handle())?;
             state.set_app_handle(app.handle().clone());
             widget_sync::init_widget_refresh_listener(&state);
             widget_sync::sync_widget_state(&state);
 
             // Seed gateway port from settings.
             if let Ok(db) = state.db.lock() {
-                let port = db
+                let raw_port = db
                     .get_setting("gatewayPort", "18080")
                     .parse::<u16>()
                     .unwrap_or(18080);
+                let port = if raw_port < 1024 { 18080 } else { raw_port };
                 state.gateway.port.store(port, Ordering::SeqCst);
-                let auto_start = db.get_setting("gatewayAutoStart", "true") == "true";
+                let auto_start = db.get_setting("gatewayAutoStart", "false") == "true";
                 drop(db);
                 if auto_start {
                     state
@@ -666,27 +654,18 @@ pub fn run() {
                 }
             }
 
-            // Background quota refresh: shortly after startup, then every 5 minutes,
-            // matching the reference app so balances stay current without user action.
-            {
-                let hub = state.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    loop {
-                        for sub in hub.subs() {
-                            if sub.api_key.trim().is_empty()
-                                || sub.quota_mode == model::QuotaMode::None
-                            {
-                                continue;
-                            }
-                            let _ = state::fetch_quota_for(&hub, &sub).await;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-                    }
-                });
-            }
+            // Restore the main window position saved at the last close/quit.
+            window::restore_main_position(app.handle());
 
-            app.manage(state);
+            // Silent start: keep the app in the menu bar only, no main window.
+            window::apply_silent_start(app.handle(), &state);
+
+            // Float widget visibility follows the user's setting (desktop companion page).
+            window::create_startup_float(app.handle(), &state);
+
+            // Background quota refresh loop.
+            spawn_quota_refresh_loop(state.clone());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -701,9 +680,11 @@ pub fn run() {
             sync_agent_config,
             save_agent_env,
             save_subscription_account,
+            move_subscription,
             delete_subscription_account,
             toggle_subscription_floating,
             update_model_limits,
+            update_model_display_name,
             toggle_model_modality,
             toggle_model_reasoning,
             remote_catalog_for_sub,
@@ -742,13 +723,25 @@ pub fn run() {
             gateway_running,
             toggle_floating_widget,
             set_floating_always_on_top,
+            set_floating_opacity,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
-                show_main_window(app);
+                window::show_main_window(app);
+            }
+            if let tauri::RunEvent::Exit = event {
+                // Persist window positions before the process dies so the next
+                // launch restores them (close-event saving alone misses apps
+                // quit while the windows are still open).
+                if let Some(w) = app.get_webview_window("float") {
+                    window::save_float_position(&w.as_ref().window_ref());
+                }
+                if let Some(w) = app.get_webview_window("main") {
+                    window::save_main_position(&w.as_ref().window_ref());
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);

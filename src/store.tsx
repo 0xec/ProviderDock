@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -33,9 +34,9 @@ type AppCtx = {
   usageLogs: UsageLog[];
   settings: Settings;
   centralSkillsDir: string;
-  selectedAgentId: string;
+  selectedAgentId: string | null;
   selectedSubId: string;
-  setSelectedAgentId: (id: string) => void;
+  setSelectedAgentId: (id: string | null) => void;
   setSelectedSubId: (id: string) => void;
   reload: () => Promise<void>;
   toast: (msg: string) => void;
@@ -48,11 +49,15 @@ const EMPTY_SETTINGS: Settings = {
   quotaDisplayMode: "used",
   widgetBarWidthStyle: "fullWidth",
   widgetSubOrder: [],
+  widgetSubSelected: [],
   launchAtLogin: false,
-  gatewayAutoStart: true,
+  silentStart: false,
+  gatewayAutoStart: false,
   gatewayPort: 18080,
   settingsCategory: 1,
   winWidgetMode: 0,
+  floatOpacity: 1,
+  floatVisible: true,
   themeMode: "dark",
   lightPreset: "default",
   darkPreset: "default",
@@ -80,7 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     settings: EMPTY_SETTINGS,
     centralSkillsDir: "",
   });
-  const [selectedAgentId, setSelectedAgentId] = useState("opencode");
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [selectedSubId, setSelectedSubId] = useState("");
 
   const toast = useCallback(
@@ -96,18 +101,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [message]
   );
 
+  const reloadSeqRef = useRef(0);
+
   const reload = useCallback(async () => {
+    const seq = ++reloadSeqRef.current;
     try {
       const s = await api.snapshot();
+      if (seq < reloadSeqRef.current) return;
       setSnap(s);
       setSelectedSubId((prev) => {
         if (prev && s.subscriptions.some((x) => x.id === prev)) return prev;
         return s.subscriptions[0]?.id ?? "";
       });
+      // Keep the selected agent valid as the snapshot changes; once agents have
+      // loaded, auto-select the first enabled agent so a fresh launch lands on
+      // real content instead of the empty state.
+      setSelectedAgentId((prev) => {
+        if (s.agents.length === 0) return prev;
+        if (prev && s.agents.some((x) => x.id === prev)) return prev;
+        const enabledAgent = [...s.agents]
+          .sort(
+            (a, b) =>
+              Number(b.installed) - Number(a.installed) ||
+              Number(b.enabled) - Number(a.enabled) ||
+              a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+          )
+          .find((x) => x.installed && x.enabled);
+        return enabledAgent ? enabledAgent.id : null;
+      });
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (seq >= reloadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -157,6 +184,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         else unlisten = fn;
       })
       .catch(() => {});
+    // Listen for float widget changes to update settings UI
+    listen("float-widget-changed", () => {
+      reload();
+    })
     return () => {
       disposed = true;
       window.clearInterval(t);

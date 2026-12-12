@@ -2,9 +2,10 @@ use crate::agents;
 use crate::gateway::http::{
     finish_chunked, write_chunk, write_chunked_head, write_simple, ParsedHttpRequest,
 };
+use crate::gateway::remote_image;
 use crate::gateway::router::{resolve_route, RouteResolution};
 use crate::modelsdev::ModelsDev;
-use crate::protocol::ir::CanonicalStreamEvent;
+use crate::protocol::ir::{self as effort_log, CanonicalStreamEvent};
 use crate::protocol::{self, codec_for, estimate_cost, Pricing, SseParser, Usage};
 use crate::providers::UpstreamBuildCtx;
 use crate::state::AppState;
@@ -58,14 +59,80 @@ pub async fn handle_request(
     }
 
     // 3. Parse JSON body and resolve Subscription + Provider route.
-    let mut req_json: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+    let has_body = !req.body.is_empty();
+    let mut req_json: Value = if has_body {
+        serde_json::from_slice(&req.body).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     let incoming_model = req_json
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
 
-    let route = resolve_route(&subs, &plans, agent.as_ref(), &agent_id, &incoming_model);
+    // 3a. Derive session seed first（Agent-aware header extraction + deterministic fallback）：
+    //     会话级模型锁定需要它作为键，故提前到路由解析之前。
+    let session_seed = agent
+        .extract_session_id(&req.headers, &req_json)
+        .unwrap_or_else(|| {
+            let seed = derive_session_seed(&req.body);
+            format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
+        });
+
+    // 3b. 会话级模型锁定：每 512 次请求顺带过期清理，防止长期运行内存增长。
+    static REQ_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let req_no = REQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Mutex 中毒（其他线程 panic）时退回无锁定的原行为，绝不让网关因此拒绝服务。
+    // 锁只在同步段内持有，避免 guard 跨 await 导致 future 非 Send。
+    let mut route = {
+        let mut guard = app.session_lock.lock().ok();
+        if let Some(g) = guard.as_deref_mut() {
+            if req_no.is_multiple_of(512) {
+                g.prune(now_secs);
+            }
+            let _ = &g;
+        }
+        resolve_route(
+            &subs,
+            &plans,
+            agent.as_ref(),
+            &agent_id,
+            &incoming_model,
+            guard.as_deref_mut(),
+            Some(&session_seed),
+            now_secs,
+        )
+    };
+    // 客户端后台通道识别（第二道防线，公共逻辑见 background_probe 模块）：
+    // 判定为后台探针（无工具定义的小 body 请求）时改道到该 Agent 的默认绑定。
+    if let Some(_kind) = crate::gateway::background_probe::classify_probe(&req_json, req.body.len())
+    {
+        if let Some(plan) = agent_plan {
+            let redirected = crate::gateway::background_probe::redirect_to_default_binding(
+                &mut route,
+                &agent_id,
+                &incoming_model,
+                &subs,
+                &plan.default_binding.sub_id,
+                &plan.default_binding.model_id,
+            );
+            if redirected {
+                crate::logger::info(
+                    "aisub.gateway",
+                    &format!(
+                        "Probe redirect: model={} -> {} (agent={})",
+                        incoming_model, route.model_id, agent_id
+                    ),
+                );
+            }
+        }
+    }
+
     let model_id = if route.model_id.is_empty() {
         incoming_model.clone()
     } else {
@@ -96,8 +163,11 @@ pub async fn handle_request(
     let upstream_codec = codec_for(upstream_protocol);
     let needs_translation = incoming_protocol != upstream_protocol && req_json.is_object();
 
+    let mut ingress_modified = false;
     if req_json.is_object() {
+        let before = req_json.clone();
         agent.on_ingress_request(&mut req_json, incoming_protocol);
+        ingress_modified = req_json != before;
     }
 
     let req_is_stream = req_json
@@ -113,7 +183,7 @@ pub async fn handle_request(
     // 5. Prepare upstream body:
     //    - Same protocol: lossless Fast-Path passthrough with minimal patching.
     //    - Cross protocol: IncomingCodec -> CanonicalRequest IR -> UpstreamCodec.
-    let out_body: Vec<u8> = if needs_translation {
+    let mut out_body: Value = if needs_translation {
         match incoming_codec.decode_request(&req_json) {
             Ok(mut canonical) => {
                 if !model_id.is_empty() {
@@ -125,7 +195,7 @@ pub async fn handle_request(
                 match upstream_codec.encode_request(&canonical) {
                     Ok(encoded) => {
                         upstream_suffix = upstream_codec.default_path().to_string();
-                        serde_json::to_vec(&encoded).unwrap_or_else(|_| req.body.clone())
+                        encoded
                     }
                     Err(e) => {
                         let err = incoming_codec.encode_error(e.status, &e.message);
@@ -153,20 +223,62 @@ pub async fn handle_request(
             }
         }
     } else if req_json.is_object()
-        && incoming_codec.patch_passthrough_request(&mut req_json, &model_id, default_max_out)
+        && (incoming_codec.patch_passthrough_request(&mut req_json, &model_id, default_max_out)
+            || ingress_modified)
     {
-        serde_json::to_vec(&req_json).unwrap_or_else(|_| req.body.clone())
+        req_json.clone()
     } else {
+        serde_json::from_slice(&req.body).unwrap_or(Value::Null)
+    };
+    // 5b. Images referenced by URL (OpenAI `image_url`, Anthropic `source`)
+    //     cannot reach many upstreams: self-hosted model servers have no route to arbitrary
+    //     hosts and Google Files URIs need API-key auth. The upstream then silently answers
+    //     "I don't see any image", so inline the bytes here. Unresolved references are logged,
+    //     never dropped quietly.
+    let img_report =
+        remote_image::hydrate_request_images(&http_client, &mut out_body, Some(&sub.api_key)).await;
+    if out_body.is_object() {
+        let mut empty = vec![];
+        remote_image::find_empty_image_parts(&out_body, &mut empty);
+        if !empty.is_empty() {
+            crate::logger::warn(
+                "aisub.gateway",
+                &format!(
+                    "Request carries image parts with no payload: {}",
+                    empty.join("; ")
+                ),
+            );
+        }
+    }
+    if img_report.inlined > 0 {
+        crate::logger::info(
+            "aisub.gateway",
+            &format!(
+                "Inlined {} remote image(s) as base64 before forwarding",
+                img_report.inlined
+            ),
+        );
+    }
+    for why in &img_report.unresolved {
+        crate::logger::warn(
+            "aisub.gateway",
+            &format!("Could not inline remote image: {why}"),
+        );
+    }
+    // Serialize once for dispatch. If the body never parsed as JSON, forward the original bytes
+    // rather than a lossy re-serialization.
+    let out_body_bytes = if out_body.is_null() {
         req.body.clone()
+    } else {
+        serde_json::to_vec(&out_body).unwrap_or_else(|_| req.body.clone())
     };
 
-    // 6. Derive session seed (Agent-aware header extraction + deterministic fallback).
-    let session_seed = agent
-        .extract_session_id(&req.headers, &req_json)
-        .unwrap_or_else(|| {
-            let seed = derive_session_seed(&req.body);
-            format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
-        });
+    // Per-request "thinking effort in/out" line — one reason beyond the usual Forwarding line: a
+    // conversion can silently lose the effort (Anthropic only takes `thinking.budget_tokens`).
+    effort_log::log_effort_round(
+        &effort_log::read_incoming(&req_json),
+        &effort_log::read_outgoing(&out_body),
+    );
 
     // 7. Build and dispatch upstream HTTP request via Provider.
     let upstream_req = provider.build_upstream_request(&UpstreamBuildCtx {
@@ -174,14 +286,22 @@ pub async fn handle_request(
         client_headers: &req.headers,
         session_id: &session_seed,
         upstream_path: &upstream_suffix,
-        body: &out_body,
+        body: &out_body_bytes,
         upstream_protocol,
     });
 
+    let redirect_note = if route.session_redirected {
+        format!(
+            " sessionRedirected={}->{}",
+            route.original_model, model_id
+        )
+    } else {
+        String::new()
+    };
     crate::logger::info(
         "aisub.gateway",
         &format!(
-            "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}",
+            "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}{}",
             req.method,
             req.path,
             agent_id,
@@ -195,7 +315,8 @@ pub async fn handle_request(
                 "passthrough".into()
             },
             upstream_protocol,
-            upstream_req.url
+            upstream_req.url,
+            redirect_note
         ),
     );
 
@@ -236,9 +357,15 @@ pub async fn handle_request(
         .unwrap_or("application/json")
         .to_string();
 
-    let looks_stream = req_is_stream
-        || content_type.contains("event-stream")
-        || content_type.contains("text/stream");
+    let ct_lower = content_type.to_lowercase();
+    let is_sse_content_type =
+        ct_lower.contains("event-stream") || ct_lower.contains("text/stream");
+    let is_json_content_type = ct_lower.contains("application/json");
+    let looks_stream = if is_json_content_type && !is_sse_content_type {
+        false
+    } else {
+        req_is_stream || is_sse_content_type
+    };
 
     // 8a. Cross-protocol streaming: UpstreamCodec::StreamDecoder -> CanonicalStreamEvent -> IncomingCodec::StreamEncoder
     if needs_translation && !is_http_error && looks_stream {
@@ -249,16 +376,23 @@ pub async fn handle_request(
         let mut encoder = incoming_codec.create_stream_encoder(&model_id);
         let mut stream = resp.bytes_stream();
         let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
         let mut captured_usage = Usage::default();
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
 
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
             };
             if ttft_ms < 0 {
                 ttft_ms = start.elapsed().as_millis() as i64;
             }
+            chunk_count += 1;
             raw_acc.extend_from_slice(&chunk);
             if !headers_sent {
                 headers_sent = true;
@@ -268,38 +402,80 @@ pub async fn handle_request(
                 for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
                     capture_stream_usage(&canonical_ev, &mut captured_usage);
                     for frame in encoder.encode_event(&canonical_ev) {
-                        write_chunk(&mut socket, &frame).await;
+                        if !write_chunk(&mut socket, &frame).await {
+                            client_disconnected = true;
+                            break;
+                        }
+                    }
+                    if client_disconnected {
+                        break;
                     }
                 }
-            }
-            let _ = socket.flush().await;
-        }
-
-        if !headers_sent {
-            write_chunked_head(&mut socket, status, "text/event-stream").await;
-        }
-        for (ev_name, data) in sse_parser.flush() {
-            for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
-                capture_stream_usage(&canonical_ev, &mut captured_usage);
-                for frame in encoder.encode_event(&canonical_ev) {
-                    write_chunk(&mut socket, &frame).await;
+                if client_disconnected {
+                    break;
                 }
             }
-        }
-        for canonical_ev in decoder.finish() {
-            capture_stream_usage(&canonical_ev, &mut captured_usage);
-            for frame in encoder.encode_event(&canonical_ev) {
-                write_chunk(&mut socket, &frame).await;
+            if client_disconnected {
+                break;
+            }
+            if socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
             }
         }
-        for frame in encoder.finish() {
-            write_chunk(&mut socket, &frame).await;
+
+        if !client_disconnected {
+            if let Some(ref err_msg) = stream_err {
+                if !headers_sent {
+                    let err_body = incoming_codec.encode_error(502, err_msg);
+                    write_simple(
+                        &mut socket,
+                        502,
+                        &serde_json::to_vec(&err_body).unwrap_or_default(),
+                        "application/json",
+                    )
+                    .await;
+                } else {
+                    for frame in encoder.encode_event(&CanonicalStreamEvent::Error {
+                        message: err_msg.clone(),
+                    }) {
+                        let _ = write_chunk(&mut socket, &frame).await;
+                    }
+                    // Close socket abruptly without clean 0-chunk so client detects truncation.
+                    let _ = socket.shutdown().await;
+                }
+            } else {
+                if !headers_sent {
+                    write_chunked_head(&mut socket, status, "text/event-stream").await;
+                }
+                for (ev_name, data) in sse_parser.flush() {
+                    for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                        capture_stream_usage(&canonical_ev, &mut captured_usage);
+                        for frame in encoder.encode_event(&canonical_ev) {
+                            let _ = write_chunk(&mut socket, &frame).await;
+                        }
+                    }
+                }
+                for canonical_ev in decoder.finish() {
+                    capture_stream_usage(&canonical_ev, &mut captured_usage);
+                    for frame in encoder.encode_event(&canonical_ev) {
+                        let _ = write_chunk(&mut socket, &frame).await;
+                    }
+                }
+                for frame in encoder.finish() {
+                    let _ = write_chunk(&mut socket, &frame).await;
+                }
+                finish_chunked(&mut socket).await;
+            }
         }
-        finish_chunked(&mut socket).await;
 
         let vendor_extractor = |u: &Value| provider.extract_vendor_cost(u);
         let fallback_usage = protocol::extract_usage_with_vendor(&raw_acc, Some(&vendor_extractor));
         captured_usage.merge_usage(&fallback_usage);
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
         record_usage(
             &app,
             &models_dev,
@@ -307,19 +483,20 @@ pub async fn handle_request(
             &model_id,
             &incoming_model,
             captured_usage,
-            status,
-            false,
+            log_status,
+            log_is_err,
             start,
             ttft_ms,
             true,
-            String::new(),
+            chunk_count,
+            log_err_body,
         );
         return;
     }
 
     // 8b. Same-protocol streaming passthrough (zero loss, zero re-encoding)
     if looks_stream && !is_http_error {
-        let resp_ct = if content_type.contains("event-stream") {
+        let resp_ct = if is_sse_content_type {
             "text/event-stream"
         } else {
             "application/json"
@@ -328,22 +505,42 @@ pub async fn handle_request(
         let mut stream = resp.bytes_stream();
         let mut acc = Vec::new();
         let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
             };
             if ttft_ms < 0 {
                 ttft_ms = start.elapsed().as_millis() as i64;
             }
+            chunk_count += 1;
             acc.extend_from_slice(&chunk);
-            write_chunk(&mut socket, &chunk).await;
-            let _ = socket.flush().await;
+            if !write_chunk(&mut socket, &chunk).await || socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
+            }
         }
-        finish_chunked(&mut socket).await;
+        if !client_disconnected {
+            if stream_err.is_some() {
+                // Close abruptly without terminal 0-chunk so client detects premature EOF.
+                let _ = socket.shutdown().await;
+            } else {
+                finish_chunked(&mut socket).await;
+            }
+        }
 
         let vendor_extractor = |u: &Value| provider.extract_vendor_cost(u);
         let usage = protocol::extract_usage_with_vendor(&acc, Some(&vendor_extractor));
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
         record_usage(
             &app,
             &models_dev,
@@ -351,12 +548,13 @@ pub async fn handle_request(
             &model_id,
             &incoming_model,
             usage,
-            status,
-            false,
+            log_status,
+            log_is_err,
             start,
             ttft_ms,
             true,
-            String::new(),
+            chunk_count,
+            log_err_body,
         );
         return;
     }
@@ -410,6 +608,7 @@ pub async fn handle_request(
         start,
         total_ms,
         false,
+        0,
         error_body,
     );
 }
@@ -482,9 +681,46 @@ fn format_error_body(raw: &[u8]) -> String {
         return serde_json::to_string_pretty(&v).unwrap_or(trimmed);
     }
     if trimmed.len() > 16384 {
-        return format!("{}\n... [truncated]", &trimmed[..16384]);
+        let mut end = 16384;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        return format!("{}\n... [truncated]", &trimmed[..end]);
     }
     trimmed
+}
+
+/// Compute output tokens/sec.
+///
+/// For streaming responses, subtract TTFT only when multiple chunks arrived and
+/// the post-TTFT window is at least 100ms; otherwise the stream was likely buffered
+/// upstream or delivered in a single burst, so fall back to `total_ms`.
+fn compute_tps(
+    output_tokens: i64,
+    total_ms: i64,
+    ttft_ms: i64,
+    is_stream: bool,
+    chunk_count: usize,
+) -> Option<i64> {
+    if output_tokens <= 0 {
+        return Some(0);
+    }
+    let total_ms = total_ms.max(1);
+    let effective_ms = if is_stream && chunk_count > 1 && ttft_ms >= 0 && total_ms > ttft_ms {
+        let gen_ms = total_ms - ttft_ms;
+        if gen_ms >= 100 {
+            gen_ms
+        } else {
+            total_ms
+        }
+    } else {
+        total_ms
+    };
+    if effective_ms < 50 && output_tokens > 50 {
+        return None;
+    }
+    let gen_sec = (effective_ms as f64 / 1000.0).max(0.05);
+    Some((output_tokens as f64 / gen_sec).round() as i64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -500,20 +736,12 @@ fn record_usage(
     start: Instant,
     ttft_ms: i64,
     is_stream: bool,
+    chunk_count: usize,
     error_body: String,
 ) {
     let total_ms = (start.elapsed().as_millis() as i64).max(1);
     let ttft = if ttft_ms >= 0 { ttft_ms } else { total_ms };
-    let gen_sec = if is_stream {
-        ((total_ms - if ttft_ms >= 0 { ttft_ms } else { 0 }) as f64 / 1000.0).max(0.1)
-    } else {
-        (total_ms as f64 / 1000.0).max(0.1)
-    };
-    let tps = if usage.output_tokens > 0 {
-        (usage.output_tokens as f64 / gen_sec).round() as i64
-    } else {
-        0
-    };
+    let tps = compute_tps(usage.output_tokens, total_ms, ttft_ms, is_stream, chunk_count);
     let total_input = protocol::total_input_tokens(&usage);
     let hit_pct = protocol::cache_hit_percent(&usage);
 
@@ -564,6 +792,14 @@ fn record_usage(
     }
     let est_cost = estimate_cost(&usage, &pricing);
 
+    // Context accounting: the advertised window against what this call cost, so a long session's
+    // growth is visible per request instead of only when the chat itself compacts.
+    if let Some(report) =
+        effort_log::context_report(usage.input_tokens, usage.output_tokens, route.model_spec.context_limit_k)
+    {
+        crate::logger::info("aisub.gateway", &format!("Context: {}", report));
+    }
+
     if usage.input_tokens > 0 || usage.output_tokens > 0 || !model_id.is_empty() || is_http_error {
         let now = chrono::Local::now();
         let sub_name = route
@@ -573,8 +809,10 @@ fn record_usage(
             .unwrap_or_default();
         let speed = if is_http_error {
             "—".to_string()
-        } else {
+        } else if let Some(tps) = tps {
             format!("≈{} tok/s", tps)
+        } else {
+            "—".to_string()
         };
         let entry = json!({
             "date": now.format("%Y-%m-%d").to_string(),
@@ -609,4 +847,42 @@ fn record_usage(
             is_http_error
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_tps;
+
+    #[test]
+    fn normal_streaming_subtracts_ttft() {
+        // 5.2s total, 1.2s TTFT => 4.0s generation => 200 / 4.0 = 50 tok/s
+        assert_eq!(compute_tps(200, 5200, 1200, true, 40), Some(50));
+    }
+
+    #[test]
+    fn single_chunk_streaming_falls_back_to_total_ms() {
+        // Upstream buffered whole SSE into 1 chunk: 8.0s total, 7.995s TTFT => use 8.0s => 150 tok/s
+        assert_eq!(compute_tps(1200, 8000, 7995, true, 1), Some(150));
+    }
+
+    #[test]
+    fn burst_multi_chunk_streaming_falls_back_to_total_ms() {
+        // Multiple chunks flushed within 10ms after 8s wait => use 8.0s => 150 tok/s
+        assert_eq!(compute_tps(1200, 8000, 7990, true, 3), Some(150));
+    }
+
+    #[test]
+    fn non_streaming_uses_total_ms() {
+        assert_eq!(compute_tps(400, 4000, 4000, false, 0), Some(100));
+    }
+
+    #[test]
+    fn instant_cached_response_returns_none() {
+        assert_eq!(compute_tps(1500, 10, 10, false, 0), None);
+    }
+
+    #[test]
+    fn zero_output_tokens_returns_zero() {
+        assert_eq!(compute_tps(0, 1000, 500, true, 1), Some(0));
+    }
 }
