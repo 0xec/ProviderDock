@@ -246,7 +246,7 @@ pub trait Provider: Send + Sync {
                     "Quota response: sub={} httpStatus={} body={}",
                     sub.name,
                     status.as_u16(),
-                    &body.chars().take(2048).collect::<String>()
+                    body.chars().take(2048).collect::<String>()
                 ),
             );
 
