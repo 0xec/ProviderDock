@@ -34,14 +34,24 @@ pub fn models_dev_cache_path() -> PathBuf {
     app_dir().join("models_dev_cache.json")
 }
 
+fn home_dir() -> Option<PathBuf> {
+    // dirs::home_dir 在 Windows 走 Known Folder API，不读取运行期设置的环境变量，
+    // 这里让 USERPROFILE 优先，便于测试临时切换 HOME。
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        return Some(PathBuf::from(profile));
+    }
+    dirs::home_dir()
+}
+
 pub fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = home_dir() {
             return home.join(rest);
         }
     }
     if path == "~" {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = home_dir() {
             return home;
         }
     }
