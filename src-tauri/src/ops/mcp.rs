@@ -38,6 +38,14 @@ fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
     agents::sync_mcp(agent_id, &enabled_mcp_for(app, agent_id))
 }
 
+/// 仅当该 Agent 已有勾选中的 MCP 服务器时才同步写入配置，避免启用时无故创建空 MCP 文件。
+pub(crate) fn sync_enabled_mcp_if_any(app: &AppState, agent_id: &str) -> Result<(), String> {
+    if enabled_mcp_for(app, agent_id).is_empty() {
+        return Ok(());
+    }
+    sync_mcp_to_agent(app, agent_id)
+}
+
 pub fn save_mcp_server(
     app: &AppState,
     mcp_id: &str,
@@ -184,7 +192,11 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
                 Err(e) => return format!("⚠ MCP 同步失败: {}", e),
             }
         }
-        return format!("✓ 已更新 MCP「{}」同步目标", name);
+        return if next {
+            format!("✓ 已勾选 MCP「{}」（启用 Agent 后写入配置）", name)
+        } else {
+            format!("已取消 MCP「{}」", name)
+        };
     }
     String::new()
 }
