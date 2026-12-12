@@ -130,6 +130,15 @@ export type UsageLog = {
   errorBody: string;
 };
 
+export const FLOAT_EFFECTS = {
+  ACRYLIC: "acrylic",
+  MICA: "mica",
+  MICA_ALT: "micaAlt",
+  NONE: "none"
+} as const;
+
+export type FloatEffect = (typeof FLOAT_EFFECTS)[keyof typeof FLOAT_EFFECTS];
+
 export type Settings = {
   quotaDisplayMode: "used" | "remaining";
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
@@ -144,6 +153,7 @@ export type Settings = {
   floatAlwaysOnTop?: string;
   floatOpacity: number;
   floatVisible: boolean;
+  floatEffect: FloatEffect;
   themeMode: "system" | "light" | "dark";
   lightPreset: string;
   darkPreset: string;

@@ -12,6 +12,7 @@ import { App as AntApp } from "antd";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
+  FLOAT_EFFECTS,
   type AgentInfo,
   type McpServer,
   type ProviderInfo,
@@ -58,6 +59,7 @@ const EMPTY_SETTINGS: Settings = {
   winWidgetMode: 0,
   floatOpacity: 1,
   floatVisible: true,
+  floatEffect: FLOAT_EFFECTS.ACRYLIC,
   themeMode: "dark",
   lightPreset: "default",
   darkPreset: "default",

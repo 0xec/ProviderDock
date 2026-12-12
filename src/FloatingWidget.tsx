@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { App as AntApp, Button, ConfigProvider, Flex, Space, Tooltip, Typography } from "antd";
 import {
   ReloadOutlined,
@@ -11,7 +11,7 @@ import {
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
-import { api, type Snapshot, type Subscription } from "./api";
+import { api, FLOAT_EFFECTS, type Snapshot, type Subscription } from "./api";
 import { isDarkMode, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
 import { BrandAvatar } from "./ui";
 import { formatResetCountdown } from "./format";
@@ -188,14 +188,30 @@ function WidgetBody({ dark }: { dark: boolean }) {
     }
   };
 
+  // Remember the expanded/pill shape as part of the widget state, so restarting
+  // restores the same presentation as well as the window position.
+  const setMiniMode = (next: boolean) => {
+    setMini(next);
+    void api.setSetting("winWidgetMode", next ? "1" : "0").catch(() => {});
+  };
+
   // The tint rides on top of the native backdrop installed by the backend
   // (window.rs float_backdrop): below 100% the frosted NSVisualEffectView
   // shows through this translucent layer; at 100% the backend swaps in an
   // opaque solid layer and this alpha-1.0 tint makes the surface fully
-  // opaque too.
+  // opaque too. On Windows the selected DWM material (floatEffect) sits
+  // behind the webview, so the tint is scaled down and the card fills the
+  // whole window (radius 8 matches the native DWM rounded corners) or it
+  // would hide the material.
+  const nativeBackdrop =
+    !mini &&
+    typeof navigator !== "undefined" &&
+    /Windows/i.test(navigator.userAgent) &&
+    (snap?.settings.floatEffect ?? FLOAT_EFFECTS.ACRYLIC) !== FLOAT_EFFECTS.NONE;
+  const tintOpacity = nativeBackdrop ? opacity * 0.6 : opacity;
   const surfaceBg = dark
-    ? `rgba(19, 19, 21, ${opacity.toFixed(3)})`
-    : `rgba(248, 248, 250, ${opacity.toFixed(3)})`;
+    ? `rgba(19, 19, 21, ${tintOpacity.toFixed(3)})`
+    : `rgba(248, 248, 250, ${tintOpacity.toFixed(3)})`;
   const surfaceBorder = dark ? "1px solid rgba(255, 255, 255, 0.14)" : "1px solid rgba(0, 0, 0, 0.08)";
   const textPrimary = dark ? "rgba(255, 255, 255, 0.92)" : "rgba(0, 0, 0, 0.88)";
   const textMuted = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.52)";
@@ -203,8 +219,16 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const fillBg = dark ? "rgba(255, 255, 255, 0.88)" : "rgba(0, 0, 0, 0.78)";
   const rowDivider = dark ? "1px solid rgba(255, 255, 255, 0.07)" : "1px solid rgba(0, 0, 0, 0.06)";
 
+  // The 2px inset lets the card shadow show on the transparent window; with a
+  // native backdrop the card must instead cover the window edge to edge.
+  const frame = (body: ReactNode) => (
+    <div style={{ padding: nativeBackdrop ? 0 : 2, height: "100%", background: "transparent" }}>
+      {body}
+    </div>
+  );
+
   if (mini) {
-    return (
+    return frame(
       <div
         style={{
           height: "100%",
@@ -227,20 +251,20 @@ function WidgetBody({ dark }: { dark: boolean }) {
         <Text strong style={{ color: textPrimary }}>AI 额度</Text>
         <div style={{ flex: 1 }} />
         <Tooltip title="展开">
-          <Button type="text" size="small" icon={<ExpandOutlined />} onClick={() => setMini(false)} />
+          <Button type="text" size="small" icon={<ExpandOutlined />} onClick={() => setMiniMode(false)} />
         </Tooltip>
       </div>
     );
   }
 
-  return (
+  return frame(
     <div
       style={{
         height: "100%",
-        borderRadius: 18,
+        borderRadius: nativeBackdrop ? 8 : 18,
         background: surfaceBg,
         border: surfaceBorder,
-        boxShadow: "0 10px 28px rgba(0, 0, 0, 0.28)",
+        boxShadow: nativeBackdrop ? "none" : "0 10px 28px rgba(0, 0, 0, 0.28)",
         display: "flex",
         flexDirection: "column",
         padding: "10px 12px 8px",
@@ -289,7 +313,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
               type="text"
               size="small"
               icon={<CompressOutlined style={{ color: textMuted }} />}
-              onClick={() => setMini(true)}
+              onClick={() => setMiniMode(true)}
             />
           </Tooltip>
           <Tooltip title="关闭">
@@ -498,9 +522,7 @@ export default function FloatingWidget() {
   return (
     <ConfigProvider locale={zhCN} theme={config}>
       <AntApp style={{ height: "100%" }}>
-        <div style={{ padding: 2, height: "100%", background: "transparent" }}>
-          <WidgetBody dark={dark} />
-        </div>
+        <WidgetBody dark={dark} />
       </AntApp>
     </ConfigProvider>
   );

@@ -33,6 +33,7 @@ toml_edit = "0.25.21"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

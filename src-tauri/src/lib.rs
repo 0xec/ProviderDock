@@ -621,15 +621,16 @@ pub fn run() {
                 }
             }
             if window.label() == "float" {
-                // Remember where the float widget was closed so the next open
-                // restores the position (validated against monitors on create).
+                // Save after dragging settles instead of waiting for focus loss
+                // or shutdown, both of which can be missed by force-quit.
+                if let tauri::WindowEvent::Moved(position) = event {
+                    window::save_float_position_after_move(window, *position);
+                }
+                // Keep these as immediate checkpoints for close, focus changes
+                // and quit paths.
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
                     window::save_float_position(window);
                 }
-                // Also persist on focus loss (e.g. user drags the widget, then
-                // clicks elsewhere / switches apps): dragging moves the window
-                // without any close event, so the position would otherwise be
-                // lost when the app is quit or killed.
                 if let tauri::WindowEvent::Focused(false) = event {
                     window::save_float_position(window);
                 }

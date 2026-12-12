@@ -1,4 +1,4 @@
-/* Only layout-normalisation lives here — all component styling comes from Ant Design. */
+/* Layout normalisation plus styles for controls that have no Ant Design equivalent. */
 html,
 body,
 #root {
@@ -34,4 +34,54 @@ body,
    token; let the surrounding card surface show through instead. */
 .ant-table-wrapper .ant-table {
   background: transparent;
+}
+
+/* The window is frameless, so Windows caption buttons need custom interaction states. */
+#root .window-controls {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 4px;
+}
+
+#root .window-controls .ant-btn.window-control-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  min-width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--window-control-color);
+  cursor: default;
+}
+
+#root .window-controls .ant-btn.window-control-button .anticon {
+  font-size: 13px;
+}
+
+#root .window-controls .ant-btn.window-control-button:not(:disabled):hover {
+  color: var(--window-control-hover-color);
+  background: var(--window-control-hover-bg);
+}
+
+#root .window-controls .ant-btn.window-control-button:not(:disabled):active {
+  background: var(--window-control-pressed-bg);
+}
+
+#root .window-controls .ant-btn.window-control-button:focus-visible {
+  outline: 2px solid var(--window-control-focus);
+  outline-offset: -3px;
+}
+
+#root .window-controls .ant-btn.window-control-close:not(:disabled):hover {
+  color: #ffffff;
+  background: #c42b1c;
+}
+
+#root .window-controls .ant-btn.window-control-close:not(:disabled):active {
+  color: #ffffff;
+  background: #a4251a;
 }
