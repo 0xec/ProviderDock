@@ -119,7 +119,7 @@ pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
     }
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.delete_skill(valid_id) {
-            crate::logger::warn("aisub.db", &format!("删除 Skill 记录失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("删除 Skill 记录失败: {}", e));
         }
     }
     format!("已删除 Skill「{}」", name)
@@ -135,7 +135,7 @@ pub fn install_skills(app: &AppState, items: &[Value]) -> String {
     if let Some(first) = errors.first() {
         format!("⚠ 已安装 {} 个，失败: {}", installed, first)
     } else {
-        format!("✓ 已安装 {} 个 Skill 至 ~/.ai-sub-switch/skills", installed)
+        format!("✓ 已安装 {} 个 Skill 至 ~/.providerdock/skills", installed)
     }
 }
 

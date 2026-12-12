@@ -107,10 +107,13 @@ fn meta_path() -> PathBuf {
         .join("_meta.json")
 }
 
+/// 旧版本写入 deployment 配置的标记键，写入时一并移除。
+const LEGACY_ENTRY_MARKER: &str = "_aiSubSwitch";
+
 fn write_deployment_mode(backup_key: &str, path: &Path, mode: &str) -> Result<(), String> {
     let mut root = read_jsonc_strict(path)?;
     if let Some(obj) = root.as_object_mut() {
-        obj.remove("_aiSubSwitch");
+        obj.remove(LEGACY_ENTRY_MARKER);
         obj.insert("deploymentMode".into(), json!(mode));
     }
     if let Some(parent) = path.parent() {
@@ -161,7 +164,7 @@ impl Agent for ClaudeDesktopAgent {
             0 => "claude-sonnet-4-5".into(),
             1 => "claude-opus-4-5".into(),
             2 => "claude-haiku-4-5".into(),
-            _ => format!("claude-sonnet-4-5-aisub-{}", index),
+            _ => format!("claude-sonnet-4-5-providerdock-{}", index),
         }
     }
 

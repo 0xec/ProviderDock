@@ -126,7 +126,7 @@ pub async fn handle_request(
                     );
                     if redirected {
                         crate::logger::info(
-                            "aisub.gateway",
+                            "providerdock.gateway",
                             &format!(
                                 "Probe redirect: model={} -> {} (agent={})",
                                 incoming_model, route.model_id, agent_id
@@ -137,7 +137,7 @@ pub async fn handle_request(
             }
             ProbeKind::GatewayHealthCheck => {
                 crate::logger::info(
-                    "aisub.gateway",
+                    "providerdock.gateway",
                     &format!(
                         "Health probe kept on model={} -> {} (agent={})",
                         incoming_model, route.model_id, agent_id
@@ -256,7 +256,7 @@ pub async fn handle_request(
         remote_image::find_empty_image_parts(&out_body, &mut empty);
         if !empty.is_empty() {
             crate::logger::warn(
-                "aisub.gateway",
+                "providerdock.gateway",
                 &format!(
                     "Request carries image parts with no payload: {}",
                     empty.join("; ")
@@ -266,7 +266,7 @@ pub async fn handle_request(
     }
     if img_report.inlined > 0 {
         crate::logger::info(
-            "aisub.gateway",
+            "providerdock.gateway",
             &format!(
                 "Inlined {} remote image(s) as base64 before forwarding",
                 img_report.inlined
@@ -275,7 +275,7 @@ pub async fn handle_request(
     }
     for why in &img_report.unresolved {
         crate::logger::warn(
-            "aisub.gateway",
+            "providerdock.gateway",
             &format!("Could not inline remote image: {why}"),
         );
     }
@@ -313,7 +313,7 @@ pub async fn handle_request(
         String::new()
     };
     crate::logger::info(
-        "aisub.gateway",
+        "providerdock.gateway",
         &format!(
             "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}{}",
             req.method,
@@ -349,7 +349,7 @@ pub async fn handle_request(
     let resp = match builder.send().await {
         Ok(r) => r,
         Err(e) => {
-            crate::logger::warn("aisub.gateway", &format!("Upstream request failed: {}", e));
+            crate::logger::warn("providerdock.gateway", &format!("Upstream request failed: {}", e));
             let err = incoming_codec.encode_error(502, &format!("upstream request failed: {}", e));
             write_simple(
                 &mut socket,
@@ -811,7 +811,7 @@ fn record_usage(
     if let Some(report) =
         effort_log::context_report(usage.input_tokens, usage.output_tokens, route.model_spec.context_limit_k)
     {
-        crate::logger::info("aisub.gateway", &format!("Context: {}", report));
+        crate::logger::info("providerdock.gateway", &format!("Context: {}", report));
     }
 
     if usage.input_tokens > 0 || usage.output_tokens > 0 || !model_id.is_empty() || is_http_error {
@@ -847,7 +847,7 @@ fn record_usage(
         app.record_usage(entry);
     }
     crate::logger::info(
-        "aisub.gateway",
+        "providerdock.gateway",
         &format!(
             "Completed: agent={} model={} httpStatus={} totalMs={} ttftMs={} in={} out={} cacheRead={} error={}",
             route.agent_id,

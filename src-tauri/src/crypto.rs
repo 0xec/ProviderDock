@@ -60,13 +60,13 @@ fn master_key() -> [u8; 32] {
                         }
                     }
                     crate::logger::warn(
-                        "aisub.crypto",
+                        "providerdock.crypto",
                         "检测到 .master.key 文件内容损坏，拒绝覆盖原文件以保护已存密钥",
                     );
                 }
                 Err(e) => {
                     crate::logger::warn(
-                        "aisub.crypto",
+                        "providerdock.crypto",
                         &format!("读取 .master.key 失败（拒绝覆盖原文件）: {}", e),
                     );
                 }
@@ -80,7 +80,7 @@ fn master_key() -> [u8; 32] {
         rand::thread_rng().fill_bytes(&mut key);
         if let Err(e) = write_master_key_atomic(&key_path, &to_hex(&key)) {
             crate::logger::warn(
-                "aisub.crypto",
+                "providerdock.crypto",
                 &format!("写入 .master.key 失败: {}", e),
             );
         }
