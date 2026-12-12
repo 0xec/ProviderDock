@@ -1,17 +1,34 @@
 # Changelog
 
-## [Unreleased]
-
-维护人：`Hsun Mah`
+## [v0.4.0] - 2026-12-12
 
 ### 新增功能
-- **非路由本地用量读取与融合分析**:
-  - 新增本地用量增量采集框架与游标持久化，支持启动后定时增量同步及与本地路由网关记录去重合并
-  - 新增多款 Agent 本地会话只读解析能力（当前各 Harness 状态区分如下）：
-    - 已核对本机真实会话日志字段口径并完成单元测试：`omp`、`grok-build`、`antigravity`
-    - 已按既定格式实现并通过夹具单元测试（待真实会话实机核实）：`opencode`、`claude`（Claude Code）、`claude-desktop`（仅支持 Cowork / Local Agent 本地会话；普通 Chat 对话不落盘 Token 记录，需走本地路由模式）、`codex`
-  - 升级前端 `src/api.ts` 与用量分析页：新增来源筛选（全部来源 / 本地路由 / 本地读取）、手动同步与「重新扫描近 30 天」入口、首次挂载静默同步、非全量支持 Agent 提示条，以及本地来源日志状态标签与空指标兜底展示
-  - 更新 `README.md` 用量分析特性与采集边界说明
+- **本地用量读取与融合分析**:
+  - 新增本地用量导入框架、增量同步游标、JSONL 解析与计费规则支撑，可将非路由本地会话记录写入统一用量日志
+  - 新增 OpenCode、Claude Code、Claude Desktop、Codex、omp、Antigravity、Grok Build 的本地用量读取入口，并在用量分析页支持按来源筛选、手动同步与重新扫描
+  - Claude Desktop 本地读取仅覆盖 Cowork / Local Agent 会话；普通 Chat 对话仍需通过本地路由模式采集
+- **Agent 预配置与状态展示**:
+  - 支持在 Agent 未启用时预先配置 Agent 相关设置，并补齐对应操作入口与测试覆盖
+  - 增强已安装 Agent 状态展示与配置识别，改善 Agent 页面的状态反馈
+- **更新检查**:
+  - 启动后自动检查 GitHub 新 Release
+  - 更新信息字段序列化为 camelCase，保持前后端字段一致
+
+### 问题修复
+- **Windows 与路径检测**:
+  - 修复 Windows 下 Agent 安装目录、Claude Desktop 3p 配置目录与 Claude-3p 路径识别
+  - 优先使用 `USERPROFILE` 展开 Windows home 路径，并处理 Windows 配置路径中的反斜杠转义
+- **本地用量统计**:
+  - 本地来源记录在 HTTP 状态为 0 时不再被误算为错误请求
+  - 完善本地用量导入、定价、游标同步、去重融合分析以及相关测试
+- **网关与分析**:
+  - 增强网关管线与后台探针处理，避免干扰真实会话统计
+  - 统一用量分析中的来源字段与错误状态判断
+
+### 文档与维护
+- 更新 README 中 ProviderDock 数据目录、MCP 配置能力、用量分析来源说明与下载平台说明
+- 同步 Cargo.lock 版本号至 0.4.0
+- 清理 clippy、TypeScript 与构建警告，保持发布前无警告状态
 
 ## [v0.3.0] - 2026-12-11
 
