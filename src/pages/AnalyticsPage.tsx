@@ -19,7 +19,7 @@ import {
   Typography,
   theme,
 } from "antd";
-import { DownOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
+import { ApiOutlined, DownOutlined, FileTextOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import CountUpPkg from "react-countup";
 import { Column } from "@ant-design/charts";
 import { useApp } from "../store";
@@ -515,8 +515,44 @@ export default function AnalyticsPage() {
           }}
           options={[
             { label: "全部来源", value: "all" },
-            { label: "本地路由", value: "gateway" },
-            { label: "本地读取", value: "local" },
+            {
+              value: "gateway",
+              label: (
+                <Tooltip title="本地路由">
+                  <span
+                    aria-label="本地路由"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: "0 2px",
+                      verticalAlign: "middle",
+                    }}
+                  >
+                    <ApiOutlined style={{ fontSize: 15 }} />
+                  </span>
+                </Tooltip>
+              ),
+            },
+            {
+              value: "local",
+              label: (
+                <Tooltip title="本地读取">
+                  <span
+                    aria-label="本地读取"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: "0 2px",
+                      verticalAlign: "middle",
+                    }}
+                  >
+                    <FileTextOutlined style={{ fontSize: 15 }} />
+                  </span>
+                </Tooltip>
+              ),
+            },
           ]}
         />
         <Segmented
