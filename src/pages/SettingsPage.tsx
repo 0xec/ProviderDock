@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   Button,
   Checkbox,
@@ -75,6 +76,11 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const [category, setCategory] = useState("0");
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
   const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
+  const [appVersion, setAppVersion] = useState("");
+
+  useEffect(() => {
+    getVersion().then(setAppVersion).catch(() => setAppVersion(""));
+  }, []);
 
 
   useEffect(() => {
@@ -550,7 +556,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Title level={4} style={{ marginTop: 0 }}>插件与关于</Title>
             <Paragraph type="secondary">查看已加载的 Agent 适配器、Provider 插件与扩展目录。</Paragraph>
             <SettingRow label="版本">
-              <Text type="secondary">ProviderDock v0.2.0</Text>
+              <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
             </SettingRow>
             <SettingRow label="Provider 插件目录">
               <Text code>~/.ai-sub-switch/plugins/providers/</Text>
