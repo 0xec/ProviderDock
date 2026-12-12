@@ -147,8 +147,8 @@ pub fn toggle_all_models_for_sub(
                 .any(|b| b.sub_id == sub_id && b.model_id == m.id)
         })
         .count();
-    let msg;
-    if selected < sub.models.len() {
+
+    let msg = if selected < sub.models.len() {
         for m in &sub.models {
             if !plan
                 .bindings
@@ -164,18 +164,18 @@ pub fn toggle_all_models_for_sub(
         if plan.default_binding.model_id.is_empty() && !plan.bindings.is_empty() {
             plan.default_binding = plan.bindings[0].clone();
         }
-        msg = format!(
+        format!(
             "✓ 已开启「{}」全部 {} 个模型并写入配置",
             sub.name,
             sub.models.len()
-        );
+        )
     } else {
         plan.bindings.retain(|b| b.sub_id != sub_id);
         if plan.default_binding.sub_id == sub_id {
             plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
         }
-        msg = format!("已取消「{}」全部模型并写入配置", sub.name);
-    }
+        format!("已取消「{}」全部模型并写入配置", sub.name)
+    };
     save_plan(app, &plan);
     if let Err(e) = setup_copy(app, agent_id, &plan) {
         return Ok(e);

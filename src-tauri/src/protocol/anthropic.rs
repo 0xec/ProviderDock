@@ -1160,7 +1160,7 @@ impl StreamEncoder for AnthropicStreamEncoder {
             CanonicalStreamEvent::ToolCallStart { index, id, name } => {
                 self.ensure_started(&mut out);
                 // Anthropic content blocks are strictly sequential; close any still-open block first.
-                let prev_open: Vec<usize> = self.open_blocks.drain(..).collect();
+                let prev_open: Vec<usize> = std::mem::take(&mut self.open_blocks);
                 for prev in prev_open {
                     out.push(Self::event(
                         "content_block_stop",
@@ -1215,7 +1215,7 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 }
                 if !self.finished && self.msg_started {
                     self.finished = true;
-                    let remaining: Vec<usize> = self.open_blocks.drain(..).collect();
+                    let remaining: Vec<usize> = std::mem::take(&mut self.open_blocks);
                     for blk in remaining {
                         out.push(Self::event(
                             "content_block_stop",

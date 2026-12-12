@@ -536,7 +536,7 @@ impl Agent for CodexAgent {
                             mcp_block.push(format!(
                                 "\"{}\" = \"{}\"",
                                 toml_escape(k),
-                                toml_escape(&v.as_str().unwrap_or("").to_string())
+                                toml_escape(v.as_str().unwrap_or(""))
                             ));
                         }
                     }

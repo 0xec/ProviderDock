@@ -126,12 +126,12 @@ pub fn application_exists(names: &[&str]) -> bool {
                 roots.push(p);
             }
         }
-        return names.iter().any(|name| {
+        names.iter().any(|name| {
             roots.iter().any(|root| {
                 root.join(format!("{}.exe", name)).is_file()
                     || root.join(name).join(format!("{}.exe", name)).is_file()
             })
-        });
+        })
     }
     #[cfg(target_os = "linux")]
     {

@@ -312,7 +312,7 @@ pub fn toggle_floating_widget(app: &tauri::AppHandle, state: &AppState) -> Resul
         if visible {
             let _ = w.hide();
             // Sync with floatVisible setting and sync widget state
-            set_setting(&**state, "floatVisible", "false");
+            set_setting(state, "floatVisible", "false");
             sync_widget_visibility(state, false);
             if let Some(handle) = state.app_handle.get() {
                 let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
@@ -322,7 +322,7 @@ pub fn toggle_floating_widget(app: &tauri::AppHandle, state: &AppState) -> Resul
             let _ = w.show();
             let _ = w.set_focus();
             // Sync with floatVisible setting and sync widget state
-            set_setting(&**state, "floatVisible", "true");
+            set_setting(state, "floatVisible", "true");
             sync_widget_visibility(state, true);
             if let Some(handle) = state.app_handle.get() {
                 let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
@@ -332,7 +332,7 @@ pub fn toggle_floating_widget(app: &tauri::AppHandle, state: &AppState) -> Resul
     } else {
         create_float_window(app, state)?;
         // When opening for the first time, update settings
-        set_setting(&**state, "floatVisible", "true");
+        set_setting(state, "floatVisible", "true");
         sync_widget_visibility(state, true);
         if let Some(handle) = state.app_handle.get() {
             let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
@@ -396,7 +396,7 @@ pub fn set_float_widget_visible(app: &tauri::AppHandle, state: &AppState, value:
 fn sync_widget_visibility(state: &AppState, _visible: bool) {
     // Update both the float widget window AND notify the WidgetKit extension
     // Deref the Arc<AppInner> to get &AppInner
-    sync_widget_state(&**state);
+    sync_widget_state(state);
 }
 
 pub fn set_floating_always_on_top(
