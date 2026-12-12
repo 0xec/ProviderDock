@@ -60,7 +60,7 @@ impl Gateway {
         self.running.store(true, Ordering::SeqCst);
         self.port.store(port, Ordering::SeqCst);
         crate::logger::info(
-            "aisub.gateway",
+            "providerdock.gateway",
             &format!("Gateway starting on 127.0.0.1:{}", port),
         );
         let gw = self.clone();
@@ -84,7 +84,7 @@ impl Gateway {
         let old = self.server.lock().ok().and_then(|mut s| s.take());
         self.running.store(false, Ordering::SeqCst);
         if let Some(mut srv) = old {
-            crate::logger::info("aisub.gateway", "Gateway stopping");
+            crate::logger::info("providerdock.gateway", "Gateway stopping");
             let _ = srv.shutdown.send(true);
             if let Some(handle) = srv.handle.take() {
                 let _ = handle.join();
@@ -104,7 +104,7 @@ async fn run_server(
         Ok(l) => l,
         Err(e) => {
             crate::logger::warn(
-                "aisub.gateway",
+                "providerdock.gateway",
                 &format!("Gateway failed to listen on {}: {}", port, e),
             );
             gw.running.store(false, Ordering::SeqCst);

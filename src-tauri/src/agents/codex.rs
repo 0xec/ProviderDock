@@ -1,5 +1,8 @@
 use crate::agents::config_io::*;
-use crate::agents::{application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START, LEGACY_PROVIDER_KEY,
+};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
@@ -7,8 +10,10 @@ use std::fs;
 
 pub struct CodexAgent;
 
-const CODEX_MCP_START: &str = "# --- ai-sub-switch mcp ---";
-const CODEX_MCP_END: &str = "# --- end ai-sub-switch mcp ---";
+const CODEX_MCP_START: &str = "# --- providerdock mcp ---";
+const CODEX_MCP_END: &str = "# --- end providerdock mcp ---";
+const CODEX_DEFAULT_BASE_INSTRUCTIONS: &str = "You are Codex, an agent that works alongside the user in their workspace. Collaborate with the user until their goal is completely handled. Inspect files before changing them, prefer targeted patches, verify your work by running commands, and keep responses concise.";
+const CODEX_LEGACY_CATALOG: &str = "~/.codex/ai-sub-switch-model-catalog.json";
 
 pub(crate) fn toml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -156,9 +161,13 @@ pub(crate) fn parse_toml_string_array(val: &str) -> Vec<String> {
 /// Remove the ProviderDock-managed MCP block from a Codex `config.toml` string
 /// while preserving any user or Codex sections that come after it.
 pub(crate) fn strip_codex_managed_mcp_block(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
+    // 旧版本写的标记块按当前标记处理，升级后能一并清理。
+    let normalized = text
+        .replace(LEGACY_MCP_MARKER_START, CODEX_MCP_START)
+        .replace(LEGACY_MCP_MARKER_END, CODEX_MCP_END);
+    let lines: Vec<&str> = normalized.split('\n').collect();
     let Some(start_idx) = lines.iter().position(|l| l.trim() == CODEX_MCP_START) else {
-        return text.to_string();
+        return normalized;
     };
     let mut end_idx = lines.len();
     if let Some(rel_end) = lines[start_idx + 1..]
@@ -229,7 +238,7 @@ impl Agent for CodexAgent {
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
         let provider_key = if plan.route_mode == "proxy" {
-            "ai-sub-switch".to_string()
+            "providerdock".to_string()
         } else if plan.default_binding.sub_id.is_empty() {
             "custom".to_string()
         } else {
@@ -246,17 +255,18 @@ impl Agent for CodexAgent {
             let mut bracket_depth = 0i32;
             let target_plain = format!("[model_providers.{}]", provider_key);
             let target_key = format!("[model_providers.{}]", toml_table_key(&provider_key));
+            let legacy_target = format!("[model_providers.{}]", LEGACY_PROVIDER_KEY);
             for ln in text.split('\n') {
                 let trimmed = ln.trim();
                 // Never swallow the ProviderDock MCP marker when skipping our model_providers block.
-                if trimmed == CODEX_MCP_START {
+                if trimmed == CODEX_MCP_START || trimmed == LEGACY_MCP_MARKER_START {
                     in_section = true;
                     skip_section = false;
                 } else if bracket_depth == 0 && is_toml_section_header(trimmed) {
                     in_section = true;
                     skip_section = trimmed == target_plain
                         || trimmed == target_key
-                        || trimmed == "[model_providers.ai-sub-switch]";
+                        || trimmed == legacy_target;
                 }
                 if !in_section {
                     if bracket_depth == 0
@@ -289,7 +299,7 @@ impl Agent for CodexAgent {
         lines.push(format!(
             "model_catalog_json = \"{}\"",
             toml_escape(
-                &expand_home("~/.codex/ai-sub-switch-model-catalog.json")
+                &expand_home("~/.codex/providerdock-model-catalog.json")
                     .to_string_lossy()
             )
         ));
@@ -302,7 +312,7 @@ impl Agent for CodexAgent {
 
         let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
         if plan.route_mode == "proxy" {
-            lines.push("[model_providers.ai-sub-switch]".into());
+            lines.push("[model_providers.providerdock]".into());
             lines.push("name = \"ProviderDock Gateway\"".into());
             lines.push(format!(
                 "base_url = \"http://127.0.0.1:{}/route/codex/v1\"",
@@ -342,32 +352,15 @@ impl Agent for CodexAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let plan = ctx.plan;
-        let tmpl: Option<Value> = {
-            let cc = expand_home("~/.codex/cc-switch-model-catalog.json");
-            if cc.exists() {
-                fs::read_to_string(&cc).ok().and_then(|text| {
-                    serde_json::from_str::<Value>(&text).ok().and_then(|v| {
-                        v.get("models")
-                            .and_then(|m| m.as_array())
-                            .and_then(|a| a.first())
-                            .cloned()
-                    })
-                })
-            } else {
-                None
-            }
-        };
-        let tmpl = tmpl.unwrap_or_else(|| {
-            json!({
-                "apply_patch_tool_type": "freeform",
-                "effective_context_window_percent": 95,
-                "shell_type": "unified_exec",
-                "support_verbosity": true,
-                "supports_parallel_tool_calls": true,
-                "supports_reasoning_summaries": true,
-                "supports_search_tool": true,
-                "web_search_tool_type": "text_and_image"
-            })
+        let tmpl = json!({
+            "apply_patch_tool_type": "freeform",
+            "effective_context_window_percent": 95,
+            "shell_type": "unified_exec",
+            "support_verbosity": true,
+            "supports_parallel_tool_calls": true,
+            "supports_reasoning_summaries": true,
+            "supports_search_tool": true,
+            "web_search_tool_type": "text_and_image"
         });
 
         let ordered = ctx.ordered();
@@ -395,6 +388,10 @@ impl Agent for CodexAgent {
             m["priority"] = json!(i + 1);
             m["visibility"] = json!("list");
             m["supported_in_api"] = json!(true);
+            // 新版 Codex 的 catalog schema 要求这些字段存在，缺省会解析失败。
+            m["truncation_policy"] = json!({"mode": "tokens", "limit": 10000});
+            m["experimental_supported_tools"] = json!([]);
+            m["base_instructions"] = json!(CODEX_DEFAULT_BASE_INSTRUCTIONS);
             let mut mods = vec![];
             if let Some(spec) = spec {
                 for md in &spec.input_modalities {
@@ -427,14 +424,17 @@ impl Agent for CodexAgent {
             models.push(m);
         }
         let catalog = json!({
-            "cc_switch_official_speed_tiers": false,
             "models": models
         });
         atomic_write(
             &format!("{}_catalog", plan.agent_id),
-            &expand_home("~/.codex/ai-sub-switch-model-catalog.json").to_string_lossy(),
+            &expand_home("~/.codex/providerdock-model-catalog.json").to_string_lossy(),
             &json_pretty(&catalog),
         )?;
+        let legacy_catalog = expand_home(CODEX_LEGACY_CATALOG);
+        if legacy_catalog.exists() {
+            let _ = fs::remove_file(&legacy_catalog);
+        }
 
         if plan.route_mode != "proxy" {
             if let Some(def_sub) = ctx.find_sub(&plan.default_binding.sub_id) {
@@ -459,7 +459,10 @@ impl Agent for CodexAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("codex_catalog", "~/.codex/ai-sub-switch-model-catalog.json")?;
+        restore_backup_if_exists(
+            "codex_catalog",
+            "~/.codex/providerdock-model-catalog.json",
+        )?;
         restore_backup_if_exists("codex_auth", "~/.codex/auth.json")?;
         restore_backup_if_exists("codex_prompt", "~/.codex/AGENTS.md")?;
         let real = expand_home("~/.codex/config.toml");
@@ -469,17 +472,20 @@ impl Agent for CodexAgent {
             // Fresh install (no pre-existing config.toml): strip our managed block cleanly.
             let text = fs::read_to_string(&real).unwrap_or_default();
             let stripped = strip_codex_managed_mcp_block(&text);
+            let legacy_provider = format!("[model_providers.{}]", LEGACY_PROVIDER_KEY);
+            let legacy_model_provider = format!("model_provider = \"{}\"", LEGACY_PROVIDER_KEY);
             let mut out_lines = Vec::new();
             let mut skip = false;
             for ln in stripped.split('\n') {
                 let t = ln.trim();
                 if is_toml_section_header(t) {
-                    skip = t == "[model_providers.ai-sub-switch]";
+                    skip = t == "[model_providers.providerdock]" || t == legacy_provider;
                 }
                 if skip {
                     continue;
                 }
-                if t == "model_provider = \"ai-sub-switch\""
+                if t == "model_provider = \"providerdock\""
+                    || t == legacy_model_provider
                     || t.starts_with("model_catalog_json = ")
                 {
                     continue;
