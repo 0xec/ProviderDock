@@ -10,6 +10,7 @@ import {
   List,
   Menu,
   Segmented,
+  Select,
   Slider,
   Space,
   Switch,
@@ -19,7 +20,7 @@ import {
 } from "antd";
 import { HolderOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
-import { api } from "../api";
+import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../ui";
 
@@ -34,6 +35,9 @@ const CATEGORIES = [
   { key: "4", label: "桌面伴侣" },
   { key: "5", label: "插件与关于" },
 ];
+
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
 function SettingRow({
   label,
@@ -395,6 +399,24 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 </Text>
               </Flex>
             </SettingRow>
+            {IS_WINDOWS && (
+              <SettingRow
+                label="悬浮窗背景材质"
+                description="Windows 11 原生 DWM 材质：Acrylic 为半透明模糊，Mica 为偏不透明的壁纸质感"
+              >
+                <Select
+                  value={settings.floatEffect}
+                  style={{ width: 220 }}
+                  options={[
+                    { value: FLOAT_EFFECTS.ACRYLIC, label: "Acrylic（亚克力 · 半透明模糊）" },
+                    { value: FLOAT_EFFECTS.MICA, label: "Mica（壁纸质感）" },
+                    { value: FLOAT_EFFECTS.MICA_ALT, label: "Mica Alt（壁纸质感 · 更强）" },
+                    { value: FLOAT_EFFECTS.NONE, label: "关闭（普通半透明）" },
+                  ]}
+                  onChange={(v) => saveSetting("floatEffect", v, "✓ 已切换悬浮窗背景材质")}
+                />
+              </SettingRow>
+            )}
             <SettingRow
               label="macOS 小组件单条进度条"
               description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"

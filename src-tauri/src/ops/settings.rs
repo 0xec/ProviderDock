@@ -48,6 +48,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "floatAlwaysOnTop": setting(app, "floatAlwaysOnTop", "1"),
         "floatOpacity": setting(app, "floatOpacity", "1").parse::<f64>().unwrap_or(1.0),
         "floatVisible": setting(app, "floatVisible", "true") == "true",
+        "floatEffect": setting(app, "floatEffect", "acrylic"),
         "themeMode": setting(app, "themeMode", "dark"),
         "lightPreset": setting(app, "lightPreset", "default"),
         "darkPreset": setting(app, "darkPreset", "default"),
@@ -88,10 +89,23 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
         }
     }
+    // The backdrop depends on the widget shape (capsule vs card) and on the
+    // material switch itself, so both settings re-apply it immediately.
+    if key == "floatEffect" || key == "winWidgetMode" {
+        if let Some(handle) = app.app_handle.get() {
+            crate::window::refresh_float_backdrop(handle, app);
+            if key == "floatEffect" {
+                let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
+            }
+        }
+    }
     // Theme-affecting settings must refresh every window (float widget lives
     // in a separate webview that never sees the main window's local events).
     if key.starts_with("theme") || key.contains("Preset") || key == "highContrast" || key == "customAccent" {
         app.emit_theme_changed();
+        if let Some(handle) = app.app_handle.get() {
+            crate::window::refresh_float_backdrop(handle, app);
+        }
     }
     String::new()
 }

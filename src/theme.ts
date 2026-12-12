@@ -163,6 +163,14 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
         itemSelectedBg: dark ? "#3A3A3D" : "#FFFFFF",
         itemSelectedColor: dark ? "#F5F5F7" : "#1D1D1F",
       },
+      // Ant Design derives the Slider track/handle from colorPrimaryBorder by default,
+      // which visibly darkens the accent compared with Switch and Checkbox.
+      Slider: {
+        trackBg: accent,
+        trackHoverBg: accent,
+        handleColor: accent,
+        handleActiveColor: accent,
+      },
       Button: { primaryShadow: "none", defaultShadow: "none" },
       Statistic: { contentFontSize: 24 },
       Descriptions: { itemPaddingBottom: 12 },

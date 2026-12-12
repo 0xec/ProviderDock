@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   App as AntApp,
   Button,
@@ -66,6 +66,13 @@ function TitleBar({
   const isMacOS =
     typeof navigator !== "undefined" &&
     /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const windowControlStyle = {
+    "--window-control-color": token.colorTextTertiary,
+    "--window-control-hover-bg": dark ? "rgba(255, 255, 255, 0.10)" : "rgba(0, 0, 0, 0.06)",
+    "--window-control-hover-color": token.colorText,
+    "--window-control-pressed-bg": dark ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.12)",
+    "--window-control-focus": token.colorPrimary,
+  } as CSSProperties;
 
   useEffect(() => {
     if (!isMacOS) return;
@@ -237,20 +244,34 @@ function TitleBar({
         </Space>
 
         {!isMacOS && (
-          <Space.Compact style={{ marginLeft: 4 }}>
-            <MinusOutlined
+          <div
+            className="window-controls"
+            style={windowControlStyle}
+            role="group"
+            aria-label="窗口控制"
+          >
+            <Button
+              className="window-control-button"
+              type="text"
+              aria-label="最小化"
+              icon={<MinusOutlined />}
               onClick={() => win.minimize()}
-              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
             />
-            <BorderOutlined
+            <Button
+              className="window-control-button"
+              type="text"
+              aria-label="最大化或还原"
+              icon={<BorderOutlined />}
               onClick={() => win.toggleMaximize()}
-              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
             />
-            <CloseOutlined
+            <Button
+              className="window-control-button window-control-close"
+              type="text"
+              aria-label="关闭"
+              icon={<CloseOutlined />}
               onClick={() => win.close()}
-              style={{ padding: "6px 12px", cursor: "pointer", color: token.colorTextTertiary }}
             />
-          </Space.Compact>
+          </div>
         )}
       </div>
     </Header>
