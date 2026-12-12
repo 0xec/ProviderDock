@@ -1759,20 +1759,7 @@ fn regression_security_and_parsing_guards() {
     assert_eq!(parsed["model"], "gpt-5");
     assert_eq!(parsed["arr"], json!([1, 2]));
 
-    // 5. Codex TOML helpers & MCP block preservation
-    assert_eq!(
-        crate::agents::codex::toml_escape(r#"C:\Users\alice\"foo""#),
-        r#"C:\\Users\\alice\\\"foo\""#
-    );
-    assert_eq!(crate::agents::codex::toml_table_key("simple_mcp-1"), "simple_mcp-1");
-    assert_eq!(
-        crate::agents::codex::toml_table_key("@scope/server.mcp"),
-        "\"@scope/server.mcp\""
-    );
-    assert_eq!(
-        crate::agents::codex::parse_toml_string_array(r#"["-y", "--filter=a,b", "hello \"world\""]"#),
-        vec!["-y", "--filter=a,b", "hello \"world\""]
-    );
+    // 5. Codex MCP block preservation
     let codex_cfg = "model = \"o3\"\n\n# --- providerdock mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end providerdock mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
     let stripped_codex = crate::agents::codex::strip_codex_managed_mcp_block(codex_cfg);
     assert!(!stripped_codex.contains("[mcp_servers.foo]"));
@@ -2058,4 +2045,123 @@ fn migrates_legacy_app_dir() {
     assert!(home.join(".providerdock").join("data.db").exists());
     assert!(!legacy.exists());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn shell_args_preserve_windows_paths() {
+    assert_eq!(
+        crate::agents::config_io::parse_shell_args(r"C:\Users\xec\tools\node_repl.exe -y"),
+        vec![r"C:\Users\xec\tools\node_repl.exe", "-y"]
+    );
+    assert_eq!(
+        crate::agents::config_io::parse_shell_args(r#""C:\Program Files\App\app.exe" x"#),
+        vec![r"C:\Program Files\App\app.exe", "x"]
+    );
+}
+
+#[test]
+fn codex_mcp_sync_skips_existing_sections() {
+    let existing = "[mcp_servers.node_repl]\ncommand = \"node_repl.exe\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.old]\nurl = \"https://old.example.com/mcp\"\n# --- end ai-sub-switch mcp ---\n";
+    let servers = vec![
+        json!({"name": "node_repl", "transport": r"C:\Tools\node_repl.exe", "env": {"NODE_ENV": "1"}}),
+        json!({"name": "qt", "transport": "https://qt-docs-mcp.qt.io/mcp"}),
+        json!({"name": "fs", "transport": "npx -y fs", "env": {"API_KEY": "x"}}),
+    ];
+    let merged = crate::agents::config_io::merge_mcp_servers_into_toml(
+        "test-codex-mcp",
+        "~/.codex/test-config.toml",
+        existing,
+        &servers,
+        &[
+            ("# --- providerdock mcp ---", "# --- end providerdock mcp ---"),
+            ("# --- ai-sub-switch mcp ---", "# --- end ai-sub-switch mcp ---"),
+        ],
+    )
+    .unwrap();
+    let merged = merged.text;
+    assert_eq!(merged.matches("[mcp_servers.node_repl]").count(), 1);
+    assert!(merged.contains("[mcp_servers.qt]"));
+    assert!(!merged.contains("[mcp_servers.old]"), "旧围栏内的条目应被移除");
+    assert!(!merged.contains("mcp ---"), "不应再写围栏注释：\n{}", merged);
+    assert!(merged.contains("[mcp_servers.fs.env]"), "本地命令应写入 env：\n{}", merged);
+    assert!(merged.contains("API_KEY = \"x\""));
+    // 同名外部条目只补 env，不覆盖 Codex 自己的启动命令
+    assert!(merged.contains("command = \"node_repl.exe\""));
+    assert!(merged.contains("[mcp_servers.node_repl.env]"));
+    assert!(merged.contains("NODE_ENV = \"1\""));
+}
+
+#[test]
+fn mcp_env_is_written_and_scanned() {
+    let servers = vec![json!({
+        "name": "local",
+        "transport": "cmd --flag",
+        "env": {"A": "1"}
+    })];
+    let claude = crate::agents::config_io::mcp_json_map(&servers, false);
+    assert_eq!(claude["local"]["env"]["A"], json!("1"));
+    let opencode = crate::agents::config_io::mcp_json_map(&servers, true);
+    assert_eq!(opencode["local"]["environment"]["A"], json!("1"));
+
+    let toml = "[mcp_servers.node_repl]\ncommand = \"node.exe\"\nargs = []\n\n[mcp_servers.node_repl.env]\nFOO = \"bar\"\n";
+    let scanned = crate::agents::config_io::scan_toml_mcp(toml);
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0]["transport"], json!("node.exe"));
+    assert_eq!(scanned[0]["env"]["FOO"], json!("bar"));
+}
+
+#[test]
+fn codex_build_config_preserves_user_sections_and_replaces_legacy_keys() {
+    let existing = r#"model = "o3"
+model_provider = "ai-sub-switch"
+model_catalog_json = "C:\\old\\catalog.json"
+
+# user comment
+[projects."/tmp"]
+trust_level = "trusted"
+
+# --- ai-sub-switch mcp ---
+[mcp_servers.user]
+url = "https://example.com/mcp"
+# --- end ai-sub-switch mcp ---
+"#;
+    let plan = AgentConfigPlan {
+        agent_id: "codex".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "gpt-x".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "gpt-x".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![SubscriptionAccount {
+        id: "s1".into(),
+        provider_id: "custom".into(),
+        name: "Custom".into(),
+        endpoint: "https://api.custom.com/v1".into(),
+        api_key: "sk-secret".into(),
+        models: vec![],
+        ..Default::default()
+    }];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+
+    let out = crate::agents::codex::build_codex_config_from(existing, &ctx).unwrap();
+    let doc: toml_edit::DocumentMut = out.parse().expect("生成的配置必须是合法 TOML");
+    assert_eq!(doc["model_provider"].as_str(), Some("providerdock"));
+    assert_eq!(doc["model"].as_str(), Some("gpt-x"));
+    assert_eq!(out.matches("[model_providers.providerdock]").count(), 1);
+    assert!(out.contains("# user comment"));
+    assert!(out.contains("[projects.\"/tmp\"]"));
+    assert!(out.contains("[mcp_servers.user]"));
+    assert!(!out.contains("[model_providers.ai-sub-switch]"));
+    assert!(!out.contains("model_provider = \"ai-sub-switch\""));
 }

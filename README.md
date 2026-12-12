@@ -29,7 +29,7 @@ ProviderDock 是一款基于 Tauri 构建的桌面应用，应用数据保存在
 - **Agent 配置中心** — 自动识别已安装的 Agent，并可一键启用 / 停用；把多个订阅账号的模型混合绑定到同一个 Agent，拖拽调整路由优先级；支持「本地路由」与「直写配置」两种接入方式；写入前自动备份原配置，配置内容可预览、可恢复。
 - **订阅池** — 管理 OpenCode Zen、DeepSeek、阶跃星辰、Command Code、Grok (xAI)、智谱 GLM、MiniMax、小米 MiMo 以及任意自定义 Provider；API Key 在本地数据库中加密存储；额度在应用启动后自动刷新，之后约每 5 分钟刷新；支持窗口额度与余额两种口径；从上游 `/models` 拉取模型列表，并用 models.dev 补全上下文长度、最大输出、模态与推理档位等参数。
 - **本地路由网关** — 内置 HTTP 网关（默认 `127.0.0.1:18080`），按「Agent → 模型绑定顺序」把请求转发到对应订阅与上游；OpenAI Chat Completions / Responses 与 Anthropic Messages 协议自动互转；支持 SSE 流式转发；记录每次请求的 Tokens、成本、缓存命中、速度、首字延迟与错误状态。
-- **MCP 中心** — 统一登记 MCP 服务器（本地命令或远程 URL），扫描各 Agent 已有配置，一键分发 / 同步到多个 Agent。
+- **MCP 中心** — 统一登记 MCP 服务器（本地命令或远程 URL）；本地命令可配置环境变量，远程服务可配置请求头；扫描各 Agent 已有配置，一键分发 / 同步到多个 Agent。
 - **Skills 中心** — 维护中央 Skills 目录，支持从 skills.sh 搜索安装、检查 git 更新并升级，再把技能同步到各 Agent 的 skills 目录。
 - **用量分析** — 总成本、请求数、真实消耗 Tokens、平均缓存命中率；按今日 / 7 天 / 30 天及 Agent 过滤；柱状图按天（今日按小时）展示，并附请求明细日志。
 - **额度小组件** — 桌面悬浮窗支持卡片与胶囊两种形态，约每 15 秒刷新；macOS 14+ 另提供 WidgetKit 系统小组件，刷新时机由 macOS 调度。
@@ -197,7 +197,7 @@ ProviderDock is a desktop application built with Tauri. Application data is stor
 - **Agent configuration center** — Detect installed agents and enable or disable them with one click; mix models from multiple subscription accounts within a single agent and drag to reorder routing priority; choose between **local routing** and **direct config** modes; original config files are backed up automatically before every write, and changes can be previewed and restored.
 - **Subscription pool** — Manage OpenCode Zen, DeepSeek, StepFun, Command Code, Grok (xAI), Zhipu GLM, MiniMax, Xiaomi MiMo, and any custom provider; API keys are encrypted in the local database; quotas refresh automatically after launch and about every 5 minutes; supports both window-based and balance-based quota modes; fetches the upstream model catalog from `/models` and enriches context limits, max output, modalities, and reasoning levels via models.dev.
 - **Local routing gateway** — A built-in HTTP gateway (default `127.0.0.1:18080`) that forwards requests to the right subscription and upstream based on the agent's model binding order; translates between OpenAI Chat Completions / Responses and Anthropic Messages; supports SSE streaming; logs tokens, cost, cache hits, speed, time-to-first-token, and error status for every request.
-- **MCP center** — Register MCP servers (local commands or remote URLs) in one place, scan existing agent configs, and distribute or sync them to multiple agents.
+- **MCP center** — Register MCP servers (local commands or remote URLs) in one place; local commands can carry environment variables and remote servers custom headers; scan existing agent configs, and distribute or sync them to multiple agents.
 - **Skills center** — Maintain a central skills directory, search and install from skills.sh, check for git updates, and sync skills to each agent's skills directory.
 - **Usage analytics** — Total cost, request count, real token consumption, and average cache hit rate; filter by today / 7 days / 30 days and by agent; daily bar charts (hourly for today) plus a detailed request log.
 - **Quota widgets** — A floating desktop window in card or pill form, refreshed about every 15 seconds; macOS 14+ also includes a native WidgetKit widget whose refresh schedule is controlled by macOS.

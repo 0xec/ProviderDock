@@ -45,6 +45,7 @@ pub fn save_mcp_server(
     transport: &str,
     desc: &str,
     headers: Option<&HashMap<String, String>>,
+    env: Option<&HashMap<String, String>>,
 ) -> String {
     let name = name.trim();
     let transport = transport.trim();
@@ -52,8 +53,9 @@ pub fn save_mcp_server(
     if name.is_empty() || transport.is_empty() {
         return "⚠ 请填写 MCP 名称和命令/地址".into();
     }
+    let remote = crate::agents::config_io::is_remote_mcp_transport(transport);
     // 仅远程服务允许携带请求头；过滤空 KEY，写入 DB 的 headers 字段
-    let headers_json = if crate::agents::config_io::is_remote_mcp_transport(transport) {
+    let headers_json = if remote {
         let mut map = serde_json::Map::new();
         if let Some(h) = headers {
             for (k, v) in h {
@@ -68,12 +70,28 @@ pub fn save_mcp_server(
     } else {
         json!({})
     };
+    // 仅本地命令支持环境变量；过滤空 KEY，写入 DB 的 env 字段
+    let env_json = if remote {
+        json!({})
+    } else {
+        let mut map = serde_json::Map::new();
+        if let Some(e) = env {
+            for (k, v) in e {
+                let k = k.trim();
+                if k.is_empty() {
+                    continue;
+                }
+                map.insert(k.to_string(), json!(v));
+            }
+        }
+        Value::Object(map)
+    };
     let mut list = mcp_list(app);
     if mcp_id.trim().is_empty() {
         let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let map = json!({
             "id": id, "name": name, "transport": transport, "desc": desc,
-            "headers": headers_json, "targets": {}
+            "headers": headers_json, "env": env_json, "targets": {}
         });
         list.push(map.clone());
         if let Ok(db) = app.db.lock() {
@@ -87,6 +105,7 @@ pub fn save_mcp_server(
             map["transport"] = json!(transport);
             map["desc"] = json!(desc);
             map["headers"] = headers_json;
+            map["env"] = env_json;
             if let Ok(db) = app.db.lock() {
                 let _ = db.save_mcp_server(map);
             }
@@ -197,12 +216,14 @@ pub fn scan_mcp(app: &AppState) -> String {
                 continue;
             }
             discovered += 1;
+            let env = item.get("env").cloned().unwrap_or_else(|| json!({}));
             if let Some(map) = list.iter_mut().find(|m| {
                 m.get("name")
                     .and_then(|v| v.as_str())
                     .map(|n| n.eq_ignore_ascii_case(&name))
                     .unwrap_or(false)
             }) {
+                let mut changed = false;
                 let mut targets = map.get("targets").cloned().unwrap_or(json!({}));
                 if !targets.is_object() {
                     targets = json!({});
@@ -210,6 +231,19 @@ pub fn scan_mcp(app: &AppState) -> String {
                 if targets.get(&ag.id).is_none() || enabled {
                     targets[&ag.id] = json!(enabled);
                     map["targets"] = targets;
+                    changed = true;
+                }
+                let env_empty = map
+                    .get("env")
+                    .and_then(|v| v.as_object())
+                    .map(|o| o.is_empty())
+                    .unwrap_or(true);
+                let has_env = env.as_object().map(|o| !o.is_empty()).unwrap_or(false);
+                if env_empty && has_env {
+                    map["env"] = env.clone();
+                    changed = true;
+                }
+                if changed {
                     if let Ok(db) = app.db.lock() {
                         let _ = db.save_mcp_server(map);
                     }
@@ -221,6 +255,7 @@ pub fn scan_mcp(app: &AppState) -> String {
                     "name": name,
                     "transport": transport,
                     "desc": format!("扫描自 {}", ag.display_name),
+                    "env": env,
                     "targets": { ag.id.clone(): enabled }
                 });
                 list.push(map.clone());

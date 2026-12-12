@@ -95,6 +95,8 @@ export type McpServer = {
   targets: Record<string, boolean>;
   /** 远程服务请求头（key → value），仅远程类型有效，调用远程 MCP 时附带 */
   headers?: Record<string, string>;
+  /** 本地命令环境变量（key → value），仅本地类型有效 */
+  env?: Record<string, string>;
 };
 
 export type Skill = {
@@ -263,8 +265,9 @@ export const api = {
     transport: string,
     desc: string,
     headers?: Record<string, string>,
+    env?: Record<string, string>,
   ) =>
-    invoke<string>("save_mcp_server", { mcpId, name, transport, desc, headers }),
+    invoke<string>("save_mcp_server", { mcpId, name, transport, desc, headers, env }),
   deleteMcp: (mcpId: string) => invoke<string>("delete_mcp_server", { mcpId }),
   toggleMcpTarget: (mcpId: string, agentId: string) =>
     invoke<string>("toggle_mcp_target", { mcpId, agentId }),

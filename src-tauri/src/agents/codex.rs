@@ -7,40 +7,14 @@ use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Value};
 use std::fs;
+use toml_edit::{DocumentMut, Item, Table};
 
 pub struct CodexAgent;
 
-const CODEX_MCP_START: &str = "# --- providerdock mcp ---";
-const CODEX_MCP_END: &str = "# --- end providerdock mcp ---";
+const CODEX_OLD_MCP_START: &str = "# --- providerdock mcp ---";
+const CODEX_OLD_MCP_END: &str = "# --- end providerdock mcp ---";
 const CODEX_DEFAULT_BASE_INSTRUCTIONS: &str = "You are Codex, an agent that works alongside the user in their workspace. Collaborate with the user until their goal is completely handled. Inspect files before changing them, prefer targeted patches, verify your work by running commands, and keep responses concise.";
 const CODEX_LEGACY_CATALOG: &str = "~/.codex/ai-sub-switch-model-catalog.json";
-
-pub(crate) fn toml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-pub(crate) fn toml_table_key(name: &str) -> String {
-    if !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        name.to_string()
-    } else {
-        format!("\"{}\"", toml_escape(name))
-    }
-}
 
 pub(crate) fn is_toml_section_header(trimmed: &str) -> bool {
     if !trimmed.starts_with('[') {
@@ -80,99 +54,21 @@ pub(crate) fn is_toml_section_header(trimmed: &str) -> bool {
     !inner.is_empty() && !inner.contains('=') && !inner.contains(',')
 }
 
-pub(crate) fn update_bracket_depth(line: &str, depth: &mut i32) {
-    let mut in_str = false;
-    let mut quote = '\0';
-    let mut escaped = false;
-    for c in line.chars() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' && quote == '"' {
-                escaped = true;
-            } else if c == quote {
-                in_str = false;
-            }
-        } else if c == '"' || c == '\'' {
-            in_str = true;
-            quote = c;
-        } else if c == '#' {
-            break;
-        } else if c == '[' {
-            *depth += 1;
-        } else if c == ']' {
-            *depth = (*depth - 1).max(0);
-        }
-    }
-}
-
-pub(crate) fn parse_toml_string_array(val: &str) -> Vec<String> {
-    let trimmed = val.trim();
-    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
-        return vec![];
-    }
-    let inner = &trimmed[1..trimmed.len() - 1];
-    let mut out = vec![];
-    let mut cur = String::new();
-    let mut in_str = false;
-    let mut quote = '\0';
-    let mut escaped = false;
-    let mut has_item = false;
-
-    for c in inner.chars() {
-        if in_str {
-            if escaped {
-                match c {
-                    'n' => cur.push('\n'),
-                    'r' => cur.push('\r'),
-                    't' => cur.push('\t'),
-                    '\\' => cur.push('\\'),
-                    '"' => cur.push('"'),
-                    other => cur.push(other),
-                }
-                escaped = false;
-            } else if c == '\\' && quote == '"' {
-                escaped = true;
-            } else if c == quote {
-                in_str = false;
-            } else {
-                cur.push(c);
-            }
-        } else if c == '"' || c == '\'' {
-            in_str = true;
-            quote = c;
-            has_item = true;
-        } else if c == ',' {
-            if has_item {
-                out.push(std::mem::take(&mut cur));
-                has_item = false;
-            }
-        } else if !c.is_whitespace() {
-            cur.push(c);
-            has_item = true;
-        }
-    }
-    if has_item {
-        out.push(cur);
-    }
-    out
-}
-
 /// Remove the ProviderDock-managed MCP block from a Codex `config.toml` string
 /// while preserving any user or Codex sections that come after it.
 pub(crate) fn strip_codex_managed_mcp_block(text: &str) -> String {
     // 旧版本写的标记块按当前标记处理，升级后能一并清理。
     let normalized = text
-        .replace(LEGACY_MCP_MARKER_START, CODEX_MCP_START)
-        .replace(LEGACY_MCP_MARKER_END, CODEX_MCP_END);
+        .replace(LEGACY_MCP_MARKER_START, CODEX_OLD_MCP_START)
+        .replace(LEGACY_MCP_MARKER_END, CODEX_OLD_MCP_END);
     let lines: Vec<&str> = normalized.split('\n').collect();
-    let Some(start_idx) = lines.iter().position(|l| l.trim() == CODEX_MCP_START) else {
+    let Some(start_idx) = lines.iter().position(|l| l.trim() == CODEX_OLD_MCP_START) else {
         return normalized;
     };
     let mut end_idx = lines.len();
     if let Some(rel_end) = lines[start_idx + 1..]
         .iter()
-        .position(|l| l.trim() == CODEX_MCP_END)
+        .position(|l| l.trim() == CODEX_OLD_MCP_END)
     {
         end_idx = start_idx + 1 + rel_end + 1;
     } else {
@@ -203,6 +99,112 @@ pub(crate) fn strip_codex_managed_mcp_block(text: &str) -> String {
         }
     }
     kept.join("\n")
+}
+
+fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
+    let real = expand_home("~/.codex/config.toml");
+    let existing = if real.exists() {
+        fs::read_to_string(&real).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    build_codex_config_from(&existing, ctx)
+}
+
+pub(crate) fn build_codex_config_from(
+    existing: &str,
+    ctx: &PlanCtx<'_>,
+) -> Result<String, String> {
+    let plan = ctx.plan;
+    let provider_key = if plan.route_mode == "proxy" {
+        "providerdock".to_string()
+    } else if plan.default_binding.sub_id.is_empty() {
+        "custom".to_string()
+    } else {
+        plan.default_binding.sub_id.clone()
+    };
+
+    let mut doc: DocumentMut = if existing.trim().is_empty() {
+        DocumentMut::new()
+    } else {
+        existing
+            .parse()
+            .map_err(|e| format!("config.toml 解析失败：{}", e))?
+    };
+
+    let root = doc.as_table_mut();
+    for key in ["model_provider", "model", "model_catalog_json"] {
+        if root.get(key).map(|i| i.is_value()).unwrap_or(false) {
+            root.remove(key);
+        }
+    }
+    if let Some(providers) = root.get_mut("model_providers").and_then(|i| i.as_table_mut()) {
+        providers.remove(&provider_key);
+        providers.remove("providerdock");
+        providers.remove(LEGACY_PROVIDER_KEY);
+    }
+
+    let catalog = expand_home("~/.codex/providerdock-model-catalog.json")
+        .to_string_lossy()
+        .to_string();
+    root.insert("model_provider", toml_edit::value(provider_key.as_str()));
+    if !plan.default_binding.model_id.is_empty() {
+        root.insert(
+            "model",
+            toml_edit::value(plan.default_binding.model_id.as_str()),
+        );
+    }
+    root.insert("model_catalog_json", toml_edit::value(catalog));
+    root.sort_values();
+
+    let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
+    let mut provider = Table::new();
+    if plan.route_mode == "proxy" {
+        provider.insert("name", toml_edit::value("ProviderDock Gateway"));
+        provider.insert(
+            "base_url",
+            toml_edit::value(format!(
+                "http://127.0.0.1:{}/route/codex/v1",
+                plan.gateway_port
+            )),
+        );
+        provider.insert("wire_api", toml_edit::value("responses"));
+        provider.insert(
+            "experimental_bearer_token",
+            toml_edit::value("local-gateway-token"),
+        );
+    } else {
+        let ep = match def_sub {
+            Some(s) => crate::agents::endpoint_for_sub(s, WireProtocol::OpenAiResponses),
+            None => "https://api.openai.com/v1".into(),
+        };
+        provider.insert(
+            "name",
+            toml_edit::value(def_sub.map(|s| s.name.as_str()).unwrap_or(&provider_key)),
+        );
+        provider.insert("base_url", toml_edit::value(ep));
+        provider.insert("wire_api", toml_edit::value("responses"));
+        provider.insert("requires_openai_auth", toml_edit::value(true));
+        if let Some(sub) = def_sub {
+            if !sub.api_key.is_empty() {
+                provider.insert(
+                    "experimental_bearer_token",
+                    toml_edit::value(sub.api_key.as_str()),
+                );
+            }
+        }
+    }
+    if root.get("model_providers").is_none() {
+        root.insert("model_providers", Item::Table(Table::new()));
+    }
+    if let Some(providers) = root
+        .get_mut("model_providers")
+        .and_then(|i| i.as_table_mut())
+    {
+        providers.insert(provider_key.as_str(), Item::Table(provider));
+    }
+
+    Ok(doc.to_string())
 }
 
 impl Agent for CodexAgent {
@@ -236,118 +238,7 @@ impl Agent for CodexAgent {
     }
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
-        let plan = ctx.plan;
-        let provider_key = if plan.route_mode == "proxy" {
-            "providerdock".to_string()
-        } else if plan.default_binding.sub_id.is_empty() {
-            "custom".to_string()
-        } else {
-            plan.default_binding.sub_id.clone()
-        };
-
-        let real = expand_home("~/.codex/config.toml");
-        let mut top_other_lines: Vec<String> = vec![];
-        let mut other_sections: Vec<String> = vec![];
-        if real.exists() {
-            let text = fs::read_to_string(&real).unwrap_or_default();
-            let mut in_section = false;
-            let mut skip_section = false;
-            let mut bracket_depth = 0i32;
-            let target_plain = format!("[model_providers.{}]", provider_key);
-            let target_key = format!("[model_providers.{}]", toml_table_key(&provider_key));
-            let legacy_target = format!("[model_providers.{}]", LEGACY_PROVIDER_KEY);
-            for ln in text.split('\n') {
-                let trimmed = ln.trim();
-                // Never swallow the ProviderDock MCP marker when skipping our model_providers block.
-                if trimmed == CODEX_MCP_START || trimmed == LEGACY_MCP_MARKER_START {
-                    in_section = true;
-                    skip_section = false;
-                } else if bracket_depth == 0 && is_toml_section_header(trimmed) {
-                    in_section = true;
-                    skip_section = trimmed == target_plain
-                        || trimmed == target_key
-                        || trimmed == legacy_target;
-                }
-                if !in_section {
-                    if bracket_depth == 0
-                        && (trimmed.starts_with("model_provider")
-                            || trimmed.starts_with("model =")
-                            || trimmed.starts_with("model=")
-                            || trimmed.starts_with("model_catalog_json"))
-                    {
-                        update_bracket_depth(ln, &mut bracket_depth);
-                        continue;
-                    }
-                    top_other_lines.push(ln.to_string());
-                } else if !skip_section {
-                    other_sections.push(ln.to_string());
-                }
-                if !is_toml_section_header(trimmed) {
-                    update_bracket_depth(ln, &mut bracket_depth);
-                }
-            }
-        }
-
-        let mut lines: Vec<String> = vec![];
-        lines.push(format!("model_provider = \"{}\"", toml_escape(&provider_key)));
-        if !plan.default_binding.model_id.is_empty() {
-            lines.push(format!(
-                "model = \"{}\"",
-                toml_escape(&plan.default_binding.model_id)
-            ));
-        }
-        lines.push(format!(
-            "model_catalog_json = \"{}\"",
-            toml_escape(
-                &expand_home("~/.codex/providerdock-model-catalog.json")
-                    .to_string_lossy()
-            )
-        ));
-        for tl in &top_other_lines {
-            if !tl.trim().is_empty() {
-                lines.push(tl.clone());
-            }
-        }
-        lines.push(String::new());
-
-        let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
-        if plan.route_mode == "proxy" {
-            lines.push("[model_providers.providerdock]".into());
-            lines.push("name = \"ProviderDock Gateway\"".into());
-            lines.push(format!(
-                "base_url = \"http://127.0.0.1:{}/route/codex/v1\"",
-                plan.gateway_port
-            ));
-            lines.push("wire_api = \"responses\"".into());
-            lines.push("experimental_bearer_token = \"local-gateway-token\"".into());
-        } else {
-            let ep = match def_sub {
-                Some(s) => crate::agents::endpoint_for_sub(s, WireProtocol::OpenAiResponses),
-                None => "https://api.openai.com/v1".into(),
-            };
-            lines.push(format!("[model_providers.{}]", toml_table_key(&provider_key)));
-            lines.push(format!(
-                "name = \"{}\"",
-                toml_escape(def_sub.map(|s| s.name.as_str()).unwrap_or(&provider_key))
-            ));
-            lines.push(format!("base_url = \"{}\"", toml_escape(&ep)));
-            lines.push("wire_api = \"responses\"".into());
-            lines.push("requires_openai_auth = true".into());
-            if let Some(sub) = def_sub {
-                if !sub.api_key.is_empty() {
-                    lines.push(format!(
-                        "experimental_bearer_token = \"{}\"",
-                        toml_escape(&sub.api_key)
-                    ));
-                }
-            }
-        }
-
-        if !other_sections.is_empty() {
-            lines.push(String::new());
-            lines.extend(other_sections);
-        }
-        format!("{}\n", lines.join("\n").trim())
+        build_codex_config(ctx).unwrap_or_default()
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -450,7 +341,7 @@ impl Agent for CodexAgent {
                 }
             }
         }
-        let content = self.preview_config(ctx);
+        let content = build_codex_config(ctx)?;
         atomic_write(&plan.agent_id, "~/.codex/config.toml", &content)?;
         Ok(format!(
             "已写入 {}",
@@ -471,7 +362,16 @@ impl Agent for CodexAgent {
         } else if real.exists() {
             // Fresh install (no pre-existing config.toml): strip our managed block cleanly.
             let text = fs::read_to_string(&real).unwrap_or_default();
-            let stripped = strip_codex_managed_mcp_block(&text);
+            let text = strip_codex_managed_mcp_block(&text);
+            let stripped = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
+                "codex",
+                "~/.codex/config.toml",
+                &text,
+                &[
+                    (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
+                    (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
+                ],
+            );
             let legacy_provider = format!("[model_providers.{}]", LEGACY_PROVIDER_KEY);
             let legacy_model_provider = format!("model_provider = \"{}\"", LEGACY_PROVIDER_KEY);
             let mut out_lines = Vec::new();
@@ -514,158 +414,27 @@ impl Agent for CodexAgent {
         } else {
             String::new()
         };
-        let existing = strip_codex_managed_mcp_block(&existing_raw);
-        let mut toml: Vec<String> = vec![];
-        if !existing.trim().is_empty() {
-            toml.push(existing.trim().to_string());
-        }
-        let mut mcp_block: Vec<String> = vec![];
-        for m in servers {
-            let name = str_field(m, "name");
-            let transport = str_field(m, "transport").trim().to_string();
-            if name.is_empty() || transport.is_empty() {
-                continue;
-            }
-            mcp_block.push(format!("[mcp_servers.{}]", toml_table_key(&name)));
-            if is_remote_mcp_transport(&transport) {
-                let url = extract_http_url(&transport);
-                mcp_block.push(format!("url = \"{}\"", toml_escape(&url)));
-                // 远程 MCP 的自定义请求头：[mcp_servers.<name>.http_headers]
-                let headers = crate::agents::config_io::m_headers(m);
-                if let Some(obj) = headers.as_object() {
-                    if !obj.is_empty() {
-                        mcp_block.push(format!(
-                            "[mcp_servers.{}.http_headers]",
-                            toml_table_key(&name)
-                        ));
-                        for (k, v) in obj {
-                            mcp_block.push(format!(
-                                "\"{}\" = \"{}\"",
-                                toml_escape(k),
-                                toml_escape(v.as_str().unwrap_or(""))
-                            ));
-                        }
-                    }
-                }
-            } else {
-                let parts = parse_shell_args(&transport);
-                if parts.is_empty() {
-                    mcp_block.pop();
-                    continue;
-                }
-                mcp_block.push(format!("command = \"{}\"", toml_escape(&parts[0])));
-                let quoted: Vec<String> = parts[1..]
-                    .iter()
-                    .map(|p| format!("\"{}\"", toml_escape(p)))
-                    .collect();
-                mcp_block.push(format!("args = [{}]", quoted.join(", ")));
-            }
-            mcp_block.push(String::new());
-        }
-        if !mcp_block.is_empty() {
-            toml.push(format!("\n{}", CODEX_MCP_START));
-            toml.extend(mcp_block);
-            toml.push(CODEX_MCP_END.into());
-        }
-        let final_text = if toml.is_empty() {
-            String::new()
-        } else {
-            format!("{}\n", toml.join("\n").trim())
-        };
-        atomic_write("codex", "~/.codex/config.toml", &final_text)
+        let merged = crate::agents::config_io::merge_mcp_servers_into_toml(
+            "codex",
+            "~/.codex/config.toml",
+            &existing_raw,
+            servers,
+            &[
+                (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
+                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
+            ],
+        )?;
+        atomic_write("codex", "~/.codex/config.toml", &merged.text)?;
+        crate::agents::config_io::record_mcp_owned_names(
+            "codex",
+            "~/.codex/config.toml",
+            &merged.owned,
+        );
+        Ok(())
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        let real = expand_home("~/.codex/config.toml");
-        let text = match fs::read_to_string(&real) {
-            Ok(t) => t,
-            Err(_) => return vec![],
-        };
-        let mut out = vec![];
-        let mut cur_name = String::new();
-        let mut cur_cmd = String::new();
-        let mut cur_args: Vec<String> = vec![];
-        let mut cur_url = String::new();
-        let mut cur_enabled = true;
-        let flush = |out: &mut Vec<Value>,
-                     name: &mut String,
-                     cmd: &mut String,
-                     args: &mut Vec<String>,
-                     url: &mut String,
-                     enabled: &mut bool| {
-            if name.is_empty() {
-                return;
-            }
-            let transport = if !url.is_empty() {
-                url.clone()
-            } else if !cmd.is_empty() {
-                let mut parts = vec![cmd.clone()];
-                parts.extend(args.clone());
-                parts.join(" ")
-            } else {
-                String::new()
-            };
-            if !transport.is_empty() {
-                out.push(
-                    json!({"name": name.clone(), "transport": transport, "enabled": *enabled}),
-                );
-            }
-            name.clear();
-            cmd.clear();
-            args.clear();
-            url.clear();
-            *enabled = true;
-        };
-        for raw in text.split('\n') {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if line.starts_with('[') {
-                flush(
-                    &mut out,
-                    &mut cur_name,
-                    &mut cur_cmd,
-                    &mut cur_args,
-                    &mut cur_url,
-                    &mut cur_enabled,
-                );
-                if line.starts_with("[mcp_servers.") && line.ends_with(']') {
-                    let sec = line["[mcp_servers.".len()..line.len() - 1].trim();
-                    let is_quoted = (sec.starts_with('"') && sec.ends_with('"'))
-                        || (sec.starts_with('\'') && sec.ends_with('\''));
-                    if is_quoted || !sec.contains('.') {
-                        cur_name = sec.trim_matches(|c| c == '"' || c == '\'').to_string();
-                    }
-                }
-                continue;
-            }
-            if cur_name.is_empty() {
-                continue;
-            }
-            if let Some(eq) = line.find('=') {
-                let key = line[..eq].trim();
-                let raw_val = line[eq + 1..].trim();
-                let val = raw_val.trim_matches(|c| c == '"' || c == '\'');
-                match key {
-                    "command" => cur_cmd = val.replace("\\\\", "\\").replace("\\\"", "\""),
-                    "url" => cur_url = val.to_string(),
-                    "enabled" => cur_enabled = val != "false",
-                    "args" if raw_val.starts_with('[') && raw_val.ends_with(']') => {
-                        cur_args = parse_toml_string_array(raw_val);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        flush(
-            &mut out,
-            &mut cur_name,
-            &mut cur_cmd,
-            &mut cur_args,
-            &mut cur_url,
-            &mut cur_enabled,
-        );
-        out
+        let text = fs::read_to_string(expand_home("~/.codex/config.toml")).unwrap_or_default();
+        crate::agents::config_io::scan_toml_mcp(&text)
     }
 }
