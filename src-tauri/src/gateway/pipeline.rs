@@ -831,6 +831,8 @@ fn record_usage(
         let entry = json!({
             "date": now.format("%Y-%m-%d").to_string(),
             "time": now.format("%H:%M:%S").to_string(),
+            "tsMs": now.timestamp_millis(),
+            "source": "gateway",
             "agent": route.agent_id.clone(),
             "sub": sub_name,
             "model": if model_id.is_empty() { "-".to_string() } else { model_id.to_string() },

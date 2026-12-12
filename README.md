@@ -31,7 +31,7 @@ ProviderDock 基于 Tauri 构建，所有数据保存在 `~/.providerdock` 目�
 - **本地路由网关** — 内置 HTTP 网关（默认 `127.0.0.1:18080`），按「Agent → 模型绑定顺序」把请求转发到对应订阅与上游；OpenAI Chat Completions / Responses 与 Anthropic Messages 协议自动互转；支持 SSE 流式转发；记录每次请求的 Tokens、成本、缓存命中、速度、首字延迟与错误状态。
 - **MCP 中心** — 统一登记 MCP 服务器（本地命令或远程 URL）；本地命令可配置环境变量，远程服务可配置请求头；扫描各 Agent 已有配置，一键分发 / 同步到多个 Agent。
 - **Skills 中心** — 维护中央 Skills 目录，支持从 skills.sh 搜索安装、检查 git 更新并升级，再把技能同步到各 Agent 的 skills 目录。
-- **用量分析** — 总成本、请求数、真实消耗 Tokens、平均缓存命中率；按今日 / 7 天 / 30 天及 Agent 过滤；柱状图按天（今日按小时）展示，并附请求明细日志。
+- **用量分析** — 支持「本地路由」网关实时计量与「本地读取」非路由增量采集两种来源（支持按来源筛选与手动/后台同步；其中 Claude Desktop 仅支持读取 Cowork / Local Agent 本地会话，普通 Chat 对话仍需走本地路由模式）；统计总成本、请求数、真实消耗 Tokens、平均缓存命中率；按今日 / 7 天 / 30 天、来源及 Agent 过滤；柱状图按天（今日按小时）展示，并附请求明细日志。
 - **额度小组件** — 桌面悬浮窗支持卡片与胶囊两种形态，约每 15 秒刷新；macOS 14+ 另提供 WidgetKit 系统小组件，刷新时机由 macOS 调度。
 - **桌面体验** — 无边框自绘标题栏、macOS 红绿灯适配、`⌘,` 打开设置、明暗主题 / 对比度 / 强调色、开机自启。
 
@@ -199,7 +199,7 @@ ProviderDock is built with Tauri. All data is stored locally in `~/.providerdock
 - **Local routing gateway** — A built-in HTTP gateway (default `127.0.0.1:18080`) that forwards requests to the right subscription and upstream based on the agent's model binding order; translates between OpenAI Chat Completions / Responses and Anthropic Messages; supports SSE streaming; logs tokens, cost, cache hits, speed, time-to-first-token, and error status for every request.
 - **MCP center** — Register MCP servers (local commands or remote URLs) in one place; local commands can carry environment variables and remote servers custom headers; scan existing agent configs, and distribute or sync them to multiple agents.
 - **Skills center** — Maintain a central skills directory, search and install from skills.sh, check for git updates, and sync skills to each agent's skills directory.
-- **Usage analytics** — Total cost, request count, real token consumption, and average cache hit rate; filter by today / 7 days / 30 days and by agent; daily bar charts (hourly for today) plus a detailed request log.
+- **Usage analytics** — Combines real-time **local routing** gateway metering with read-only **local reading** incremental import (supports source filtering and manual or background sync; for Claude Desktop, only Cowork / Local Agent sessions are stored locally, while regular Chat still requires local routing); tracks total cost, request count, real token consumption, and average cache hit rate; filter by today / 7 days / 30 days, source, and agent; daily bar charts (hourly for today) plus a detailed request log.
 - **Quota widgets** — A floating desktop window in card or pill form, refreshed about every 15 seconds; macOS 14+ also includes a native WidgetKit widget whose refresh schedule is controlled by macOS.
 - **Desktop experience** — Custom borderless title bar, macOS traffic-light layout, `⌘,` for settings, light/dark themes with contrast and accent color options, and launch at login.
 

@@ -24,6 +24,13 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalUsageCapability {
+    pub support: &'static str,
+    pub note: &'static str,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentDescriptor {
     pub id: String,
     pub display_name: String,
@@ -297,6 +304,21 @@ pub trait Agent: Send + Sync {
 
     /// Optional hook to adjust an incoming raw JSON request before protocol decoding/passthrough.
     fn on_ingress_request(&self, _req: &mut Value, _protocol: WireProtocol) {}
+
+    // ---- Local usage import ----
+
+    /// 本地用量读取支持级别（`supported` / `partial` / `unsupported`）与说明。
+    fn local_usage_capability(&self) -> LocalUsageCapability {
+        LocalUsageCapability {
+            support: "unsupported",
+            note: "该 Agent 暂不支持本地读取用量",
+        }
+    }
+
+    /// 返回本地用量读取数据源；不支持本地读取时返回 `None`。
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        None
+    }
 }
 
 // ---------- Registry ----------

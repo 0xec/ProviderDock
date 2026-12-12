@@ -17,7 +17,13 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         match setup_copy(app, agent_id, &plan) {
             Ok(_) => {
                 save_plan(app, &plan);
-                Ok(format!("✓ 已启用 {}（已备份原配置）", name))
+                match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
+                    Ok(()) => Ok(format!("✓ 已启用 {}（已备份原配置）", name)),
+                    Err(e) => Ok(format!(
+                        "✓ 已启用 {}（已备份原配置；MCP 同步提示: {}）",
+                        name, e
+                    )),
+                }
             }
             Err(e) => Err(e),
         }
@@ -38,13 +44,13 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
     }
     plan.route_mode = mode.to_string();
     save_plan(app, &plan);
+    let label = if mode == "proxy" { "本地路由" } else { "直写配置" };
     if plan.enabled {
         let _ = setup_copy(app, agent_id, &plan);
+        Ok(format!("✓ 已切换为「{}」模式并写入配置", label))
+    } else {
+        Ok(format!("✓ 已切换为「{}」模式（启用 Agent 后写入配置）", label))
     }
-    Ok(format!(
-        "✓ 已切换为「{}」模式并写入配置",
-        if mode == "proxy" { "本地路由" } else { "直写配置" }
-    ))
 }
 
 pub fn save_agent_env(
@@ -88,9 +94,6 @@ pub fn toggle_model_binding(
     model_id: &str,
 ) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    if !plan.enabled {
-        return Ok(String::new());
-    }
     // toast 统一展示显示名称，内部仍按模型 ID 匹配。
     let shown = app
         .find_sub(sub_id)
@@ -117,8 +120,14 @@ pub fn toggle_model_binding(
         plan.default_binding = plan.bindings[0].clone();
     }
     save_plan(app, &plan);
-    let res = setup_copy(app, agent_id, &plan);
-    if let Err(e) = res {
+    if !plan.enabled {
+        return Ok(if is_remove {
+            format!("已移除 {}（启用 Agent 后生效）", shown)
+        } else {
+            format!("✓ 已预选 {}（启用 Agent 后写入配置）", shown)
+        });
+    }
+    if let Err(e) = setup_copy(app, agent_id, &plan) {
         return Ok(e);
     }
     Ok(if is_remove {
@@ -135,9 +144,6 @@ pub fn toggle_all_models_for_sub(
 ) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     let sub = app.find_sub(sub_id).ok_or("未知订阅")?;
-    if !plan.enabled {
-        return Ok(String::new());
-    }
     let selected = sub
         .models
         .iter()
@@ -148,7 +154,8 @@ pub fn toggle_all_models_for_sub(
         })
         .count();
 
-    let msg = if selected < sub.models.len() {
+    let is_select_all = selected < sub.models.len();
+    if is_select_all {
         for m in &sub.models {
             if !plan
                 .bindings
@@ -164,23 +171,36 @@ pub fn toggle_all_models_for_sub(
         if plan.default_binding.model_id.is_empty() && !plan.bindings.is_empty() {
             plan.default_binding = plan.bindings[0].clone();
         }
+    } else {
+        plan.bindings.retain(|b| b.sub_id != sub_id);
+        if plan.default_binding.sub_id == sub_id {
+            plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
+        }
+    }
+    save_plan(app, &plan);
+    if !plan.enabled {
+        return Ok(if is_select_all {
+            format!(
+                "✓ 已预选「{}」全部 {} 个模型（启用 Agent 后写入配置）",
+                sub.name,
+                sub.models.len()
+            )
+        } else {
+            format!("已取消「{}」全部模型（启用 Agent 后生效）", sub.name)
+        });
+    }
+    if let Err(e) = setup_copy(app, agent_id, &plan) {
+        return Ok(e);
+    }
+    Ok(if is_select_all {
         format!(
             "✓ 已开启「{}」全部 {} 个模型并写入配置",
             sub.name,
             sub.models.len()
         )
     } else {
-        plan.bindings.retain(|b| b.sub_id != sub_id);
-        if plan.default_binding.sub_id == sub_id {
-            plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
-        }
         format!("已取消「{}」全部模型并写入配置", sub.name)
-    };
-    save_plan(app, &plan);
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
-    Ok(msg)
+    })
 }
 
 pub fn move_model_binding(
@@ -190,13 +210,19 @@ pub fn move_model_binding(
     to: usize,
 ) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    if !plan.enabled || from >= plan.bindings.len() || to >= plan.bindings.len() || from == to {
+    if from >= plan.bindings.len() || to >= plan.bindings.len() || from == to {
         return Ok(String::new());
     }
     let moved = plan.bindings.remove(from);
     let model_id = moved.model_id.clone();
     plan.bindings.insert(to, moved);
     save_plan(app, &plan);
+    if !plan.enabled {
+        return Ok(format!(
+            "✓ 已调整 {} 顺序（启用 Agent 后写入配置）",
+            model_id
+        ));
+    }
     if let Err(e) = setup_copy(app, agent_id, &plan) {
         return Ok(e);
     }
@@ -210,21 +236,24 @@ pub fn set_default_model(
     model_id: &str,
 ) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    if !plan.enabled {
-        return Ok(String::new());
-    }
     plan.default_binding = AgentBinding {
         sub_id: sub_id.to_string(),
         model_id: model_id.to_string(),
     };
     save_plan(app, &plan);
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
     let shown = app
         .find_sub(sub_id)
         .and_then(|s| s.models.iter().find(|m| m.id == model_id).map(|m| m.display_name_for_user().to_string()))
         .unwrap_or_else(|| model_id.to_string());
+    if !plan.enabled {
+        return Ok(format!(
+            "★ 默认主模型已设为 {}（启用 Agent 后写入配置）",
+            shown
+        ));
+    }
+    if let Err(e) = setup_copy(app, agent_id, &plan) {
+        return Ok(e);
+    }
     Ok(format!("★ 默认主模型已设为 {} 并写入配置", shown))
 }
 

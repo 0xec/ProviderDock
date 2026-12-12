@@ -24,6 +24,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod updater;
+mod usage_import;
 mod util;
 mod widget_sync;
 mod window;
@@ -412,12 +413,14 @@ fn compute_analytics(
     agent_filter: String,
     metric_idx: i32,
     range: Option<String>,
+    source_filter: Option<String>,
 ) -> Value {
     ops::usage::analytics(
         &app.inner().clone(),
         &agent_filter,
         metric_idx,
         range.as_deref().unwrap_or("30"),
+        source_filter.as_deref().unwrap_or("all"),
     )
 }
 
@@ -428,13 +431,33 @@ fn get_usage_logs_page(
     range: String,
     page: i64,
     page_size: i64,
+    source_filter: Option<String>,
 ) -> Value {
-    ops::usage::logs_page(&app.inner().clone(), &agent_filter, &range, page, page_size)
+    ops::usage::logs_page(
+        &app.inner().clone(),
+        &agent_filter,
+        &range,
+        source_filter.as_deref().unwrap_or("all"),
+        page,
+        page_size,
+    )
 }
 
 #[tauri::command]
 fn clear_usage_logs(app: tauri::State<'_, App>) -> String {
     ops::usage::clear_logs(&app.inner().clone())
+}
+
+#[tauri::command]
+async fn sync_local_usage(
+    app: tauri::State<'_, App>,
+    reset_cursors: Option<bool>,
+) -> Result<Value, String> {
+    let hub = app.inner().clone();
+    let reset = reset_cursors.unwrap_or(false);
+    tokio::task::spawn_blocking(move || ops::usage::sync_local(&hub, reset))
+        .await
+        .map_err(|e| format!("同步本地用量失败: {}", e))
 }
 
 // ---------- Quota refresh commands ----------
@@ -606,6 +629,21 @@ fn spawn_quota_refresh_loop(state: App) {
     });
 }
 
+/// 后台定时扫描各 Agent 本地用量日志：启动后延迟 5 秒首次执行，之后每 60 秒扫描一次。
+fn spawn_local_usage_import_loop(state: App) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        loop {
+            let hub = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                usage_import::run_all(&hub, false);
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     paths::migrate_legacy_app_dir();
@@ -686,6 +724,9 @@ pub fn run() {
             // Background quota refresh loop.
             spawn_quota_refresh_loop(state.clone());
 
+            // Background local usage import loop.
+            spawn_local_usage_import_loop(state.clone());
+
             // Background update check from GitHub releases.
             updater::spawn_check(app.handle().clone());
 
@@ -732,6 +773,7 @@ pub fn run() {
             compute_analytics,
             get_usage_logs_page,
             clear_usage_logs,
+            sync_local_usage,
             refresh_all_quotas,
             refresh_quota_for_sub,
             icon_data_uri,

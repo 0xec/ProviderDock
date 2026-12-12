@@ -116,12 +116,13 @@ mod float_backdrop {
     unsafe impl<T> Send for MainThreadPtr<T> {}
     unsafe impl<T> Sync for MainThreadPtr<T> {}
 
+    type ObserverTokenList = Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>;
+
     /// Observer tokens kept alive for the process lifetime (installed once,
     /// keyed on the first float window created). The observer objects are
     /// !Send/!Sync, so they are leaked and only the pointer is stored;
     /// observers are never removed while the app runs.
-    static OBSERVER_TOKENS: OnceLock<MainThreadPtr<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>> =
-        OnceLock::new();
+    static OBSERVER_TOKENS: OnceLock<MainThreadPtr<ObserverTokenList>> = OnceLock::new();
 
     fn surface_color(dark: bool) -> Retained<NSColor> {
         if dark {
@@ -244,7 +245,7 @@ mod float_backdrop {
             // app runs.
             let token = unsafe {
                 center.addObserverForName_object_queue_usingBlock(
-                    Some(&name),
+                    Some(name),
                     None,
                     None,
                     &block2::RcBlock::new(move |_note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
