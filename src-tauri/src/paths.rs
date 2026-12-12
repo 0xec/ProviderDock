@@ -1,9 +1,46 @@
 use std::path::PathBuf;
 
-/// ~/.ai-sub-switch — kept identical to the Qt app so existing data carries over.
+pub const APP_DIR_NAME: &str = ".providerdock";
+pub const LEGACY_APP_DIR_NAME: &str = ".ai-sub-switch";
+
+/// ~/.providerdock — 旧版本的 ~/.ai-sub-switch 会在启动时迁移过来。
 pub fn app_dir() -> PathBuf {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".ai-sub-switch")
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let current = home.join(APP_DIR_NAME);
+    // 迁移失败时继续使用旧目录，避免数据“消失”。
+    if !current.exists() && home.join(LEGACY_APP_DIR_NAME).exists() {
+        return home.join(LEGACY_APP_DIR_NAME);
+    }
+    current
+}
+
+/// 启动时尽早调用：旧数据目录存在且新目录尚未创建时整体改名。
+pub fn migrate_legacy_app_dir() {
+    let Some(home) = home_dir() else {
+        return;
+    };
+    if let Err(e) = migrate_legacy_app_dir_in(&home) {
+        crate::logger::warn(
+            "providerdock.app",
+            &format!(
+                "迁移数据目录 {}/{} -> {}/{} 失败，继续使用旧目录：{}",
+                home.display(),
+                LEGACY_APP_DIR_NAME,
+                home.display(),
+                APP_DIR_NAME,
+                e
+            ),
+        );
+    }
+}
+
+pub(crate) fn migrate_legacy_app_dir_in(home: &std::path::Path) -> std::io::Result<()> {
+    let legacy = home.join(LEGACY_APP_DIR_NAME);
+    let current = home.join(APP_DIR_NAME);
+    if !legacy.exists() || current.exists() {
+        return Ok(());
+    }
+    std::fs::rename(&legacy, &current)
 }
 
 pub fn db_path() -> PathBuf {

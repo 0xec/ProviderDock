@@ -413,7 +413,7 @@ pub async fn fetch_quota_for(
 
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription(&updated) {
-            crate::logger::warn("aisub.db", &format!("保存订阅额度失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("保存订阅额度失败: {}", e));
         }
     }
     app.emit_subscriptions_updated();

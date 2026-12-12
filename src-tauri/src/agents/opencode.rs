@@ -1,5 +1,8 @@
 use crate::agents::config_io::*;
-use crate::agents::{application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    LEGACY_PROVIDER_KEY,
+};
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
 use serde_json::{json, Map, Value};
@@ -84,7 +87,7 @@ impl Agent for OpenCodeAgent {
                 models.insert(b.model_id.clone(), model_spec_to_opencode(spec, &label));
             }
             providers.insert(
-                "ai-sub-switch".into(),
+                "providerdock".into(),
                 json!({
                     "name": "ProviderDock",
                     "package": "@opencode/ai/providers/openai-compatible",
@@ -96,7 +99,8 @@ impl Agent for OpenCodeAgent {
                 }),
             );
         } else {
-            providers.remove("ai-sub-switch");
+            providers.remove("providerdock");
+            providers.remove(LEGACY_PROVIDER_KEY);
             let mut built: Vec<(String, Value)> = vec![];
             for b in &plan.bindings {
                 let sub = match ctx.find_sub(&b.sub_id) {
@@ -156,7 +160,7 @@ impl Agent for OpenCodeAgent {
         obj.insert("providers".into(), Value::Object(providers));
         if !plan.default_binding.model_id.is_empty() {
             let prefix = if plan.route_mode == "proxy" {
-                "ai-sub-switch".to_string()
+                "providerdock".to_string()
             } else {
                 plan.default_binding.sub_id.clone()
             };
@@ -190,12 +194,16 @@ impl Agent for OpenCodeAgent {
                 if let Ok(mut root) = read_jsonc_strict(&real) {
                     if let Some(obj) = root.as_object_mut() {
                         if let Some(provs) = obj.get_mut("providers").and_then(|v| v.as_object_mut()) {
-                            provs.remove("ai-sub-switch");
+                            provs.remove("providerdock");
+                            provs.remove(LEGACY_PROVIDER_KEY);
                         }
                         if obj
                             .get("model")
                             .and_then(|v| v.as_str())
-                            .map(|s| s.starts_with("ai-sub-switch/"))
+                            .map(|s| {
+                                s.starts_with("providerdock/")
+                                    || s.starts_with(&format!("{}/", LEGACY_PROVIDER_KEY))
+                            })
                             .unwrap_or(false)
                         {
                             obj.remove("model");

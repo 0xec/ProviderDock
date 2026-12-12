@@ -200,7 +200,7 @@ pub(crate) fn log_effort_round(incoming: &EffortReading, outgoing: &EffortReadin
     let verdict = effort_round(incoming, outgoing);
     if incoming.level.is_some() || outgoing.level.is_some() {
         crate::logger::log(
-            "aisub.gateway",
+            "providerdock.gateway",
             if matches!(verdict, EffortRound::Dropped) {
                 "WARN "
             } else {

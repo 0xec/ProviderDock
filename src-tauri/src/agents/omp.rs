@@ -1,5 +1,7 @@
 use crate::agents::config_io::*;
-use crate::agents::{command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx, LEGACY_PROVIDER_KEY,
+};
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::expand_home;
 use serde_json::Value;
@@ -97,7 +99,7 @@ fn preserve_foreign_omp_providers(
         }
         if indent == 2 && trimmed.ends_with(':') && !trimmed.starts_with('-') {
             let key = trimmed.trim_end_matches(':').trim().trim_matches('"');
-            skip_current = key == "ai-sub-switch" || managed_keys.contains(key);
+            skip_current = managed_keys.contains(key);
         }
         if !skip_current && (!kept.is_empty() || !trimmed.is_empty()) {
             kept.push(ln.to_string());
@@ -155,7 +157,8 @@ impl Agent for OmpAgent {
             }
         };
         let mut managed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-        managed_keys.insert("ai-sub-switch".into());
+        managed_keys.insert("providerdock".into());
+        managed_keys.insert(LEGACY_PROVIDER_KEY.into());
         for b in &ordered {
             managed_keys.insert(b.sub_id.clone());
         }
@@ -173,7 +176,7 @@ impl Agent for OmpAgent {
             lines.extend(foreign_lines);
         }
         if plan.route_mode == "proxy" {
-            lines.push("  ai-sub-switch:".into());
+            lines.push("  providerdock:".into());
             lines.push("    api: openai-completions".into());
             lines.push(format!(
                 "    baseUrl: \"http://127.0.0.1:{}/route/omp/v1\"",
@@ -248,7 +251,7 @@ impl Agent for OmpAgent {
             if cfg_path.exists() {
                 if let Ok(text) = fs::read_to_string(&cfg_path) {
                     let prefix = if plan.route_mode == "proxy" {
-                        "ai-sub-switch".to_string()
+                        "providerdock".to_string()
                     } else {
                         plan.default_binding.sub_id.clone()
                     };

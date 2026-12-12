@@ -4,6 +4,7 @@ use crate::agents::codex::{
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START, LEGACY_PROVIDER_KEY,
 };
 use crate::model::WireProtocol;
 use crate::paths::expand_home;
@@ -12,8 +13,8 @@ use std::fs;
 
 pub struct GrokBuildAgent;
 
-const GROK_MCP_START: &str = "# --- ai-sub-switch mcp ---";
-const GROK_MCP_END: &str = "# --- end ai-sub-switch mcp ---";
+const GROK_MCP_START: &str = "# --- providerdock mcp ---";
+const GROK_MCP_END: &str = "# --- end providerdock mcp ---";
 
 fn config_path() -> &'static str {
     "~/.grok/config.toml"
@@ -56,7 +57,11 @@ fn parse_mcp_section(header: &str) -> Option<String> {
 ///
 /// 其余用户与 Grok 自身的配置段落原样保留。
 pub(crate) fn strip_grok_managed_blocks(text: &str, strip_models: bool) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
+    // 旧版本写的标记块按当前标记处理，升级后能一并清理。
+    let normalized = text
+        .replace(LEGACY_MCP_MARKER_START, GROK_MCP_START)
+        .replace(LEGACY_MCP_MARKER_END, GROK_MCP_END);
+    let lines: Vec<&str> = normalized.split('\n').collect();
 
     // 先剥离 MCP 标记块（含块内的 [mcp_servers.*] 表），与 codex 的处理一致。
     let mcp_start = lines.iter().position(|l| l.trim() == GROK_MCP_START);
@@ -166,10 +171,10 @@ impl Agent for GrokBuildAgent {
             let mut in_mcp_block = false;
             for ln in text.split('\n') {
                 let trimmed = ln.trim();
-                if trimmed == GROK_MCP_END {
+                if trimmed == GROK_MCP_END || trimmed == LEGACY_MCP_MARKER_END {
                     in_mcp_block = false;
                 }
-                if trimmed == GROK_MCP_START {
+                if trimmed == GROK_MCP_START || trimmed == LEGACY_MCP_MARKER_START {
                     in_mcp_block = true;
                     in_section = false;
                     continue;
@@ -190,7 +195,7 @@ impl Agent for GrokBuildAgent {
                         .map(|n| managed_names.contains(&n))
                         .unwrap_or(false)
                         || parse_mcp_section(trimmed)
-                            .map(|n| n.starts_with("ai-sub-switch"))
+                            .map(|n| n.starts_with(LEGACY_PROVIDER_KEY))
                             .unwrap_or(false);
                 } else if trimmed.starts_with('[') {
                     continue;

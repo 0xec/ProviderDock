@@ -8,6 +8,11 @@ pub mod grok_build;
 pub mod omp;
 pub mod opencode;
 
+/// 旧版本写入各工具配置里的托管标识，仍用于清理历史数据。
+pub(crate) const LEGACY_PROVIDER_KEY: &str = "ai-sub-switch";
+pub(crate) const LEGACY_MCP_MARKER_START: &str = "# --- ai-sub-switch mcp ---";
+pub(crate) const LEGACY_MCP_MARKER_END: &str = "# --- end ai-sub-switch mcp ---";
+
 use crate::model::{
     ordered_bindings_default_first, AgentBinding, AgentConfigPlan, ModelSpec, SubscriptionAccount,
     WireProtocol,

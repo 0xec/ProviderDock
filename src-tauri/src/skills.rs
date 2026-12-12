@@ -6,20 +6,30 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn meta_path(dir: &Path) -> PathBuf {
+    dir.join(".providerdock-meta.json")
+}
+
+fn legacy_meta_path(dir: &Path) -> PathBuf {
     dir.join(".ai-sub-switch-meta.json")
 }
 
 fn read_meta(dir: &Path) -> Value {
-    std::fs::read_to_string(meta_path(dir))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(json!({}))
+    for path in [meta_path(dir), legacy_meta_path(dir)] {
+        if let Some(v) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+        {
+            return v;
+        }
+    }
+    json!({})
 }
 
 fn write_meta(dir: &Path, v: &Value) {
     if let Ok(s) = serde_json::to_string_pretty(v) {
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(meta_path(dir), s);
+        let _ = std::fs::remove_file(legacy_meta_path(dir));
     }
 }
 
@@ -495,7 +505,7 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
             } else {
                 // Do NOT destroy an existing local skill directory on name collision.
                 crate::logger::warn(
-                    "aisub.skills",
+                    "providerdock.skills",
                     &format!(
                         "跳过迁移 {}：中央目录已存在同名 Skill，保留本地目录",
                         entry_path.display()
@@ -547,7 +557,7 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                         "git".into()
                     };
                 } else {
-                    source = "local · ~/.ai-sub-switch/skills".into();
+                    source = "local · ~/.providerdock/skills".into();
                 }
             }
             let mut targets = serde_json::Map::new();

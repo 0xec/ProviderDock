@@ -1773,10 +1773,16 @@ fn regression_security_and_parsing_guards() {
         crate::agents::codex::parse_toml_string_array(r#"["-y", "--filter=a,b", "hello \"world\""]"#),
         vec!["-y", "--filter=a,b", "hello \"world\""]
     );
-    let codex_cfg = "model = \"o3\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end ai-sub-switch mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
+    let codex_cfg = "model = \"o3\"\n\n# --- providerdock mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end providerdock mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
     let stripped_codex = crate::agents::codex::strip_codex_managed_mcp_block(codex_cfg);
     assert!(!stripped_codex.contains("[mcp_servers.foo]"));
     assert!(stripped_codex.contains("[projects.\"/tmp\"]"));
+
+    // 旧版本标记块同样会被清理。
+    let legacy_cfg = "model = \"o3\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end ai-sub-switch mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
+    let stripped_legacy = crate::agents::codex::strip_codex_managed_mcp_block(legacy_cfg);
+    assert!(!stripped_legacy.contains("[mcp_servers.foo]"));
+    assert!(stripped_legacy.contains("[projects.\"/tmp\"]"));
 
     // 6. Quota common null fallback & negative currency formatting
     let w = json!({"total": null, "limit": 100, "used": 25});
@@ -1961,20 +1967,27 @@ model = "glm-4.7"
 [model.my-own]
 model = "claude"
 
-# --- ai-sub-switch mcp ---
+# --- providerdock mcp ---
 [mcp_servers.github]
 command = "npx"
-# --- end ai-sub-switch mcp ---
+# --- end providerdock mcp ---
 
 [mcp_servers.user]
 url = "https://example.com/mcp"
 "#;
     let stripped = crate::agents::grok_build::strip_grok_managed_blocks(text, true);
     assert!(!stripped.contains("providerdock-"), "应移除托管模型表：\n{}", stripped);
-    assert!(!stripped.contains("ai-sub-switch mcp"), "应移除托管 MCP 标记块：\n{}", stripped);
+    assert!(!stripped.contains("providerdock mcp"), "应移除托管 MCP 标记块：\n{}", stripped);
     assert!(stripped.contains("[model.my-own]"), "应保留用户模型表：\n{}", stripped);
     assert!(stripped.contains("[mcp_servers.user]"), "应保留用户 MCP：\n{}", stripped);
     assert!(stripped.contains("# user comment"), "应保留注释：\n{}", stripped);
+
+    // 旧版本标记块同样会被清理。
+    let legacy = text
+        .replace("providerdock mcp", "ai-sub-switch mcp")
+        .replace("end providerdock mcp", "end ai-sub-switch mcp");
+    let stripped_legacy = crate::agents::grok_build::strip_grok_managed_blocks(&legacy, true);
+    assert!(!stripped_legacy.contains("[mcp_servers.github]"));
 }
 
 #[test]
@@ -2030,4 +2043,19 @@ impl Drop for TempHomeGuard {
             None => std::env::remove_var(self.var),
         }
     }
+}
+
+#[test]
+fn migrates_legacy_app_dir() {
+    let home = std::env::temp_dir().join(format!("providerdock-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let legacy = home.join(".ai-sub-switch");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("data.db"), b"x").unwrap();
+
+    crate::paths::migrate_legacy_app_dir_in(&home).unwrap();
+
+    assert!(home.join(".providerdock").join("data.db").exists());
+    assert!(!legacy.exists());
+    let _ = std::fs::remove_dir_all(&home);
 }

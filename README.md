@@ -4,7 +4,7 @@
 
 统一管理多个 AI 编程 Agent 的模型来源：把 OpenCode、Claude Code、Claude Desktop、Codex、omp、Antigravity 等工具的模型请求，集中路由到你自己的模型订阅与 API Key 上。
 
-ProviderDock 是一款基于 Tauri 构建的桌面应用，应用数据保存在本机 `~/.ai-sub-switch` 目录。
+ProviderDock 是一款基于 Tauri 构建的桌面应用，应用数据保存在本机 `~/.providerdock` 目录。
 
 ## 界面预览 | Screenshots
 
@@ -50,7 +50,7 @@ ProviderDock 是一款基于 Tauri 构建的桌面应用，应用数据保存在
 
 OpenCode Zen、DeepSeek、阶跃星辰 StepFun、Command Code、Grok (xAI)、智谱 GLM、MiniMax、小米 MiMo、自定义 Provider。
 
-还可以把 Provider 插件 JSON 放入 `~/.ai-sub-switch/plugins/providers/` 来扩展自定义服务商。
+还可以把 Provider 插件 JSON 放入 `~/.providerdock/plugins/providers/` 来扩展自定义服务商。
 
 ### 工作原理
 
@@ -126,7 +126,7 @@ bun run dev
 
 ### 数据与隐私
 
-应用数据都保存在本机 `~/.ai-sub-switch/` 目录：
+应用数据都保存在本机 `~/.providerdock/` 目录：
 
 | 路径 | 说明 |
 | --- | --- |
@@ -190,7 +190,7 @@ src-tauri/              Rust 后端
 
 Manage model sources for all your AI coding agents in one place: route requests from OpenCode, Claude Code, Claude Desktop, Codex, omp, and Antigravity to your own model subscriptions and API keys.
 
-ProviderDock is a desktop application built with Tauri. Application data is stored locally in `~/.ai-sub-switch`.
+ProviderDock is a desktop application built with Tauri. Application data is stored locally in `~/.providerdock`.
 
 ### Features
 
@@ -218,7 +218,7 @@ ProviderDock is a desktop application built with Tauri. Application data is stor
 
 OpenCode Zen, DeepSeek, StepFun, Command Code, Grok (xAI), Zhipu GLM, MiniMax, Xiaomi MiMo, and Custom Provider.
 
-You can also add your own providers by dropping provider plugin JSON files into `~/.ai-sub-switch/plugins/providers/`.
+You can also add your own providers by dropping provider plugin JSON files into `~/.providerdock/plugins/providers/`.
 
 ### How it works
 
@@ -294,7 +294,7 @@ npm works too: `npm install`, `npm run tauri dev`, `npm run tauri build`.
 
 ### Data and privacy
 
-Application data is stored locally under `~/.ai-sub-switch/`:
+Application data is stored locally under `~/.providerdock/`:
 
 | Path | Description |
 | --- | --- |

@@ -559,7 +559,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
             </SettingRow>
             <SettingRow label="Provider 插件目录">
-              <Text code>~/.ai-sub-switch/plugins/providers/</Text>
+              <Text code>~/.providerdock/plugins/providers/</Text>
             </SettingRow>
             <SettingRow label="Skills 目录">
               <Text code>{settings.centralSkillsDir}</Text>

@@ -225,7 +225,7 @@ pub trait Provider: Send + Sync {
             }
 
             crate::logger::info(
-                "aisub.quota",
+                "providerdock.quota",
                 &format!(
                     "Quota request: sub={} ({}) provider={} method={} url={}",
                     sub.name,
@@ -241,7 +241,7 @@ pub trait Provider: Send + Sync {
             let body = resp.text().await.unwrap_or_default();
 
             crate::logger::info(
-                "aisub.quota",
+                "providerdock.quota",
                 &format!(
                     "Quota response: sub={} httpStatus={} body={}",
                     sub.name,

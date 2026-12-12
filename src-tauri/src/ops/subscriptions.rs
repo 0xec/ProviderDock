@@ -136,7 +136,7 @@ pub fn save_subscription(
     let mut final_toast = toast;
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription(&saved_sub) {
-            crate::logger::warn("aisub.db", &format!("保存订阅失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("保存订阅失败: {}", e));
             final_toast = format!("⚠ 保存订阅到磁盘失败: {}", e);
         }
     }
@@ -168,7 +168,7 @@ pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<Strin
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription_order(&ordered_ids) {
-            crate::logger::warn("aisub.db", &format!("保存订阅排序失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("保存订阅排序失败: {}", e));
             return Err(format!("保存订阅排序失败: {}", e));
         }
     }
@@ -189,7 +189,7 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription(&updated) {
-            crate::logger::warn("aisub.db", &format!("保存悬浮窗设置失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("保存悬浮窗设置失败: {}", e));
             return format!("⚠ 保存失败: {}", e);
         }
     }
@@ -227,11 +227,11 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.delete_subscription(sub_id) {
-            crate::logger::warn("aisub.db", &format!("删除订阅失败: {}", e));
+            crate::logger::warn("providerdock.db", &format!("删除订阅失败: {}", e));
         }
         for plan in &changed_plans {
             if let Err(e) = db.save_agent_plan(plan) {
-                crate::logger::warn("aisub.db", &format!("保存 Agent 绑定失败: {}", e));
+                crate::logger::warn("providerdock.db", &format!("保存 Agent 绑定失败: {}", e));
             }
         }
     }
@@ -444,7 +444,7 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
     if let Ok(db) = app.db.lock() {
         for plan in &changed_plans {
             if let Err(e) = db.save_agent_plan(plan) {
-                crate::logger::warn("aisub.db", &format!("保存 Agent 绑定失败: {}", e));
+                crate::logger::warn("providerdock.db", &format!("保存 Agent 绑定失败: {}", e));
             }
         }
     }
