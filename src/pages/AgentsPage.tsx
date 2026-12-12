@@ -41,17 +41,25 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
   const [rows, setRows] = useState<EnvRow[]>([{ key: "", value: "" }]);
   const [error, setError] = useState("");
   const skipAutoSave = useRef(true);
-  const envKey = JSON.stringify(agent.env ?? {});
+  const lastSavedKeyRef = useRef("");
+  const lastAgentIdRef = useRef("");
   const savedEnvKey = JSON.stringify(
     Object.entries(agent.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
   );
 
   useEffect(() => {
+    const agentChanged = lastAgentIdRef.current !== agent.id;
+    lastAgentIdRef.current = agent.id;
+    // Ignore reload echoes caused by our own auto-save so in-progress typing / new rows are preserved.
+    if (!agentChanged && savedEnvKey === lastSavedKeyRef.current) {
+      return;
+    }
+    lastSavedKeyRef.current = savedEnvKey;
     skipAutoSave.current = true;
     const entries = Object.entries(agent.env ?? {});
     setRows(entries.length ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }]);
     setError("");
-  }, [agent.id, envKey]);
+  }, [agent.id, savedEnvKey]);
 
   useEffect(() => {
     if (skipAutoSave.current) {
@@ -77,6 +85,7 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
         Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
       );
       if (nextEnvKey === savedEnvKey) return;
+      lastSavedKeyRef.current = nextEnvKey;
       setError("");
       run(() => api.saveAgentEnv(agent.id, env));
     }, 500);
@@ -142,7 +151,7 @@ export default function AgentsPage({
   onOpenPool: () => void;
   onOpenMcp: () => void;
 }) {
-  const { settings, agents, subscriptions, mcpServers, selectedAgentId, setSelectedAgentId, run } = useApp();
+  const { settings, agents, subscriptions, mcpServers, selectedAgentId, run } = useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
   const [preview, setPreview] = useState<string | null>(null);
@@ -168,11 +177,19 @@ export default function AgentsPage({
       ),
     [agents]
   );
-  const installedCount = useMemo(
-    () => agents.filter((a) => a.installed).length,
-    [agents]
+  // Sidebar list split: 已启用 (installed & enabled) / 未启用 (everything
+  // else), both kept in the sidebar's sort order so items move cleanly
+  // across the divider when an agent is toggled.
+  const enabledAgents = useMemo(
+    () => sorted.filter((a) => a.installed && a.enabled),
+    [sorted]
   );
-  const agent = agents.find((a) => a.id === selectedAgentId) ?? sorted[0] ?? agents[0];
+  const disabledAgents = useMemo(
+    () => sorted.filter((a) => !(a.installed && a.enabled)),
+    [sorted]
+  );
+  // No fallback: with nothing selected the content pane shows the empty state.
+  const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const enabled = agent?.enabled ?? false;
 
   const boundFor = (subId: string) =>
@@ -187,84 +204,52 @@ export default function AgentsPage({
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
       {sidebarOpen && (
-        <SurfaceCard
-          size="small"
-          variant="borderless"
+        <div
           style={{
             width: 236,
             height: "100%",
-            borderRadius: 0,
             overflow: "auto",
             flex: "0 0 auto",
-            border: "none",
             borderRight: `1px solid ${token.colorBorderSecondary}`,
             background: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
+            padding: "6px 4px",
           }}
-          styles={{ body: { padding: 6 } }}
-          title={`Agent (${installedCount}/${agents.length})`}
-          extra={<Text type="secondary" style={{ fontSize: 12 }}>多模型模式</Text>}
         >
-          <List
-            size="small"
-            dataSource={sorted}
-            split={false}
-            renderItem={(a) => {
-              const selected = a.id === agent?.id;
-              return (
-                <List.Item
-                  onClick={() => setSelectedAgentId(a.id)}
-                  style={{
-                    cursor: "pointer",
-                    padding: "6px 8px",
-                    marginBottom: 2,
-                    borderRadius: 6,
-                    background: selected ? token.colorPrimary : undefined,
-                  }}
-                >
-                  <Flex
-                    align="center"
-                    gap={10}
-                    style={{ width: "100%", minWidth: 0, opacity: a.installed && a.enabled ? 1 : 0.55 }}
+          {enabledAgents.length === 0 && disabledAgents.length === 0 ? (
+            <Text type="secondary" style={{ fontSize: 12, padding: "8px 10px", display: "block" }}>
+              暂无 Agent
+            </Text>
+          ) : (
+            <>
+              {enabledAgents.length > 0 && <AgentSidebarList agents={enabledAgents} />}
+              {enabledAgents.length > 0 && disabledAgents.length > 0 && (
+                <Flex align="center" gap={8} style={{ margin: "12px 8px" }}>
+                  <div
+                    style={{
+                      flex: 1,
+                      height: 1,
+                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
+                    }}
+                  />
+                  <Text
+                    type="secondary"
+                    style={{ fontSize: 11, lineHeight: 1, whiteSpace: "nowrap" }}
                   >
-                    <BrandAvatar
-                      name={a.id}
-                      glyph={a.glyph}
-                      color={selected ? "#FFFFFF" : "currentColor"}
-                      size={26}
-                    />
-                    <Flex vertical style={{ minWidth: 0, flex: 1 }}>
-                      <Text
-                        strong
-                        ellipsis
-                        style={{
-                          fontSize: 13,
-                          lineHeight: "18px",
-                          color: selected ? "#FFFFFF" : undefined,
-                        }}
-                      >
-                        {a.name}
-                      </Text>
-                      <Text
-                        ellipsis
-                        style={{
-                          fontSize: 11,
-                          lineHeight: "15px",
-                          color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
-                        }}
-                      >
-                        {!a.installed
-                          ? "未安装"
-                          : a.enabled
-                          ? `已启用 ${a.bindingCount} 个模型`
-                          : "未启用 · 默认配置"}
-                      </Text>
-                    </Flex>
-                  </Flex>
-                </List.Item>
-              );
-            }}
-          />
-        </SurfaceCard>
+                    未启用
+                  </Text>
+                  <div
+                    style={{
+                      flex: 1,
+                      height: 1,
+                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
+                    }}
+                  />
+                </Flex>
+              )}
+              {disabledAgents.length > 0 && <AgentSidebarList agents={disabledAgents} />}
+            </>
+          )}
+        </div>
       )}
 
       <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16, minWidth: 0 }}>
@@ -343,7 +328,7 @@ export default function AgentsPage({
                           rowRefs.current[index] = el;
                         }}
                         onMouseDown={(e) => {
-                          if (e.button !== 0 || agent.bindings.length < 2) return;
+                          if (!agent.enabled || e.button !== 0 || agent.bindings.length < 2) return;
                           if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
                           e.preventDefault();
                           const startY = e.clientY;
@@ -379,9 +364,9 @@ export default function AgentsPage({
                             }
                           };
 
-                          const finish = () => {
+                          const teardown = (commit: boolean) => {
                             window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", finish);
+                            window.removeEventListener("mouseup", onUp);
                             dragCleanup.current = null;
                             if (active) {
                               const from = dragFrom.current;
@@ -390,21 +375,22 @@ export default function AgentsPage({
                               setDragOverIdx(-1);
                               dragFrom.current = -1;
                               dragOver.current = -1;
-                              if (from >= 0 && to >= 0 && from !== to) {
+                              if (commit && from >= 0 && to >= 0 && from !== to) {
                                 run(() => api.moveModelBinding(agent.id, from, to));
                               }
                             }
                           };
+                          const onUp = () => teardown(true);
 
-                          dragCleanup.current = finish;
+                          dragCleanup.current = () => teardown(false);
                           window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", finish);
+                          window.addEventListener("mouseup", onUp);
                         }}
                         style={{
-                          cursor: draggingIdx >= 0 ? "grabbing" : "grab",
+                          cursor: !agent.enabled ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
                           userSelect: "none",
                           WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : 1,
+                          opacity: isDragging ? 0.45 : agent.enabled ? 1 : 0.6,
                           boxShadow: showTopLine
                             ? `inset 0 2px 0 0 ${token.colorPrimary}`
                             : showBottomLine
@@ -420,6 +406,7 @@ export default function AgentsPage({
                               <Button
                                 type="text"
                                 size="small"
+                                disabled={!agent.enabled}
                                 icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
                                 onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
                               />
@@ -429,6 +416,7 @@ export default function AgentsPage({
                               type="text"
                               size="small"
                               danger
+                              disabled={!agent.enabled}
                               icon={<CloseOutlined />}
                               onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
                             />,
@@ -437,7 +425,7 @@ export default function AgentsPage({
                           <Space size={6}>
                             <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
                             <Tag style={{ marginInlineEnd: 0 }}>{b.subName}</Tag>
-                            <Text code style={{ fontSize: 12 }}>{b.modelId}</Text>
+                            <Text style={{ fontSize: 12 }}>{b.modelDisplayName || b.modelId}</Text>
                             {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
                           </Space>
                         </List.Item>
@@ -544,6 +532,80 @@ export default function AgentsPage({
   );
 }
 
+function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
+  const { selectedAgentId, setSelectedAgentId } = useApp();
+  const { token } = antdTheme.useToken();
+  if (agents.length === 0) {
+    return (
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        暂无 Agent
+      </Text>
+    );
+  }
+  return (
+    <List
+      size="small"
+      dataSource={agents}
+      split={false}
+      renderItem={(a) => {
+        const selected = a.id === selectedAgentId;
+        return (
+          <List.Item
+            onClick={() => setSelectedAgentId(a.id)}
+            style={{
+              cursor: "pointer",
+              padding: "6px 8px",
+              margin: "3px 3px",
+              borderRadius: 8,
+              background: selected ? token.colorPrimary : undefined,
+            }}
+          >
+            <Flex
+              align="center"
+              gap={10}
+              style={{ width: "100%", minWidth: 0, opacity: a.installed && a.enabled ? 1 : 0.55 }}
+            >
+              <BrandAvatar
+                name={a.id}
+                glyph={a.glyph}
+                color={selected ? "#FFFFFF" : "currentColor"}
+                size={26}
+              />
+              <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                <Text
+                  strong
+                  ellipsis
+                  style={{
+                    fontSize: 13,
+                    lineHeight: "18px",
+                    color: selected ? "#FFFFFF" : undefined,
+                  }}
+                >
+                  {a.name}
+                </Text>
+                <Text
+                  ellipsis
+                  style={{
+                    fontSize: 11,
+                    lineHeight: "15px",
+                    color: selected ? "rgba(255,255,255,0.85)" : token.colorTextSecondary,
+                  }}
+                >
+                  {!a.installed
+                    ? "未安装"
+                    : a.enabled
+                    ? `已启用 ${a.bindingCount} 个模型`
+                    : "未启用 · 默认配置"}
+                </Text>
+              </Flex>
+            </Flex>
+          </List.Item>
+        );
+      }}
+    />
+  );
+}
+
 function SubRow({
   sub,
   bound,
@@ -560,11 +622,19 @@ function SubRow({
   const { token } = antdTheme.useToken();
   const total = sub.models.length;
 
+  const boundModelsText =
+    bound.length > 0
+      ? sub.models
+          .filter((m) => bound.includes(m.id))
+          .map((m) => m.displayName || m.id)
+          .join(" · ")
+      : "";
+
   const items = sub.models.map((m) => ({
     key: m.id,
     label: (
       <Checkbox checked={bound.includes(m.id)} onChange={() => onToggle(m.id)}>
-        <Text code>{m.id}</Text>
+        <Text>{m.displayName || m.id}</Text>
       </Checkbox>
     ),
   }));
@@ -573,23 +643,22 @@ function SubRow({
     <List.Item style={{ padding: "8px 0", opacity: disabled ? 0.5 : 1 }}>
       <Flex align="center" gap={12} wrap style={{ width: "100%" }}>
         <BrandAvatar name={sub.providerId} glyph={sub.glyph} color="currentColor" size={28} />
-        <Flex vertical style={{ minWidth: 160 }}>
+        <Flex vertical style={{ minWidth: 160, flex: 1, overflow: "hidden" }}>
           <Space size={6}>
             <Text strong>{sub.name}</Text>
             <Pill tone={bound.length > 0 ? "accent" : "neutral"}>
               {bound.length > 0 ? `${bound.length}/${total}` : `${total}`} 个模型
             </Pill>
           </Space>
-          <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-            {bound.length > 0
-              ? sub.models
-                  .filter((m) => bound.includes(m.id))
-                  .map((m) => m.id)
-                  .join(" · ")
-              : sub.isNoQuota
-              ? "自定义接口 · 尚未选择模型"
-              : `${sub.protocol} · 尚未选择模型`}
-          </Text>
+          <Tooltip title={bound.length > 0 ? boundModelsText : undefined}>
+            <Text type="secondary" style={{ fontSize: 12, display: "block", maxWidth: "100%" }} ellipsis>
+              {bound.length > 0
+                ? boundModelsText
+                : sub.isNoQuota
+                ? "自定义接口 · 尚未选择模型"
+                : `${sub.protocol} · 尚未选择模型`}
+            </Text>
+          </Tooltip>
         </Flex>
 
         <Flex align="center" gap={12} style={{ flex: 1, justifyContent: "flex-end" }}>

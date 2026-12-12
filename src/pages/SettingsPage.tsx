@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   Button,
+  Checkbox,
   ColorPicker,
   Flex,
   InputNumber,
@@ -8,6 +10,7 @@ import {
   List,
   Menu,
   Segmented,
+  Slider,
   Space,
   Switch,
   Tag,
@@ -17,7 +20,7 @@ import {
 import { HolderOutlined } from "@ant-design/icons";
 import { useApp } from "../store";
 import { api } from "../api";
-import { accentPalette, notifyThemeChanged } from "../theme";
+import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../ui";
 
 const { Sider, Content } = Layout;
@@ -68,10 +71,23 @@ function SettingRow({
 }
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
-  const { settings, agents, subscriptions, run, reload } = useApp();
+  const { settings, agents, subscriptions, run, reload, toast } = useApp();
   const { token } = theme.useToken();
-  const [category, setCategory] = useState(String(settings.settingsCategory ?? 1));
-  const [port, setPort] = useState(settings.gatewayPort ?? 18080);
+  const [category, setCategory] = useState("0");
+  const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
+  const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
+  const [appVersion, setAppVersion] = useState("");
+
+  useEffect(() => {
+    getVersion().then(setAppVersion).catch(() => setAppVersion(""));
+  }, []);
+
+
+  useEffect(() => {
+    if (settings.gatewayPort !== undefined) {
+      setPort(settings.gatewayPort);
+    }
+  }, [settings.gatewayPort]);
 
   // Drag-and-drop reorder state for widget subscription order (mirrors AgentsPage).
   const [draggingIdx, setDraggingIdx] = useState(-1);
@@ -89,8 +105,24 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     setOptimisticOrder(null);
   }, [settings.widgetSubOrder]);
 
+  // 小组件订阅勾选状态：widgetSubSelected 保存被取消勾选（排除）的 id 列表，空数组 = 全部选中
+  const excludedSubs = useMemo(
+    () => new Set(settings.widgetSubSelected ?? []),
+    [settings.widgetSubSelected]
+  );
+
+  const toggleWidgetSubSelected = async (id: string, checked: boolean) => {
+    const current = new Set(settings.widgetSubSelected ?? []);
+    if (checked) current.delete(id);
+    else current.add(id);
+    const nextIds = [...current];
+    const ok = await saveSetting("widgetSubSelected", JSON.stringify(nextIds));
+    if (!ok) return;
+  };
+
   const orderedWidgetSubs = useMemo(() => {
-    const visible = subscriptions.filter((s) => s.showInFloating !== false);
+    // 不查询额度（quotaMode=none）的供应商不会出现在小组件与悬浮窗中，列表里也不展示以免误会
+    const visible = subscriptions.filter((s) => s.showInFloating !== false && s.quotaMode !== "none");
     const order = optimisticOrder ?? settings.widgetSubOrder ?? [];
     if (order.length === 0) return visible;
     const orderMap = new Map(order.map((id, i) => [id, i]));
@@ -105,14 +137,27 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     next.splice(to, 0, moved);
     const nextIds = next.map((s) => s.id);
     setOptimisticOrder(nextIds);
-    await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+    const ok = await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+    if (!ok) {
+      setOptimisticOrder(null);
+    }
   };
 
-  const saveSetting = async (key: string, value: string) => {
-    await api.setSetting(key, value);
-    await reload();
-    if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
-      notifyThemeChanged();
+  const saveSetting = async (key: string, value: string, successMsg?: string): Promise<boolean> => {
+    try {
+      const msg = await api.setSetting(key, value);
+      toast(msg || successMsg || "✓ 设置已保存");
+      await reload();
+      if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
+        notifyThemeChanged();
+      }
+      if (key === "winWidgetMode") {
+        notifyWidgetModeChanged();
+      }
+      return !msg || !msg.startsWith("⚠");
+    } catch (e) {
+      toast(`⚠ 保存设置失败: ${String(e)}`);
+      return false;
     }
   };
 
@@ -130,6 +175,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               <Switch
                 checked={settings.launchAtLogin}
                 onChange={(v) => saveSetting("launchAtLogin", String(v))}
+              />
+            </SettingRow>
+            <SettingRow
+              label="静默启动"
+              description="启动时不显示主窗口，仅在菜单栏保留图标"
+            >
+              <Switch
+                checked={settings.silentStart}
+                onChange={(v) => saveSetting("silentStart", String(v))}
               />
             </SettingRow>
             <SettingRow
@@ -176,14 +230,27 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             </SettingRow>
             <SettingRow label="全局强调色">
               <Space>
-                {accentPalette().map((c) => (
-                  <ColorPicker
-                    key={c}
-                    value={c}
-                    size="small"
-                    onChangeComplete={() => saveSetting("customAccent", c)}
-                  />
-                ))}
+                {accentPalette().map((c) => {
+                  const active = (settings.customAccent || "").toLowerCase() === c.toLowerCase();
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`强调色 ${c}`}
+                      onClick={() => saveSetting("customAccent", c)}
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 6,
+                        background: c,
+                        border: active ? `2px solid ${token.colorText}` : `1px solid ${token.colorBorder}`,
+                        cursor: "pointer",
+                        padding: 0,
+                        boxShadow: active ? `0 0 0 2px ${token.colorBgContainer} inset` : undefined,
+                      }}
+                    />
+                  );
+                })}
                 <ColorPicker
                   value={settings.customAccent || undefined}
                   onChangeComplete={(c) => saveSetting("customAccent", c.toHexString())}
@@ -227,29 +294,35 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 <InputNumber
                   min={1024}
                   max={65535}
+                  precision={0}
                   value={port}
-                  onChange={(v) => setPort(Number(v))}
+                  onChange={(v) => setPort(typeof v === "number" && Number.isFinite(v) ? v : null)}
                 />
-                <Button onClick={() => run(() => api.setGatewayPort(port))}>保存端口</Button>
+                <Button
+                  onClick={() => {
+                    if (port === null || !Number.isInteger(port) || port < 1024 || port > 65535) {
+                      toast("⚠ 端口需为 1024–65535 之间的整数");
+                      return;
+                    }
+                    run(() => api.setGatewayPort(port));
+                  }}
+                >
+                  保存端口
+                </Button>
               </Space>
             </SettingRow>
-            <SettingRow label="随应用自动启动">
+            <SettingRow label="开启本地路由网关">
               <Switch
                 checked={settings.gatewayAutoStart}
                 onChange={(v) => saveSetting("gatewayAutoStart", String(v))}
               />
             </SettingRow>
             <SettingRow label="当前状态" last>
-              <Space>
-                <Text type={settings.gatewayRunning ? "success" : "secondary"}>
-                  {settings.gatewayRunning
-                    ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
-                    : "未启动"}
-                </Text>
-                <Button size="small" onClick={() => run(() => api.gatewayToggle())}>
-                  {settings.gatewayRunning ? "停止" : "启动"}
-                </Button>
-              </Space>
+              <Text type={settings.gatewayAutoStart ? "success" : "secondary"}>
+                {settings.gatewayAutoStart
+                  ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
+                  : "未启动"}
+              </Text>
             </SettingRow>
           </>
         );
@@ -286,13 +359,58 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Title level={4} style={{ marginTop: 0 }}>桌面伴侣</Title>
             <Paragraph type="secondary">配置 macOS 小组件与桌面悬浮窗的展示顺序及样式。</Paragraph>
             <SettingRow
+              label="显示悬浮窗"
+              description="显示或隐藏「AI 额度总览」悬浮窗（与顶部悬浮窗总览按钮等效）"
+            >
+              <Switch
+                checked={settings.floatVisible}
+                onChange={(v) => saveSetting("floatVisible", String(v))}
+              />
+            </SettingRow>
+            <SettingRow
+              label="悬浮窗透明度"
+              description="调整「AI 额度总览」悬浮窗的整体不透明度"
+            >
+              <Flex align="center" gap={8} style={{ width: 220 }}>
+                <Slider
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={Math.round(floatOpacity * 100)}
+                  tooltip={{ formatter: (v) => `${v}%` }}
+                  onChange={(v) => {
+                    // 拖动过程中只实时更新预览，不弹提示（避免每个刻度都 toast）
+                    const opacity = v / 100;
+                    setFloatOpacity(opacity);
+                    void api.setFloatingOpacity(opacity);
+                  }}
+                  onAfterChange={(v) => {
+                    // 鼠标松开后才持久化并提示一次
+                    void saveSetting("floatOpacity", String(v / 100), `✓ 悬浮窗透明度已设为 ${v}%`);
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Text type="secondary" style={{ fontSize: 12, width: 38, textAlign: "right" }}>
+                  {Math.round(floatOpacity * 100)}%
+                </Text>
+              </Flex>
+            </SettingRow>
+            <SettingRow
               label="macOS 小组件单条进度条"
               description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"
               last
             >
               <Segmented
                 value={settings.widgetBarWidthStyle}
-                onChange={(v) => saveSetting("widgetBarWidthStyle", String(v))}
+                onChange={(v) =>
+                  saveSetting(
+                    "widgetBarWidthStyle",
+                    String(v),
+                    v === "halfWidth"
+                      ? "✓ 小组件单条进度条已设为固定半宽"
+                      : "✓ 小组件单条进度条已设为横向拉满"
+                  )
+                }
                 options={[
                   { label: "横向拉满", value: "fullWidth" },
                   { label: "固定半宽", value: "halfWidth" },
@@ -330,6 +448,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                         onMouseDown={(e) => {
                           if (e.button !== 0 || orderedWidgetSubs.length < 2) return;
                           e.preventDefault();
+                          dragCleanup.current?.();
                           const startY = e.clientY;
                           let active = false;
                           const count = orderedWidgetSubs.length;
@@ -362,9 +481,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                             }
                           };
 
-                          const finish = () => {
+                          const teardown = (commit: boolean) => {
                             window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", finish);
+                            window.removeEventListener("mouseup", onUp);
                             dragCleanup.current = null;
                             if (active) {
                               const from = dragFrom.current;
@@ -373,21 +492,22 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                               setDragOverIdx(-1);
                               dragFrom.current = -1;
                               dragOver.current = -1;
-                              if (from >= 0 && to >= 0 && from !== to) {
+                              if (commit && from >= 0 && to >= 0 && from !== to) {
                                 void moveWidgetSub(from, to);
                               }
                             }
                           };
+                          const onUp = () => teardown(true);
 
-                          dragCleanup.current = finish;
+                          dragCleanup.current = () => teardown(false);
                           window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", finish);
+                          window.addEventListener("mouseup", onUp);
                         }}
                         style={{
                           cursor: draggingIdx >= 0 ? "grabbing" : "grab",
                           userSelect: "none",
                           WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : 1,
+                          opacity: excludedSubs.has(s.id) ? 0.5 : isDragging ? 0.45 : 1,
                           boxShadow: showTopLine
                             ? `inset 0 2px 0 0 ${token.colorPrimary}`
                             : showBottomLine
@@ -405,11 +525,17 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                           }
                         >
                           <Space size={8}>
+                            <span onMouseDown={(e) => e.stopPropagation()}>
+                              <Checkbox
+                                checked={!excludedSubs.has(s.id)}
+                                onChange={(e) => void toggleWidgetSubSelected(s.id, e.target.checked)}
+                              />
+                            </span>
                             <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
                             <Text>{s.name}</Text>
                             <Tag style={{ marginInlineEnd: 0 }}>{s.providerId}</Tag>
                             <Tag color="default" style={{ marginInlineEnd: 0 }}>
-                              {s.quotaMode === "balance" ? "余额" : "窗口"}
+                              {s.quotaMode === "balance" ? "余额" : s.quotaMode === "none" ? "无额度" : "窗口"}
                             </Tag>
                           </Space>
                         </List.Item>
@@ -418,6 +544,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   }}
                 />
               )}
+              <Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 8 }}>
+                提示：取消勾选的供应商不会出现在 AI 额度总览与小组件中；配置为「不查询额度」的供应商不会在此列表中显示。
+              </Text>
             </SurfaceCard>
           </>
         );
@@ -427,7 +556,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Title level={4} style={{ marginTop: 0 }}>插件与关于</Title>
             <Paragraph type="secondary">查看已加载的 Agent 适配器、Provider 插件与扩展目录。</Paragraph>
             <SettingRow label="版本">
-              <Text type="secondary">ProviderDock v0.2.0</Text>
+              <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
             </SettingRow>
             <SettingRow label="Provider 插件目录">
               <Text code>~/.ai-sub-switch/plugins/providers/</Text>
@@ -457,7 +586,6 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             selectedKeys={[category]}
             onClick={({ key }) => {
               setCategory(key);
-              saveSetting("settingsCategory", key);
             }}
             items={CATEGORIES}
             style={{ borderInlineEnd: "none", background: "transparent" }}
@@ -465,7 +593,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         </Sider>
       )}
       <Content style={{ overflow: "auto", padding: "20px 28px" }}>
-        <div style={{ maxWidth: 720 }}>{body()}</div>
+        <div>{body()}</div>
       </Content>
     </Layout>
   );

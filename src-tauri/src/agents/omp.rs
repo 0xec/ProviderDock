@@ -52,10 +52,17 @@ fn append_omp_model(
 fn replace_yaml_default(text: &str, new_default: &str) -> String {
     let mut out = String::new();
     let mut replaced = false;
+    let mut in_model_section = false;
     for line in text.split('\n') {
         let trimmed = line.trim_start();
-        if !replaced && trimmed.starts_with("default:") {
-            let indent = &line[..line.len() - trimmed.len()];
+        let indent_len = line.len() - trimmed.len();
+        if indent_len == 0 && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            in_model_section = trimmed.starts_with("modelRoles:")
+                || trimmed.starts_with("defaultModels:")
+                || trimmed.starts_with("models:");
+        }
+        if !replaced && in_model_section && indent_len > 0 && trimmed.starts_with("default:") {
+            let indent = &line[..indent_len];
             out.push_str(indent);
             out.push_str(new_default.trim_start());
             replaced = true;
@@ -68,6 +75,38 @@ fn replace_yaml_default(text: &str, new_default: &str) -> String {
         out.pop();
     }
     out
+}
+
+fn preserve_foreign_omp_providers(
+    existing_text: &str,
+    managed_keys: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut kept = vec![];
+    let mut in_providers = false;
+    let mut skip_current = false;
+    for ln in existing_text.split('\n') {
+        let trimmed = ln.trim();
+        let indent = ln.len() - ln.trim_start().len();
+        if indent == 0 && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            in_providers = trimmed == "providers:";
+            skip_current = false;
+            continue;
+        }
+        if !in_providers {
+            continue;
+        }
+        if indent == 2 && trimmed.ends_with(':') && !trimmed.starts_with('-') {
+            let key = trimmed.trim_end_matches(':').trim().trim_matches('"');
+            skip_current = key == "ai-sub-switch" || managed_keys.contains(key);
+        }
+        if !skip_current && (!kept.is_empty() || !trimmed.is_empty()) {
+            kept.push(ln.to_string());
+        }
+    }
+    while kept.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        kept.pop();
+    }
+    kept
 }
 
 impl Agent for OmpAgent {
@@ -100,22 +139,39 @@ impl Agent for OmpAgent {
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
-        let resolve_api = |sub: Option<&SubscriptionAccount>| -> &'static str {
+        let ordered = ctx.ordered();
+        let resolve_proto = |sub: Option<&SubscriptionAccount>| -> WireProtocol {
             match sub {
-                None => WireProtocol::OpenAiChat.config_key(),
+                None => WireProtocol::OpenAiChat,
                 Some(s) => {
-                    let p = s.protocol.to_lowercase();
-                    if p.contains("responses") {
-                        WireProtocol::OpenAiResponses.config_key()
-                    } else if p.contains("anthropic") && !p.contains("openai") {
-                        WireProtocol::Anthropic.config_key()
+                    if let Some(prov) = crate::providers::registry().get(&s.provider_id) {
+                        prov.resolve_upstream_protocol(s, WireProtocol::OpenAiChat, "")
+                    } else if !s.protocol.contains('/') {
+                        WireProtocol::from_label(&s.protocol).unwrap_or(WireProtocol::OpenAiChat)
                     } else {
-                        WireProtocol::OpenAiChat.config_key()
+                        WireProtocol::OpenAiChat
                     }
                 }
             }
         };
+        let mut managed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        managed_keys.insert("ai-sub-switch".into());
+        for b in &ordered {
+            managed_keys.insert(b.sub_id.clone());
+        }
+        let existing_path = expand_home("~/.omp/agent/models.yml");
+        let foreign_lines = if existing_path.exists() {
+            fs::read_to_string(&existing_path)
+                .map(|t| preserve_foreign_omp_providers(&t, &managed_keys))
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
+
         let mut lines: Vec<String> = vec!["providers:".into()];
+        if !foreign_lines.is_empty() {
+            lines.extend(foreign_lines);
+        }
         if plan.route_mode == "proxy" {
             lines.push("  ai-sub-switch:".into());
             lines.push("    api: openai-completions".into());
@@ -125,18 +181,18 @@ impl Agent for OmpAgent {
             ));
             lines.push("    apiKey: \"local-gateway-token\"".into());
             lines.push("    models:".into());
-            for b in &plan.bindings {
+            for b in &ordered {
                 let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
                 let label = match sub {
-                    Some(s) => format!("{} ({})", b.model_id, s.name),
+                    // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
+                    Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
                     None => b.model_id.clone(),
                 };
-                let api = match sub {
-                    Some(s) if s.protocol.to_lowercase().contains("responses") => {
-                        "openai-responses"
-                    }
-                    _ => "",
+                let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
+                    "openai-responses"
+                } else {
+                    ""
                 };
                 append_omp_model(&mut lines, &b.model_id, &label, spec, api);
             }
@@ -144,7 +200,7 @@ impl Agent for OmpAgent {
             let mut order: Vec<String> = vec![];
             let mut grouped: std::collections::HashMap<String, Vec<AgentBinding>> =
                 std::collections::HashMap::new();
-            for b in &plan.bindings {
+            for b in &ordered {
                 if !grouped.contains_key(&b.sub_id) {
                     order.push(b.sub_id.clone());
                 }
@@ -155,10 +211,9 @@ impl Agent for OmpAgent {
                     Some(s) => s,
                     None => continue,
                 };
-                let sub_proto =
-                    WireProtocol::from_label(&sub.protocol).unwrap_or(WireProtocol::OpenAiChat);
+                let sub_proto = resolve_proto(Some(sub));
                 lines.push(format!("  {}:", sub.id));
-                lines.push(format!("    api: {}", resolve_api(Some(sub))));
+                lines.push(format!("    api: {}", sub_proto.config_key()));
                 lines.push(format!(
                     "    baseUrl: \"{}\"",
                     crate::agents::endpoint_for_sub(sub, sub_proto)
@@ -216,13 +271,14 @@ impl Agent for OmpAgent {
 
     fn restore(&self) -> Result<(), String> {
         restore_backup_if_exists("omp_cfg", "~/.omp/agent/config.yml")?;
-        restore_backup_if_exists("omp_mcp", "~/.omp/agent/mcp.json")?;
+        remove_owned_mcp_entries("omp", "~/.omp/agent/mcp.json", "mcpServers")?;
         restore_backup_if_exists("omp_prompt", "~/.omp/agent/SYSTEM.md")?;
         restore_backup("omp", "~/.omp/agent/models.yml")
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        merge_json_mcp_and_write("omp", "~/.omp/agent/mcp.json", "mcpServers", servers, false)
+        // Preserving merge: the omp app's own UI may add entries to this file.
+        merge_json_mcp_and_write_preserving("omp", "~/.omp/agent/mcp.json", "mcpServers", servers, false)
     }
 
     fn scan_mcp(&self) -> Vec<Value> {

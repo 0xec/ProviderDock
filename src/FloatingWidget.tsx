@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { App as AntApp, Button, ConfigProvider, Flex, Space, Tooltip, Typography } from "antd";
 import {
   ReloadOutlined,
@@ -31,13 +31,13 @@ function shortWindowTag(label: string): string {
 
 function useSnapshot() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       setSnap(await api.snapshot());
     } catch {
       /* ignore */
     }
-  };
+  }, []);
   useEffect(() => {
     load();
     const t = window.setInterval(load, 15000);
@@ -66,7 +66,7 @@ function useSnapshot() {
       unlistenUsage?.();
       unlistenSubs?.();
     };
-  }, []);
+  }, [load]);
   return { snap, reload: load };
 }
 
@@ -75,12 +75,32 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const [mini, setMini] = useState(false);
   const [ready, setReady] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
-  const win = getCurrentWindow();
+  const [opacity, setOpacity] = useState(1);
+  const win = useMemo(() => getCurrentWindow(), []);
+
+  // Apply opacity changes broadcast by the backend immediately.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<number>("float-opacity-changed", (e) => {
+      setOpacity(Math.min(1, Math.max(0.2, e.payload)));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!snap) return;
     setAlwaysOnTop(snap.settings.floatAlwaysOnTop !== "0" && snap.settings.floatAlwaysOnTop !== "false");
-  }, [snap?.settings.floatAlwaysOnTop]);
+    setOpacity(Math.min(1, Math.max(0.2, snap.settings.floatOpacity ?? 1)));
+  }, [snap?.settings.floatAlwaysOnTop, snap?.settings.floatOpacity]);
 
   // Adopt the configured default shape (0 = expanded card, 1 = edge pill).
   useEffect(() => {
@@ -91,19 +111,41 @@ function WidgetBody({ dark }: { dark: boolean }) {
     };
     apply();
     window.addEventListener(WIDGET_MODE_EVENT, apply);
-    return () => window.removeEventListener(WIDGET_MODE_EVENT, apply);
-  }, [snap?.settings.winWidgetMode]);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen(WIDGET_MODE_EVENT, () => {
+      if (!disposed) reload();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    // Also listen for float-widget-changed to sync visibility
+    listen("float-widget-changed", () => {
+      if (!disposed) reload();
+    });
+    return () => {
+      disposed = true;
+      window.removeEventListener(WIDGET_MODE_EVENT, apply);
+      unlisten?.();
+    };
+  }, [snap?.settings.winWidgetMode, reload]);
 
   const allSubs = snap?.subscriptions ?? [];
   const widgetSubOrder = snap?.settings.widgetSubOrder ?? [];
+  const excludedSubs = useMemo(
+    () => new Set(snap?.settings.widgetSubSelected ?? []),
+    [snap?.settings.widgetSubSelected]
+  );
   const visibleSubs = useMemo(() => {
-    const filtered = allSubs.filter((s) => s.showInFloating !== false);
+    const filtered = allSubs.filter((s) => s.showInFloating !== false && !excludedSubs.has(s.id));
     if (widgetSubOrder.length === 0) return filtered;
     const orderMap = new Map(widgetSubOrder.map((id, i) => [id, i]));
     return [...filtered].sort(
       (a, b) => (orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER)
     );
-  }, [allSubs, widgetSubOrder]);
+  }, [allSubs, widgetSubOrder, excludedSubs]);
   const subs = useMemo(() => visibleSubs.slice(0, 6), [visibleSubs]);
 
   // Keep the frameless window sized to whichever shape is showing.
@@ -128,8 +170,12 @@ function WidgetBody({ dark }: { dark: boolean }) {
   }, [subs]);
 
   const refreshAll = async () => {
-    await api.refreshAllQuotas();
-    await reload();
+    try {
+      await api.refreshAllQuotas();
+      await reload();
+    } catch (e) {
+      console.error("Failed to refresh quotas:", e);
+    }
   };
 
   const toggleAlwaysOnTop = async () => {
@@ -142,7 +188,14 @@ function WidgetBody({ dark }: { dark: boolean }) {
     }
   };
 
-  const surfaceBg = dark ? "rgba(24, 24, 26, 0.56)" : "rgba(248, 248, 250, 0.72)";
+  // The tint rides on top of the native backdrop installed by the backend
+  // (window.rs float_backdrop): below 100% the frosted NSVisualEffectView
+  // shows through this translucent layer; at 100% the backend swaps in an
+  // opaque solid layer and this alpha-1.0 tint makes the surface fully
+  // opaque too.
+  const surfaceBg = dark
+    ? `rgba(19, 19, 21, ${opacity.toFixed(3)})`
+    : `rgba(248, 248, 250, ${opacity.toFixed(3)})`;
   const surfaceBorder = dark ? "1px solid rgba(255, 255, 255, 0.14)" : "1px solid rgba(0, 0, 0, 0.08)";
   const textPrimary = dark ? "rgba(255, 255, 255, 0.92)" : "rgba(0, 0, 0, 0.88)";
   const textMuted = dark ? "rgba(255, 255, 255, 0.55)" : "rgba(0, 0, 0, 0.52)";
@@ -157,8 +210,6 @@ function WidgetBody({ dark }: { dark: boolean }) {
           height: "100%",
           borderRadius: 999,
           background: surfaceBg,
-          backdropFilter: "blur(24px)",
-          WebkitBackdropFilter: "blur(24px)",
           border: surfaceBorder,
           padding: "0 14px",
           cursor: "move",
@@ -188,8 +239,6 @@ function WidgetBody({ dark }: { dark: boolean }) {
         height: "100%",
         borderRadius: 18,
         background: surfaceBg,
-        backdropFilter: "blur(28px) saturate(160%)",
-        WebkitBackdropFilter: "blur(28px) saturate(160%)",
         border: surfaceBorder,
         boxShadow: "0 10px 28px rgba(0, 0, 0, 0.28)",
         display: "flex",
@@ -248,7 +297,15 @@ function WidgetBody({ dark }: { dark: boolean }) {
               type="text"
               size="small"
               icon={<CloseOutlined style={{ color: textMuted }} />}
-              onClick={() => win.hide()}
+              onClick={async () => {
+                await win.hide();
+                // Sync with floatVisible setting so settings page toggle updates
+                try {
+                  await api.setSetting("floatVisible", "false");
+                } catch {
+                  // Ignore errors
+                }
+              }}
             />
           </Tooltip>
         </Space>
@@ -418,8 +475,26 @@ function SubRow({
 }
 
 export default function FloatingWidget() {
-  const { config, settings } = useThemeSettings();
+  const { config, settings, refresh } = useThemeSettings();
   const dark = isDarkMode(settings);
+
+  // The float widget is a separate webview: it never receives the main
+  // window's local THEME_EVENT, so listen to the backend broadcast instead.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen("theme-changed", () => refresh())
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refresh]);
+
   return (
     <ConfigProvider locale={zhCN} theme={config}>
       <AntApp style={{ height: "100%" }}>

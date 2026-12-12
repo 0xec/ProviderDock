@@ -437,10 +437,206 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
         cd.as_ref(),
         "claude-desktop",
         "claude-sonnet-4-5[1m]",
+        None,
+        None,
+        0,
     );
     assert!(route.found);
     assert_eq!(route.model_id, "deepseek-chat");
     assert_eq!(route.provider.unwrap().id(), "deepseek");
+    assert!(!route.session_redirected);
+}
+
+#[test]
+fn session_lock_redirects_background_model_to_locked_binding() {
+    use crate::gateway::session_lock::SessionModelLock;
+    let sub_a = SubscriptionAccount {
+        id: "sub_a".into(),
+        provider_id: "deepseek".into(),
+        name: "A".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_b".into(),
+        provider_id: "glm".into(),
+        name: "B".into(),
+        endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
+        models: vec![ModelSpec::new("hy4-flash", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
+            AgentBinding { sub_id: "sub_b".into(), model_id: "hy4-flash".into() },
+        ],
+        default_binding: AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
+        env: Default::default(),
+    };
+    let ag = agents::registry().get("antigravity").unwrap();
+    let mut lock = SessionModelLock::default();
+
+    // 会话首条请求（主对话，model-a）：锁定 model-a。
+    let r1 = resolve_route(
+        &[sub_a.clone(), sub_b.clone()],
+        &[plan.clone()],
+        ag.as_ref(),
+        "antigravity",
+        "model-a",
+        Some(&mut lock),
+        Some("ses_x"),
+        1000,
+    );
+    assert!(r1.found && !r1.session_redirected);
+    assert_eq!(r1.model_id, "model-a");
+
+    // 同会话第二条请求携带 hy4-flash（后台征用）：改道回锁定的 model-a。
+    let r2 = resolve_route(
+        &[sub_a.clone(), sub_b.clone()],
+        &[plan.clone()],
+        ag.as_ref(),
+        "antigravity",
+        "hy4-flash",
+        Some(&mut lock),
+        Some("ses_x"),
+        1001,
+    );
+    assert!(r2.found && r2.session_redirected);
+    assert_eq!(r2.model_id, "model-a");
+    assert_eq!(r2.original_model, "hy4-flash");
+    assert_eq!(r2.sub.unwrap().id, "sub_a");
+
+    // 新会话（后台通道独立会话）首条 hy4-flash：正常按绑定解析，不改道。
+    let r3 = resolve_route(
+        &[sub_a, sub_b],
+        &[plan],
+        ag.as_ref(),
+        "antigravity",
+        "hy4-flash",
+        Some(&mut lock),
+        Some("ses_y"),
+        1002,
+    );
+    assert!(r3.found && !r3.session_redirected);
+    assert_eq!(r3.model_id, "hy4-flash");
+    assert_eq!(r3.sub.unwrap().id, "sub_b");
+}
+
+#[test]
+fn claude_desktop_preview_emits_effort_and_behaves_as() {
+    // 静态 inferenceModels 条目需带 behavesAs（别名映射）与 maxEffort（档位数组），
+    // 否则 Claude Desktop 选择器不显示 Effort 控件。
+    let sub = SubscriptionAccount {
+        id: "sub_ds".into(),
+        provider_id: "deepseek".into(),
+        name: "DS".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        models: vec![ModelSpec::new(
+            "deepseek-chat",
+            1000,
+            8,
+            &["text"],
+            &["low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_ds".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_ds".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &[sub],
+    };
+    let text = cd.preview_config(&ctx);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let m = v["inferenceModels"][0].clone();
+    assert_eq!(m["name"], "claude-sonnet-4-5");
+    // 别名映射到目录里带 effort 档位的模型（4-6 世代），而非无档位的 4-5。
+    assert_eq!(m["behavesAs"], "claude-sonnet-4-6");
+    // Desktop 的条目 schema 里 maxEffort 只接受单个枚举值，写数组会触发
+    // "maxEffort dropped: not an accepted value" 警告；档位经 behavesAs 目录继承，
+    // 全局默认档位写顶层 defaultModelEffort。
+    assert!(m.get("maxEffort").is_none(), "entry maxEffort must stay absent: {:?}", m);
+    // 上游窗口 1000K：声明 1M 让别名跑满；prefer1m 让单条目直接用它，
+    // 否则桌面端只多出一个名字带 1M 的次级条目，得用户手动选。
+    assert_eq!(m["supports1m"], json!(true));
+    assert_eq!(m["prefer1m"], json!(true));
+    assert_eq!(v["defaultModelEffort"], json!("max"));
+}
+
+#[test]
+fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
+    // supports1m 是纯承诺：Desktop 照此发请求，上游接不住就会在长对话中途失败，
+    // 所以只在订阅目录里的模型窗口够大时声明。
+    let sub = SubscriptionAccount {
+        id: "sub_ctx".into(),
+        provider_id: "glm".into(),
+        name: "GLM".into(),
+        endpoint: "https://open.bigmodel.cn/api/anthropic".into(),
+        models: vec![
+            ModelSpec::new("big-model", 999, 32, &["text"], &[]),
+            ModelSpec::new("small-model", 200, 32, &["text"], &[]),
+        ],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_ctx".into(),
+                model_id: "big-model".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_ctx".into(),
+                model_id: "small-model".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_ctx".into(),
+            model_id: "small-model".into(),
+        },
+        env: Default::default(),
+    };
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &[sub],
+    };
+    let v: Value = serde_json::from_str(&cd.preview_config(&ctx)).unwrap();
+    let entries = v["inferenceModels"].as_array().unwrap().clone();
+    let big = entries
+        .iter()
+        .find(|m| m["name"] == "claude-sonnet-4-5")
+        .expect("first binding");
+    assert_eq!(big["supports1m"], json!(true));
+    assert_eq!(big["prefer1m"], json!(true));
+    let small = entries
+        .iter()
+        .find(|m| m["name"] == "claude-opus-4-5")
+        .expect("second binding");
+    assert!(small.get("supports1m").is_none(), "got: {:?}", small);
+    assert!(small.get("prefer1m").is_none(), "got: {:?}", small);
 }
 
 // =========================================================================
@@ -723,6 +919,90 @@ fn vendor_cost_extraction_works_through_protocol_usage_parser() {
     assert_eq!(usage.input_tokens, 1000);
     assert_eq!(usage.output_tokens, 500);
     assert!((usage.upstream_cost - 0.1234).abs() < 1e-6);
+}
+
+#[test]
+fn context_report_sizes_a_call_against_the_window() {
+    use crate::protocol::ir::context_report;
+
+    // 37k prompt + 14k out of a 200k window, measured the way the log reads it.
+    assert_eq!(
+        context_report(37_000, 14_000, 200).as_deref(),
+        Some("used=51000/200000 (26%) left=149000")
+    );
+    // Unknown window (no model resolved) and empty usage stay out of the log.
+    assert_eq!(context_report(37_000, 14_000, 0), None);
+    assert_eq!(context_report(0, 0, 200), None);
+    // A call that overran the window still reads, clamped at 100%.
+    assert_eq!(
+        context_report(210_000, 5_000, 200).as_deref(),
+        Some("used=215000/200000 (100%) left=0")
+    );
+}
+
+#[test]
+fn gateway_effort_log_compares_incoming_and_outgoing_bodies() {
+    use crate::protocol::ir::{effort_round, read_incoming, read_outgoing, EffortRound};
+    use serde_json::json;
+
+    let level_of = |v: &Value| read_incoming(v).level;
+
+    // An ordinary request: nothing to explain, so no extra log line for it.
+    assert!(level_of(&json!({"model": "m1"})).is_none());
+
+    // "In" reads each vendor's spelling: Responses `reasoning.effort`, Chat `reasoning_effort`,and
+    // Anthropic `thinking.budget_tokens` (bucketed); an explicit off reads as no effort.
+    assert_eq!(level_of(&json!({"reasoning": {"effort": "high"}})).as_deref(), Some("high"));
+    assert_eq!(
+        level_of(&json!({"reasoning_effort": "medium"})).as_deref(),
+        Some("medium")
+    );
+    assert!(level_of(&json!({"reasoning_effort": "none"})).is_none());
+    assert_eq!(
+        level_of(&json!({"thinking": {"type": "enabled", "budget_tokens": 16384}})).as_deref(),
+        Some("high(16384tok)")
+    );
+    assert_eq!(
+        level_of(&json!({"thinking": {"type": "adaptive"}})).as_deref(),
+        Some("adaptive")
+    );
+    assert!(level_of(&json!({"thinking": {"type": "disabled"}})).is_none());
+
+    // "Out" reads the body actually dispatched: a Chat `reasoning_effort` becomes an Anthropic
+    // budget once the IR re-encodes it.
+    let anth_out = read_outgoing(
+        &codec_for(WireProtocol::Anthropic)
+            .encode_request(
+                &codec_for(WireProtocol::OpenAiChat)
+                    .decode_request(&json!({
+                        "model": "m1", "reasoning_effort": "medium",
+                        "messages": [{"role": "user", "content": "hi"}]
+                    }))
+                    .unwrap(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(anth_out.level.as_deref(), Some("medium(8192tok)"));
+
+    // Passthrough keeps the client's spelling, so in/out compare equal.
+    assert_eq!(
+        effort_round(
+            &read_incoming(&json!({"reasoning_effort": "high"})),
+            &read_incoming(&json!({"reasoning_effort": "high"}))
+        ),
+        EffortRound::Same
+    );
+
+    // The client asked and the upstream request carries none → dropped (logged as WARN).
+    let no_thinking_out = read_outgoing(&json!({"model": "m1"}));
+    assert!(no_thinking_out.level.is_none());
+    assert_eq!(
+        effort_round(
+            &read_incoming(&json!({"reasoning_effort": "high"})),
+            &no_thinking_out
+        ),
+        EffortRound::Dropped
+    );
 }
 
 // =========================================================================
@@ -1014,6 +1294,86 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
     assert!(resp_text.contains("Lossless!"));
 }
 
+#[tokio::test]
+async fn gateway_antigravity_openai_stream_with_image_to_openai_chat() {
+    let upstream_sse = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"It is a red square.\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-1\",\"model\":\"Qwen-Next\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "text/event-stream", upstream_sse.to_string()).await;
+
+    let sub = SubscriptionAccount {
+        id: "custom_test".into(),
+        provider_id: "custom".into(),
+        name: "Funde".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new("Qwen-Next", 200, 16, &["text", "image"], &[])],
+        ..Default::default()
+    };
+
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "custom_test".into(),
+            model_id: "Qwen-Next".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "custom_test".into(),
+            model_id: "Qwen-Next".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // Simulate a clipboard screenshot: a local file carried as a file:// image_url reference,
+    // which the gateway must hydrate into an inline data URI before forwarding.
+    let img_path = std::env::temp_dir().join(format!("antigravity-shot-{}.png", std::process::id()));
+    std::fs::write(&img_path, [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let img_url = format!("file://{}", img_path.to_string_lossy());
+
+    let body = json!({
+        "model": "Qwen-Next",
+        "stream": true,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {"type": "image_url", "image_url": {"url": img_url}}
+            ]
+        }]
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    let (_up_head, up_body) = up_rx.await.unwrap();
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+
+    assert_eq!(up_json["model"], "Qwen-Next");
+    assert_eq!(up_json["stream"], true);
+    assert_eq!(up_json["messages"][0]["content"][1]["type"], "image_url");
+    // The file:// reference must have been hydrated into an inline data URI before forwarding.
+    let up_url = up_json["messages"][0]["content"][1]["image_url"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        up_url.starts_with("data:image/png;base64,"),
+        "expected hydrated data URI, got: {up_url}"
+    );
+    assert!(resp_text.contains("It is a red square."));
+}
+
 // =========================================================================
 // 5. Live .env Quota Probe (Run manually via: cargo test -- --ignored --nocapture)
 // =========================================================================
@@ -1209,7 +1569,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         vec![plan("fake-enabled", true), plan("fake-disabled", false)],
     );
 
-    let errors = crate::ops::refresh_enabled_agent_configs(&app);
+    let errors = crate::ops::common::refresh_enabled_agent_configs(&app);
 
     // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
     assert_eq!(
@@ -1247,7 +1607,7 @@ fn agent_env_is_persisted_and_normalized() {
     let mut env = std::collections::BTreeMap::new();
     env.insert("  API_MODE  ".into(), "strict".into());
     env.insert("EMPTY_VALUE".into(), String::new());
-    crate::ops::save_agent_env(&app, "claude", env).unwrap();
+    crate::ops::agents_ops::save_agent_env(&app, "claude", env).unwrap();
     let saved = app.find_plan("claude").unwrap();
     assert_eq!(
         saved.env.get("API_MODE").map(String::as_str),
@@ -1259,6 +1619,320 @@ fn agent_env_is_persisted_and_normalized() {
     let mut duplicate = std::collections::BTreeMap::new();
     duplicate.insert("FOO".into(), "a".into());
     duplicate.insert(" FOO ".into(), "b".into());
-    assert!(crate::ops::save_agent_env(&app, "claude", duplicate).is_err());
-    assert!(crate::ops::save_agent_env(&app, "codex", Default::default()).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "claude", duplicate).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "codex", Default::default()).is_err());
+}
+
+#[test]
+fn regression_security_and_parsing_guards() {
+    // 1. Skills path traversal validation
+    assert!(crate::skills::validate_skill_id("valid-skill_1").is_ok());
+    for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "/etc/passwd"] {
+        assert!(
+            crate::skills::validate_skill_id(bad).is_err(),
+            "expected invalid skill id: {:?}",
+            bad
+        );
+    }
+
+    // 2. Chunked decoder overflow guard (no panic)
+    assert!(crate::gateway::http::try_decode_chunked(b"ffffffffffffffff\r\nhello\r\n").is_none());
+
+    // 3. strip_bearer UTF-8 safety & join_endpoint_path version segment handling
+    assert_eq!(crate::providers::strip_bearer("中文测试密钥"), "中文测试密钥");
+    assert_eq!(crate::providers::strip_bearer("bearer sk-123"), "sk-123");
+    assert_eq!(
+        crate::providers::join_endpoint_path(
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "/v1/chat/completions"
+        ),
+        "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions"
+    );
+    assert_eq!(
+        crate::providers::join_endpoint_path(
+            "https://example.com/v1",
+            "/v1beta/models"
+        ),
+        "https://example.com/v1/v1beta/models"
+    );
+
+    // 4. JSONC block comments, BOM, trailing commas
+    let raw_jsonc = "\u{feff}{\n/* block comment */\n\"model\": \"gpt-5\", // line\n\"arr\": [1, 2,],\n}";
+    let stripped = crate::agents::config_io::strip_jsonc(raw_jsonc);
+    let parsed: Value = serde_json::from_str(&stripped).expect("valid jsonc");
+    assert_eq!(parsed["model"], "gpt-5");
+    assert_eq!(parsed["arr"], json!([1, 2]));
+
+    // 5. Codex TOML helpers & MCP block preservation
+    assert_eq!(
+        crate::agents::codex::toml_escape(r#"C:\Users\alice\"foo""#),
+        r#"C:\\Users\\alice\\\"foo\""#
+    );
+    assert_eq!(crate::agents::codex::toml_table_key("simple_mcp-1"), "simple_mcp-1");
+    assert_eq!(
+        crate::agents::codex::toml_table_key("@scope/server.mcp"),
+        "\"@scope/server.mcp\""
+    );
+    assert_eq!(
+        crate::agents::codex::parse_toml_string_array(r#"["-y", "--filter=a,b", "hello \"world\""]"#),
+        vec!["-y", "--filter=a,b", "hello \"world\""]
+    );
+    let codex_cfg = "model = \"o3\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.foo]\nurl = \"https://a.com\"\n# --- end ai-sub-switch mcp ---\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n";
+    let stripped_codex = crate::agents::codex::strip_codex_managed_mcp_block(codex_cfg);
+    assert!(!stripped_codex.contains("[mcp_servers.foo]"));
+    assert!(stripped_codex.contains("[projects.\"/tmp\"]"));
+
+    // 6. Quota common null fallback & negative currency formatting
+    let w = json!({"total": null, "limit": 100, "used": 25});
+    assert_eq!(
+        crate::providers::quota_common::remaining_percent_from_window_obj(&w),
+        Some(75)
+    );
+    assert_eq!(crate::quota::Currency::Usd.format_amount(-5.25), "-$5.25");
+}
+
+#[test]
+fn regression_protocol_translation_edge_cases() {
+    // 1. Anthropic non-streaming does not double-count cached input tokens
+    let anth = codec_for(WireProtocol::Anthropic);
+    let resp = crate::protocol::ir::CanonicalResponse {
+        id: "r1".into(),
+        model: "claude-sonnet-4".into(),
+        content: vec![crate::protocol::ir::ContentPart::Text {
+            text: "ok".into(),
+            cache_control: None,
+        }],
+        stop_reason: crate::protocol::ir::StopReason::EndTurn,
+        usage: crate::protocol::ir::Usage {
+            input_tokens: 1000,
+            output_tokens: 50,
+            cache_read_tokens: 800,
+            cache_creation_tokens: 0,
+            input_includes_cache: true,
+            upstream_cost: 0.0,
+        },
+    };
+    let encoded = anth.encode_response(&resp).unwrap();
+    assert_eq!(encoded["usage"]["input_tokens"], 200);
+    assert_eq!(encoded["usage"]["cache_read_input_tokens"], 800);
+
+    // 2. Anthropic encode_request respects reasoning_effort: "none" and omits tool_choice without tools
+    let oai = codec_for(WireProtocol::OpenAiChat);
+    let req = oai
+        .decode_request(&json!({
+            "model": "claude-sonnet-4",
+            "reasoning_effort": "none",
+            "tool_choice": "required",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+    let anth_req = anth.encode_request(&req).unwrap();
+    assert!(anth_req.get("thinking").is_none());
+    assert!(anth_req.get("tool_choice").is_none());
+
+    // 3. Zero-arg tool call streams "{}" in OpenAI Chat and Responses
+    let mut chat_enc = oai.create_stream_encoder("gpt-4o");
+    let mut frames = Vec::new();
+    for ev in [
+        crate::protocol::ir::CanonicalStreamEvent::ToolCallStart {
+            index: 0,
+            id: "call_1".into(),
+            name: "ping".into(),
+        },
+        crate::protocol::ir::CanonicalStreamEvent::ToolCallEnd { index: 0 },
+        crate::protocol::ir::CanonicalStreamEvent::MessageEnd {
+            stop_reason: crate::protocol::ir::StopReason::ToolUse,
+            usage: None,
+        },
+    ] {
+        for f in chat_enc.encode_event(&ev) {
+            frames.push(String::from_utf8_lossy(&f).to_string());
+        }
+    }
+    let joined = frames.join("");
+    assert!(joined.contains(r#""arguments":"{}""#), "got: {}", joined);
+
+    // 4. OpenAI Responses coalesces reasoning + assistant message into single Assistant turn
+    let resp_codec = codec_for(WireProtocol::OpenAiResponses);
+    let decoded = resp_codec
+        .decode_request(&json!({
+            "model": "o3",
+            "input": [
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "thinking..."}]},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}
+            ]
+        }))
+        .unwrap();
+    assert_eq!(decoded.messages.len(), 1);
+    assert_eq!(decoded.messages[0].role, crate::protocol::ir::Role::Assistant);
+    assert_eq!(decoded.messages[0].content.len(), 2);
+
+    // 5. OpenAI Responses stream decoder extracts response.failed error from response.error.message
+    let mut r_dec = resp_codec.create_stream_decoder("o3");
+    let evs = r_dec.push_sse_event(
+        Some("response.failed"),
+        r#"{"type":"response.failed","response":{"error":{"message":"rate limit hit"}}}"#,
+    );
+    assert!(matches!(
+        evs.first(),
+        Some(crate::protocol::ir::CanonicalStreamEvent::Error { message }) if message == "rate limit hit"
+    ));
+    assert!(r_dec.finish().is_empty());
+}
+
+
+// =========================================================================
+// Grok Build（grok-build）Agent 测试：TOML 生成、托管块剥离与 MCP 扫描
+// =========================================================================
+
+#[test]
+fn grok_build_agent_extension() {
+    let reg = agents::registry();
+    let gb = reg.get("grok-build").expect("grok-build agent 已注册");
+
+    // 1. 核心属性
+    assert_eq!(gb.id(), "grok-build");
+    assert_eq!(gb.icon_file(), "grok.svg");
+    assert_eq!(
+        gb.default_ingress_protocol(),
+        WireProtocol::OpenAiChat,
+        "Grok Build 默认走 OpenAI Chat Completions"
+    );
+    let desc = gb.descriptor();
+    assert_eq!(desc.display_name, "Grok Build");
+    assert!(desc.supports_multi_provider);
+    assert_eq!(desc.primary_config_path, "~/.grok/config.toml");
+    assert!(desc.skills_dir.is_empty(), "Grok Build 无集中 skills 目录");
+
+    // 2. preview_config 生成（proxy 模式，无现有文件时不受磁盘影响）
+    let plan = AgentConfigPlan {
+        agent_id: "grok-build".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 19090,
+        bindings: vec![AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "glm-4.7".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "glm-4.7".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![SubscriptionAccount {
+        id: "s1".into(),
+        provider_id: "custom".into(),
+        name: "Custom".into(),
+        endpoint: "https://api.custom.com/v1".into(),
+        api_key: "sk-secret".into(),
+        models: vec![ModelSpec::new("glm-4.7", 128, 8, &["text"], &[])],
+        ..Default::default()
+    }];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let text = gb.preview_config(&ctx);
+
+    assert!(text.contains("[model.providerdock-1-1]"), "got:\n{}", text);
+    assert!(text.contains("model = \"glm-4.7\""), "got:\n{}", text);
+    assert!(
+        text.contains("base_url = \"http://127.0.0.1:19090/route/grok-build/v1\""),
+        "proxy 模式应写入网关地址，got:\n{}",
+        text
+    );
+    assert!(text.contains("api_key = \"local-gateway-token\""), "got:\n{}", text);
+    assert!(text.contains("context_window = 128000"), "got:\n{}", text);
+    assert!(text.contains("[models]"), "应生成默认模型表，got:\n{}", text);
+    assert!(
+        text.contains(r#"default = "providerdock-1-1""#),
+        "默认模型应指向托管键，got:\n{}",
+        text
+    );
+    assert!(!text.contains("sk-secret"), "proxy 模式不应泄漏订阅 API Key");
+}
+
+#[test]
+fn grok_build_strip_managed_blocks() {
+    let text = r#"# user comment
+[models]
+default = "providerdock-1-1"
+
+[model.providerdock-1-1]
+model = "glm-4.7"
+
+[model.my-own]
+model = "claude"
+
+# --- ai-sub-switch mcp ---
+[mcp_servers.github]
+command = "npx"
+# --- end ai-sub-switch mcp ---
+
+[mcp_servers.user]
+url = "https://example.com/mcp"
+"#;
+    let stripped = crate::agents::grok_build::strip_grok_managed_blocks(text, true);
+    assert!(!stripped.contains("providerdock-"), "应移除托管模型表：\n{}", stripped);
+    assert!(!stripped.contains("ai-sub-switch mcp"), "应移除托管 MCP 标记块：\n{}", stripped);
+    assert!(stripped.contains("[model.my-own]"), "应保留用户模型表：\n{}", stripped);
+    assert!(stripped.contains("[mcp_servers.user]"), "应保留用户 MCP：\n{}", stripped);
+    assert!(stripped.contains("# user comment"), "应保留注释：\n{}", stripped);
+}
+
+#[test]
+fn grok_build_scan_mcp_parses_sections() {
+    // 通过 sync_mcp -> scan_mcp 闭环验证扫描逻辑（复用临时 HOME）。
+    let dir = std::env::temp_dir().join(format!("grok-build-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let srv = vec![json!({
+        "name": "github",
+        "transport": "npx -y @modelcontextprotocol/server-github",
+    })];
+    let gb = agents::registry().get("grok-build").unwrap();
+    // sync_mcp 写入临时 HOME 内的 .grok/config.toml，验证生成内容
+    gb.sync_mcp(&srv).unwrap();
+    let cfg = std::fs::read_to_string(dir.join(".grok/config.toml")).unwrap();
+    assert!(cfg.contains("[mcp_servers.github]"), "got:\n{}", cfg);
+    assert!(cfg.contains(r#"command = "npx""#), "got:\n{}", cfg);
+
+    let scanned = gb.scan_mcp();
+    assert_eq!(scanned.len(), 1, "got: {:?}", scanned);
+    assert_eq!(scanned[0]["name"], json!("github"));
+    assert_eq!(scanned[0]["transport"], json!("npx -y @modelcontextprotocol/server-github"));
+    assert_eq!(scanned[0]["enabled"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 临时切换 HOME，用于隔离测试对真实 ~/.grok 的读写（保存并恢复原值）。
+struct TempHomeGuard {
+    prev: Option<std::ffi::OsString>,
+    #[cfg(unix)]
+    var: &'static str,
+}
+
+impl TempHomeGuard {
+    fn set(path: &std::path::Path) -> Self {
+        #[cfg(unix)]
+        let key = "HOME";
+        #[cfg(windows)]
+        let key = "USERPROFILE";
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, path);
+        Self { prev, var: key }
+    }
+}
+
+impl Drop for TempHomeGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.var, v),
+            None => std::env::remove_var(self.var),
+        }
+    }
 }

@@ -16,6 +16,8 @@ export type QuotaWindow = {
 
 export type ModelSpec = {
   id: string;
+  /** 面向用户的显示名称，缺省时回退为模型 ID；仅用于展示。 */
+  displayName: string;
   contextLimitK: number;
   maxOutputTokensK: number;
   inputModalities: string[];
@@ -53,6 +55,7 @@ export type Binding = {
   subId: string;
   subName: string;
   modelId: string;
+  modelDisplayName: string;
   isDefault: boolean;
 };
 
@@ -90,6 +93,8 @@ export type McpServer = {
   transport: string;
   desc: string;
   targets: Record<string, boolean>;
+  /** 远程服务请求头（key → value），仅远程类型有效，调用远程 MCP 时附带 */
+  headers?: Record<string, string>;
 };
 
 export type Skill = {
@@ -127,12 +132,16 @@ export type Settings = {
   quotaDisplayMode: "used" | "remaining";
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
   widgetSubOrder: string[];
+  widgetSubSelected: string[];
   launchAtLogin: boolean;
+  silentStart: boolean;
   gatewayAutoStart: boolean;
   gatewayPort: number;
   settingsCategory: number;
   winWidgetMode: number;
   floatAlwaysOnTop?: string;
+  floatOpacity: number;
+  floatVisible: boolean;
   themeMode: "system" | "light" | "dark";
   lightPreset: string;
   darkPreset: string;
@@ -220,11 +229,15 @@ export const api = {
     }),
   deleteSubscription: (subId: string) =>
     invoke<string>("delete_subscription_account", { subId }),
+  moveSubscription: (fromIndex: number, toIndex: number) =>
+    invoke<string>("move_subscription", { fromIndex, toIndex }),
   toggleSubscriptionFloating: (subId: string) =>
     invoke<string>("toggle_subscription_floating", { subId }),
 
   updateModelLimits: (subId: string, modelId: string, ctxK: number, outK: number) =>
     invoke<string>("update_model_limits", { subId, modelId, ctxK, outK }),
+  updateModelDisplayName: (subId: string, modelId: string, displayName: string) =>
+    invoke<string>("update_model_display_name", { subId, modelId, displayName }),
   toggleModelModality: (subId: string, modelId: string, modality: string) =>
     invoke<string>("toggle_model_modality", { subId, modelId, modality }),
   toggleModelReasoning: (subId: string, modelId: string, level: string) =>
@@ -244,8 +257,14 @@ export const api = {
     invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
   refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),
 
-  saveMcp: (mcpId: string, name: string, transport: string, desc: string) =>
-    invoke<string>("save_mcp_server", { mcpId, name, transport, desc }),
+  saveMcp: (
+    mcpId: string,
+    name: string,
+    transport: string,
+    desc: string,
+    headers?: Record<string, string>,
+  ) =>
+    invoke<string>("save_mcp_server", { mcpId, name, transport, desc, headers }),
   deleteMcp: (mcpId: string) => invoke<string>("delete_mcp_server", { mcpId }),
   toggleMcpTarget: (mcpId: string, agentId: string) =>
     invoke<string>("toggle_mcp_target", { mcpId, agentId }),
@@ -295,5 +314,7 @@ export const api = {
   setFloatingAlwaysOnTop: (alwaysOnTop: boolean) =>
     invoke<boolean>("set_floating_always_on_top", { alwaysOnTop }),
   openLogDir: () => invoke<string>("open_log_directory"),
+  setFloatingOpacity: (opacity: number) =>
+    invoke<number>("set_floating_opacity", { opacity }),
   openBackupDir: () => invoke<string>("open_backup_directory"),
 };

@@ -15,6 +15,7 @@ impl Db {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(&path)?;
+        let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
         let db = Self { conn };
         db.init()?;
         Ok(db)
@@ -37,7 +38,8 @@ impl Db {
                 quota_mode INTEGER, refresh_minutes INTEGER, models_json TEXT,
                 windows_json TEXT, balance_text TEXT, status_json TEXT, last_quota_refresh_text TEXT,
                 show_in_floating INTEGER NOT NULL DEFAULT 1,
-                quota_snapshot_json TEXT
+                quota_snapshot_json TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS agent_plans (
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
@@ -45,7 +47,8 @@ impl Db {
                 env_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS mcp_servers (
-                id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT
+                id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT,
+                headers_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS skills (
                 id TEXT PRIMARY KEY, name TEXT, source TEXT, desc TEXT, targets_json TEXT,
@@ -65,6 +68,10 @@ impl Db {
         );
         let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
         let _ = c.execute(
+            "ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
+        let _ = c.execute(
             "ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT",
             [],
         );
@@ -74,6 +81,10 @@ impl Db {
         );
         let _ = c.execute(
             "ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT",
+            [],
+        );
+        let _ = c.execute(
+            "ALTER TABLE subscriptions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
             [],
         );
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
@@ -95,7 +106,7 @@ impl Db {
             "SELECT id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc,
                     team_id, project_id, quota_mode, refresh_minutes, models_json, windows_json,
                     balance_text, status_json, last_quota_refresh_text, show_in_floating,
-                    quota_snapshot_json FROM subscriptions ORDER BY rowid",
+                    quota_snapshot_json FROM subscriptions ORDER BY sort_order ASC, rowid ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let quota_mode: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or(0);
@@ -164,8 +175,9 @@ impl Db {
             "INSERT INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
               project_id, quota_mode, refresh_minutes, models_json, windows_json, balance_text,
-              status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+              status_json, last_quota_refresh_text, show_in_floating, quota_snapshot_json, sort_order)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
+                     (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM subscriptions))
              ON CONFLICT(id) DO UPDATE SET
               provider_id=excluded.provider_id, name=excluded.name, protocol=excluded.protocol,
               endpoint=excluded.endpoint, quota_endpoint=excluded.quota_endpoint,
@@ -204,6 +216,18 @@ impl Db {
     pub fn delete_subscription(&self, id: &str) -> rusqlite::Result<()> {
         self.conn
             .execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn save_subscription_order(&self, ordered_ids: &[String]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE subscriptions SET sort_order = ?1 WHERE id = ?2")?;
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                stmt.execute(params![idx as i64, id])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -267,10 +291,15 @@ impl Db {
     pub fn load_mcp_servers(&self) -> rusqlite::Result<Vec<Value>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, transport, desc, targets_json FROM mcp_servers ORDER BY LOWER(name), id")?;
+            .prepare("SELECT id, name, transport, desc, targets_json, headers_json FROM mcp_servers ORDER BY LOWER(name), id")?;
         let rows = stmt.query_map([], |row| {
             let targets_json: Option<String> = row.get(4)?;
             let targets: Value = targets_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| json!({}));
+            let headers_json: Option<String> = row.get(5)?;
+            let headers: Value = headers_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_else(|| json!({}));
@@ -280,6 +309,7 @@ impl Db {
                 "transport": row.get::<_, String>(2)?,
                 "desc": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 "targets": targets,
+                "headers": headers,
             }))
         })?;
         let mut out = vec![];
@@ -291,13 +321,14 @@ impl Db {
 
     pub fn save_mcp_server(&self, m: &Value) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO mcp_servers (id, name, transport, desc, targets_json) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT OR REPLACE INTO mcp_servers (id, name, transport, desc, targets_json, headers_json) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 m["id"].as_str().unwrap_or_default(),
                 m["name"].as_str().unwrap_or_default(),
                 m["transport"].as_str().unwrap_or_default(),
                 m["desc"].as_str().unwrap_or_default(),
                 serde_json::to_string(m.get("targets").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(m.get("headers").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into()),
             ],
         )?;
         Ok(())
@@ -553,6 +584,9 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
                         .collect()
                 })
                 .unwrap_or_default();
+            // 加载用户自定义的显示名称；缺失/为空时保持空字符串，
+            // 展示时由 display_name_for_user() 回退为模型 ID。
+            m.display_name = v["displayName"].as_str().unwrap_or_default().to_string();
             m
         })
         .collect()

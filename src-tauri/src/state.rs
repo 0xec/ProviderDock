@@ -1,4 +1,5 @@
 use crate::gateway::Gateway;
+use crate::gateway::session_lock::SessionModelLock;
 use crate::model::*;
 use crate::modelsdev::ModelsDev;
 use crate::providers::{self, Provider, QuotaFetchCtx};
@@ -19,6 +20,8 @@ pub struct AppInner {
     pub gateway: Arc<Gateway>,
     pub models_dev: Arc<ModelsDev>,
     pub router: RwLock<RouterState>,
+    /// 会话级模型锁定表（首见即锁定；同会话模型不符判定为后台征用，改道默认绑定）。
+    pub session_lock: Mutex<SessionModelLock>,
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
@@ -57,6 +60,7 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
+            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
         })
@@ -72,6 +76,7 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
+            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
         })
@@ -119,12 +124,6 @@ impl AppInner {
         }
     }
 
-    pub fn set_subs(&self, subs: Vec<SubscriptionAccount>) {
-        if let Ok(mut r) = self.router.write() {
-            r.subs = subs;
-        }
-    }
-
     pub fn emit_usage_updated(&self, payload: Value) {
         if let Some(handle) = self.app_handle.get() {
             let _ = handle.emit("usage-updated", &payload);
@@ -136,6 +135,12 @@ impl AppInner {
             let _ = handle.emit("subscriptions-updated", &json!({}));
         }
         crate::widget_sync::sync_widget_state(self);
+    }
+
+    pub fn emit_theme_changed(&self) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("theme-changed", &json!({}));
+        }
     }
 
     pub fn record_usage(&self, mut entry: Value) {
@@ -247,7 +252,14 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
                 .bindings
                 .iter()
                 .filter(|b| b.sub_id == s.id)
-                .map(|b| b.model_id.clone())
+                .map(|b| {
+                    // 展示给用户的统一使用显示名称，未设置时回退为模型 ID。
+                    s.models
+                        .iter()
+                        .find(|m| m.id == b.model_id)
+                        .map(|m| m.display_name_for_user().to_string())
+                        .unwrap_or_else(|| b.model_id.clone())
+                })
                 .collect();
             if !models.is_empty() {
                 let agent_name = crate::agents::agent_by_id(&plan.agent_id)
@@ -291,6 +303,10 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
     let subs = app.subs();
     let mut list = vec![];
     for plan in app.plans() {
+        // Antigravity CLI 暂时隐藏：共存问题未解决前不对外展示该条目（保留注册与数据）。
+        if plan.agent_id == "antigravity-cli" {
+            continue;
+        }
         let Some(agent) = crate::agents::registry().get(&plan.agent_id) else {
             continue;
         };
@@ -303,12 +319,19 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
                 .find(|s| s.id == b.sub_id)
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| b.sub_id.clone());
+            let model_display = subs
+                .iter()
+                .find(|s| s.id == b.sub_id)
+                .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+                .map(|m| m.display_name_for_user().to_string())
+                .unwrap_or_else(|| b.model_id.clone());
             let is_default = plan.default_binding.sub_id == b.sub_id
                 && plan.default_binding.model_id == b.model_id;
             bindings.push(json!({
                 "subId": b.sub_id,
                 "subName": sub_name,
                 "modelId": b.model_id,
+                "modelDisplayName": model_display,
                 "isDefault": is_default,
             }));
         }
@@ -367,24 +390,33 @@ pub async fn fetch_quota_for(
         client: &app.gateway.http_client,
     };
     let snapshot = provider.fetch_quota(&ctx).await?;
-    let proj = quota::project_snapshot(&snapshot, sub.quota_mode);
+    let refresh_text = chrono::Local::now().format("%m-%d %H:%M").to_string();
 
-    let mut updated = sub.clone();
-    updated.windows = proj.windows;
-    updated.balance_text = proj.balance_text;
-    updated.metrics = proj.status_metrics;
-    updated.quota_snapshot = Some(snapshot);
-    updated.last_quota_refresh_text = chrono::Local::now().format("%m-%d %H:%M").to_string();
+    // Merge ONLY quota fields into the latest in-memory subscription so concurrent
+    // user edits are never clobbered and deleted subscriptions are never resurrected.
+    let updated = {
+        let mut r = app
+            .router
+            .write()
+            .map_err(|_| "内部状态锁异常".to_string())?;
+        let Some(s) = r.subs.iter_mut().find(|s| s.id == sub.id) else {
+            return Err("订阅已被删除".into());
+        };
+        let proj = quota::project_snapshot(&snapshot, s.quota_mode);
+        s.windows = proj.windows;
+        s.balance_text = proj.balance_text;
+        s.metrics = proj.status_metrics;
+        s.quota_snapshot = Some(snapshot);
+        s.last_quota_refresh_text = refresh_text;
+        s.clone()
+    };
 
     if let Ok(db) = app.db.lock() {
-        let _ = db.save_subscription(&updated);
-    }
-    if let Ok(mut r) = app.router.write() {
-        if let Some(s) = r.subs.iter_mut().find(|s| s.id == updated.id) {
-            *s = updated.clone();
+        if let Err(e) = db.save_subscription(&updated) {
+            crate::logger::warn("aisub.db", &format!("保存订阅额度失败: {}", e));
         }
     }
-    crate::widget_sync::sync_widget_state(app);
+    app.emit_subscriptions_updated();
     Ok(updated)
 }
 
@@ -545,191 +577,6 @@ pub(crate) fn parse_remote_model_spec(item: &Value) -> Option<ModelSpec> {
 }
 
 // ---------- subscription save/delete ----------
-
-#[allow(clippy::too_many_arguments)]
-pub fn save_subscription(
-    app: &AppState,
-    sub_id: &str,
-    provider_id: &str,
-    name: &str,
-    endpoint: &str,
-    quota_endpoint: &str,
-    api_key: &str,
-    team_id: &str,
-    project_id: &str,
-    refresh_minutes: i32,
-    quota_mode_str: &str,
-    protocol_str: &str,
-    show_in_floating: bool,
-) -> (Option<String>, String) {
-    let prov = app.provider_for(provider_id);
-    let prov_desc = prov.as_ref().map(|p| p.descriptor());
-    let resolved_mode = QuotaMode::from_str(quota_mode_str);
-    let resolved_mode =
-        if quota_mode_str == "window" || quota_mode_str == "balance" || quota_mode_str == "none" {
-            resolved_mode
-        } else {
-            prov_desc
-                .as_ref()
-                .map(|d| QuotaMode::from_str(&d.quota_mode))
-                .unwrap_or(QuotaMode::Balance)
-        };
-    let protocol = resolve_protocol_label(protocol_str, prov.as_deref());
-
-    let mut subs = app.subs();
-    let existing_idx = subs.iter().position(|s| s.id == sub_id);
-    let (saved_id, toast) = match existing_idx {
-        Some(idx) => {
-            let s = &mut subs[idx];
-            let prev_mode = s.quota_mode;
-            s.provider_id = provider_id.to_string();
-            s.name = if name.trim().is_empty() {
-                prov_desc
-                    .as_ref()
-                    .map(|d| d.display_name.clone())
-                    .unwrap_or_else(|| provider_id.into())
-            } else {
-                name.trim().to_string()
-            };
-            if !protocol_str.trim().is_empty() {
-                s.protocol = protocol.clone();
-            }
-            let trimmed_ep = endpoint.trim().to_string();
-            s.endpoint = if let Some(p) = prov.as_ref() {
-                let old_default = p.default_endpoint_for_mode(prev_mode);
-                let new_default = p.default_endpoint_for_mode(resolved_mode);
-                if trimmed_ep.is_empty()
-                    || (prev_mode != resolved_mode
-                        && trimmed_ep == old_default
-                        && !new_default.is_empty())
-                {
-                    new_default
-                } else {
-                    trimmed_ep
-                }
-            } else {
-                trimmed_ep
-            };
-            s.quota_endpoint = quota_endpoint.trim().to_string();
-            s.api_key = api_key.trim().to_string();
-            s.team_id = team_id.trim().to_string();
-            s.project_id = project_id.trim().to_string();
-            s.quota_mode = resolved_mode;
-            s.refresh_interval_minutes = refresh_minutes.max(1);
-            s.show_in_floating = show_in_floating;
-            let id = s.id.clone();
-            let name = s.name.clone();
-            if let Ok(db) = app.db.lock() {
-                let _ = db.save_subscription(s);
-            }
-            (id, format!("✓ 已更新订阅「{}」", name))
-        }
-        None => {
-            let id = format!(
-                "{}_{}",
-                provider_id,
-                &uuid::Uuid::new_v4().simple().to_string()[..6]
-            );
-            let acc = SubscriptionAccount {
-                id: id.clone(),
-                provider_id: provider_id.to_string(),
-                name: if name.trim().is_empty() {
-                    prov_desc
-                        .as_ref()
-                        .map(|d| d.display_name.clone())
-                        .unwrap_or_else(|| provider_id.into())
-                } else {
-                    name.trim().to_string()
-                },
-                protocol,
-                endpoint: if endpoint.trim().is_empty() {
-                    prov.as_ref()
-                        .map(|p| p.default_endpoint_for_mode(resolved_mode))
-                        .unwrap_or_default()
-                } else {
-                    endpoint.trim().to_string()
-                },
-                quota_endpoint: quota_endpoint.trim().to_string(),
-                api_key: api_key.trim().to_string(),
-                team_id: team_id.trim().to_string(),
-                project_id: project_id.trim().to_string(),
-                quota_mode: resolved_mode,
-                refresh_interval_minutes: refresh_minutes.max(1),
-                show_in_floating,
-                ..Default::default()
-            };
-            let name = acc.name.clone();
-            if let Ok(db) = app.db.lock() {
-                let _ = db.save_subscription(&acc);
-            }
-            subs.push(acc);
-            (id, format!("✓ 已添加订阅「{}」", name))
-        }
-    };
-    app.set_subs(subs);
-    app.emit_subscriptions_updated();
-    (Some(saved_id), toast)
-}
-
-pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
-    let mut subs = app.subs();
-    let Some(s) = subs.iter_mut().find(|s| s.id == sub_id) else {
-        return String::new();
-    };
-    s.show_in_floating = !s.show_in_floating;
-    let show = s.show_in_floating;
-    let name = s.name.clone();
-    if let Ok(db) = app.db.lock() {
-        let _ = db.save_subscription(s);
-    }
-    app.set_subs(subs);
-    app.emit_subscriptions_updated();
-    if show {
-        format!("✓ 已将「{}」显示在悬浮窗", name)
-    } else {
-        format!("✓ 已将「{}」从悬浮窗隐藏", name)
-    }
-}
-
-pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
-    let mut subs = app.subs();
-    let removed = subs.iter().position(|s| s.id == sub_id);
-    let name = match removed {
-        Some(i) => subs.remove(i).name,
-        None => return String::new(),
-    };
-    if let Ok(db) = app.db.lock() {
-        let _ = db.delete_subscription(sub_id);
-    }
-    app.set_subs(subs);
-    app.emit_subscriptions_updated();
-    let mut plans = app.plans();
-    for plan in plans.iter_mut() {
-        let mut changed = false;
-        plan.bindings.retain(|b| {
-            if b.sub_id == sub_id {
-                changed = true;
-                false
-            } else {
-                true
-            }
-        });
-        if plan.default_binding.sub_id == sub_id {
-            plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
-            changed = true;
-        }
-        if changed {
-            if let Ok(db) = app.db.lock() {
-                let _ = db.save_agent_plan(plan);
-            }
-        }
-    }
-    if let Ok(mut r) = app.router.write() {
-        r.plans = plans;
-    }
-    format!("已删除订阅「{}」", name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

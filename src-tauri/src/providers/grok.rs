@@ -1,5 +1,5 @@
 use crate::model::{ModelSpec, ProviderDescriptor, SubscriptionAccount, WireProtocol};
-use crate::providers::quota_common::{js_num_or, parse_generic_quota};
+use crate::providers::quota_common::{js_num, js_num_or, parse_generic_quota};
 use crate::providers::{Provider, QuotaRequest};
 use crate::quota::*;
 use serde_json::{json, Value};
@@ -75,13 +75,13 @@ impl Provider for GrokProvider {
             let mut usd = if total_val.is_object() {
                 let inverted = js_num_or(total_val.get("val").unwrap_or(&json!(0)), 0.0);
                 -inverted / 100.0
-            } else if data.get("total").is_some() {
-                js_num_or(&total_val, 0.0) / 100.0
-            } else if let Some(rb) = data.get("remaining_balance") {
-                js_num_or(rb, 0.0) / 100.0
+            } else if let Some(t) = js_num(&total_val) {
+                t / 100.0
+            } else if let Some(rb) = data.get("remaining_balance").and_then(js_num) {
+                rb / 100.0
             } else {
                 let cents = js_num_or(data.get("val").unwrap_or(&json!(0)), 0.0);
-                cents.abs() / 100.0
+                -cents / 100.0
             };
             if usd.abs() < 0.005 {
                 usd = 0.0;

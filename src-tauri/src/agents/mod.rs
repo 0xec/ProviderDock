@@ -1,8 +1,10 @@
 pub mod antigravity;
+// pub mod antigravity_cli; // Antigravity CLI 已停用：wrapper 与独立配置目录已清理，与桌面版共用 ~/.gemini
 pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
 pub mod config_io;
+pub mod grok_build;
 pub mod omp;
 pub mod opencode;
 
@@ -86,12 +88,16 @@ pub fn command_exists(command: &str) -> bool {
         dirs.push(PathBuf::from(program_data).join("chocolatey/bin"));
     }
     dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
-    let filename = if cfg!(windows) {
-        format!("{}.exe", command)
-    } else {
-        command.to_string()
+    let dirs_check = |dir: &PathBuf| {
+        if cfg!(windows) {
+            ["exe", "cmd", "bat", "ps1"]
+                .iter()
+                .any(|ext| dir.join(format!("{}.{}", command, ext)).is_file())
+        } else {
+            dir.join(command).is_file()
+        }
     };
-    dirs.iter().any(|dir| dir.join(&filename).is_file())
+    dirs.iter().any(dirs_check)
 }
 
 /// 检查桌面应用是否安装；不把残留配置目录视为安装依据。
@@ -102,11 +108,11 @@ pub fn application_exists(names: &[&str]) -> bool {
         if let Some(home) = env::var_os("HOME") {
             roots.push(PathBuf::from(home).join("Applications"));
         }
-        return names.iter().any(|name| {
+        names.iter().any(|name| {
             roots
                 .iter()
                 .any(|root| root.join(format!("{}.app", name)).is_dir())
-        });
+        })
     }
     #[cfg(windows)]
     {
@@ -245,11 +251,18 @@ pub trait Agent: Send + Sync {
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| b.sub_id.clone());
                     let exposed = self.public_model_id(i, &b.model_id);
+                    // 展示名称优先使用用户自定义的模型显示名称，未设置时回退为模型 ID。
+                    let shown = subs
+                        .iter()
+                        .find(|s| s.id == b.sub_id)
+                        .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+                        .map(|m| m.display_name_for_user().to_string())
+                        .unwrap_or_else(|| b.model_id.clone());
                     data.push(json!({
                         "id": exposed,
                         "object": "model",
                         "type": "model",
-                        "display_name": format!("{} / {}", sub_name, b.model_id),
+                        "display_name": format!("{} / {}", sub_name, shown),
                         "owned_by": sub_name,
                     }));
                 }
@@ -297,6 +310,8 @@ impl AgentRegistry {
                 Arc::new(codex::CodexAgent),
                 Arc::new(omp::OmpAgent),
                 Arc::new(antigravity::AntigravityAgent),
+                // Arc::new(antigravity_cli::AntigravityCliAgent), // 已停用（见文件头模块注释）
+                Arc::new(grok_build::GrokBuildAgent),
             ],
         }
     }

@@ -47,7 +47,8 @@ impl Provider for CustomProvider {
                 return configured;
             }
         }
-        if incoming == WireProtocol::Anthropic && !sub.endpoint.to_lowercase().contains("anthropic")
+        if incoming == WireProtocol::Anthropic
+            && !sub.endpoint.to_lowercase().contains("anthropic")
         {
             WireProtocol::OpenAiChat
         } else if incoming != WireProtocol::Anthropic

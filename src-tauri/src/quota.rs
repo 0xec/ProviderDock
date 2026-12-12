@@ -247,11 +247,13 @@ impl Currency {
     }
 
     pub fn format_amount(&self, v: f64) -> String {
+        let sign = if v < 0.0 { "-" } else { "" };
+        let abs = v.abs();
         match self {
-            Currency::Cny => format!("¥{:.2}", v),
-            Currency::Usd => format!("${:.2}", v),
-            Currency::Credits => format!("{:.2}", v),
-            Currency::Other(code) => format!("{} {:.2}", code, v),
+            Currency::Cny => format!("{}¥{:.2}", sign, abs),
+            Currency::Usd => format!("{}${:.2}", sign, abs),
+            Currency::Credits => format!("{}{:.2}", sign, abs),
+            Currency::Other(code) => format!("{}{} {:.2}", sign, code, abs),
         }
     }
 

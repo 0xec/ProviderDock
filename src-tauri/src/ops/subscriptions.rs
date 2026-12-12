@@ -1,0 +1,470 @@
+//! Subscription account operations: CRUD and per-model capability editing,
+//! including the router-state mutations and persistence that used to live in
+//! `state`. `state` now owns only the container, accessors, quota refresh, and
+//! UI snapshots — the `state <-> ops` dependency cycle is gone.
+
+use super::common::{refresh_enabled_agent_configs, update_sub};
+use crate::model::{QuotaMode, SubscriptionAccount};
+use crate::state::AppState;
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_subscription(
+    app: &AppState,
+    sub_id: &str,
+    provider_id: &str,
+    name: &str,
+    endpoint: &str,
+    quota_endpoint: &str,
+    api_key: &str,
+    team_id: &str,
+    project_id: &str,
+    refresh_minutes: i32,
+    quota_mode_str: &str,
+    protocol_str: &str,
+    show_in_floating: bool,
+) -> (Option<String>, String) {
+    let prov = app.provider_for(provider_id);
+    let prov_desc = prov.as_ref().map(|p| p.descriptor());
+    let mut resolved_mode = QuotaMode::from_str(quota_mode_str);
+    if quota_mode_str != "window" && quota_mode_str != "balance" && quota_mode_str != "none" {
+        resolved_mode = prov_desc
+            .as_ref()
+            .map(|d| QuotaMode::from_str(&d.quota_mode))
+            .unwrap_or(QuotaMode::Balance);
+    }
+    let protocol_trimmed = protocol_str.trim();
+    let protocol = if protocol_trimmed == "__default__" {
+        crate::state::resolve_protocol_label("", prov.as_deref())
+    } else {
+        crate::state::resolve_protocol_label(protocol_trimmed, prov.as_deref())
+    };
+
+    let (saved_sub, toast) = {
+        let mut r = match app.router.write() {
+            Ok(g) => g,
+            Err(_) => return (None, "⚠ 内部状态锁异常".into()),
+        };
+        match r.subs.iter_mut().find(|s| s.id == sub_id) {
+            Some(s) => {
+                let prev_mode = s.quota_mode;
+                s.provider_id = provider_id.to_string();
+                s.name = if name.trim().is_empty() {
+                    prov_desc
+                        .as_ref()
+                        .map(|d| d.display_name.clone())
+                        .unwrap_or_else(|| provider_id.into())
+                } else {
+                    name.trim().to_string()
+                };
+                if !protocol_trimmed.is_empty() {
+                    s.protocol = protocol.clone();
+                }
+                let trimmed_ep = endpoint.trim().to_string();
+                s.endpoint = if let Some(p) = prov.as_ref() {
+                    let old_default = p.default_endpoint_for_mode(prev_mode);
+                    let new_default = p.default_endpoint_for_mode(resolved_mode);
+                    if trimmed_ep.is_empty()
+                        || (prev_mode != resolved_mode
+                            && trimmed_ep == old_default
+                            && !new_default.is_empty())
+                    {
+                        new_default
+                    } else {
+                        trimmed_ep
+                    }
+                } else {
+                    trimmed_ep
+                };
+                s.quota_endpoint = quota_endpoint.trim().to_string();
+                s.api_key = api_key.trim().to_string();
+                s.team_id = team_id.trim().to_string();
+                s.project_id = project_id.trim().to_string();
+                s.quota_mode = resolved_mode;
+                if resolved_mode == QuotaMode::None {
+                    s.windows.clear();
+                    s.balance_text.clear();
+                    s.metrics.clear();
+                    s.quota_snapshot = None;
+                }
+                s.refresh_interval_minutes = refresh_minutes.max(1);
+                s.show_in_floating = show_in_floating;
+                let snap = s.clone();
+                let toast = format!("✓ 已更新订阅「{}」", snap.name);
+                (snap, toast)
+            }
+            None => {
+                let id = format!(
+                    "{}_{}",
+                    provider_id,
+                    &uuid::Uuid::new_v4().simple().to_string()[..6]
+                );
+                let acc = SubscriptionAccount {
+                    id: id.clone(),
+                    provider_id: provider_id.to_string(),
+                    name: if name.trim().is_empty() {
+                        prov_desc
+                            .as_ref()
+                            .map(|d| d.display_name.clone())
+                            .unwrap_or_else(|| provider_id.into())
+                    } else {
+                        name.trim().to_string()
+                    },
+                    protocol,
+                    endpoint: if endpoint.trim().is_empty() {
+                        prov.as_ref()
+                            .map(|p| p.default_endpoint_for_mode(resolved_mode))
+                            .unwrap_or_default()
+                    } else {
+                        endpoint.trim().to_string()
+                    },
+                    quota_endpoint: quota_endpoint.trim().to_string(),
+                    api_key: api_key.trim().to_string(),
+                    team_id: team_id.trim().to_string(),
+                    project_id: project_id.trim().to_string(),
+                    quota_mode: resolved_mode,
+                    refresh_interval_minutes: refresh_minutes.max(1),
+                    show_in_floating,
+                    ..Default::default()
+                };
+                let toast = format!("✓ 已添加订阅「{}」", acc.name);
+                r.subs.push(acc.clone());
+                (acc, toast)
+            }
+        }
+    };
+
+    let mut final_toast = toast;
+    if let Ok(db) = app.db.lock() {
+        if let Err(e) = db.save_subscription(&saved_sub) {
+            crate::logger::warn("aisub.db", &format!("保存订阅失败: {}", e));
+            final_toast = format!("⚠ 保存订阅到磁盘失败: {}", e);
+        }
+    }
+    let agent_errs = refresh_enabled_agent_configs(app);
+    if !agent_errs.is_empty() {
+        final_toast = format!(
+            "{}（以下 Agent 配置刷新失败: {}）",
+            final_toast,
+            agent_errs.join("；")
+        );
+    }
+    app.emit_subscriptions_updated();
+    (Some(saved_sub.id), final_toast)
+}
+
+pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
+    let (name, ordered_ids) = {
+        let Ok(mut r) = app.router.write() else {
+            return Ok(String::new());
+        };
+        if from >= r.subs.len() || to >= r.subs.len() || from == to {
+            return Ok(String::new());
+        }
+        let moved = r.subs.remove(from);
+        let name = moved.name.clone();
+        r.subs.insert(to, moved);
+        let ids: Vec<String> = r.subs.iter().map(|s| s.id.clone()).collect();
+        (name, ids)
+    };
+    if let Ok(db) = app.db.lock() {
+        if let Err(e) = db.save_subscription_order(&ordered_ids) {
+            crate::logger::warn("aisub.db", &format!("保存订阅排序失败: {}", e));
+            return Err(format!("保存订阅排序失败: {}", e));
+        }
+    }
+    app.emit_subscriptions_updated();
+    Ok(format!("✓ 已调整「{}」顺序", name))
+}
+
+pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
+    let updated = {
+        let Ok(mut r) = app.router.write() else {
+            return String::new();
+        };
+        let Some(s) = r.subs.iter_mut().find(|s| s.id == sub_id) else {
+            return String::new();
+        };
+        s.show_in_floating = !s.show_in_floating;
+        s.clone()
+    };
+    if let Ok(db) = app.db.lock() {
+        if let Err(e) = db.save_subscription(&updated) {
+            crate::logger::warn("aisub.db", &format!("保存悬浮窗设置失败: {}", e));
+            return format!("⚠ 保存失败: {}", e);
+        }
+    }
+    app.emit_subscriptions_updated();
+    if updated.show_in_floating {
+        format!("✓ 已将「{}」显示在悬浮窗", updated.name)
+    } else {
+        format!("✓ 已将「{}」从悬浮窗隐藏", updated.name)
+    }
+}
+
+pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
+    let (name, changed_plans) = {
+        let Ok(mut r) = app.router.write() else {
+            return String::new();
+        };
+        let Some(pos) = r.subs.iter().position(|s| s.id == sub_id) else {
+            return String::new();
+        };
+        let name = r.subs.remove(pos).name;
+        let mut changed = vec![];
+        for plan in r.plans.iter_mut() {
+            let before = plan.bindings.len();
+            plan.bindings.retain(|b| b.sub_id != sub_id);
+            let mut dirty = plan.bindings.len() != before;
+            if plan.default_binding.sub_id == sub_id {
+                plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
+                dirty = true;
+            }
+            if dirty {
+                changed.push(plan.clone());
+            }
+        }
+        (name, changed)
+    };
+    if let Ok(db) = app.db.lock() {
+        if let Err(e) = db.delete_subscription(sub_id) {
+            crate::logger::warn("aisub.db", &format!("删除订阅失败: {}", e));
+        }
+        for plan in &changed_plans {
+            if let Err(e) = db.save_agent_plan(plan) {
+                crate::logger::warn("aisub.db", &format!("保存 Agent 绑定失败: {}", e));
+            }
+        }
+    }
+    let agent_errs = refresh_enabled_agent_configs(app);
+    app.emit_subscriptions_updated();
+    if agent_errs.is_empty() {
+        format!("已删除订阅「{}」", name)
+    } else {
+        format!(
+            "已删除订阅「{}」（以下 Agent 配置刷新失败: {}）",
+            name,
+            agent_errs.join("；")
+        )
+    }
+}
+
+/// Fetch the subscription's remote `/models` list and cache it for UI use.
+pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String, String> {
+    let sub = app.find_sub(sub_id).ok_or("未知订阅")?;
+    let models = crate::state::fetch_remote_models(&sub).await?;
+    let count = models.len();
+    if let Ok(mut cache) = app.fetched_models.lock() {
+        cache.insert(sub_id.to_string(), models);
+    }
+    Ok(format!("✓ 已从 /models 获取 {} 个模型", count))
+}
+
+pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
+    if let Err(err) = app.models_dev.ensure_fresh().await {
+        if app.models_dev.cached_count() == 0 {
+            return format!("models.dev 拉取失败: {}", err);
+        }
+    }
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        if let Some((matched_prov, matched_id)) = app.models_dev.enrich_for_provider(&sub.provider_id, m) {
+            update_sub(app, &sub);
+            let matched_label = if matched_prov.is_empty() {
+                matched_id
+            } else {
+                format!("{} / {}", matched_prov, matched_id)
+            };
+            return super::common::with_refreshed_agents(
+                app,
+                format!(
+                    "✓ 已从 models.dev 同步 {} 参数（匹配：{}）",
+                    model_id, matched_label
+                ),
+            );
+        }
+        return format!("未在 models.dev 中找到 {} 的匹配项", model_id);
+    }
+    String::new()
+}
+
+pub fn update_model_limits(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+    ctx_k: i32,
+    out_k: i32,
+) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        m.context_limit_k = ctx_k;
+        m.max_output_tokens_k = out_k;
+        update_sub(app, &sub);
+        return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 上下文/输出上限", model_id));
+    }
+    String::new()
+}
+
+/// 更新模型的显示名称（空字符串表示恢复为默认，即回退展示模型 ID）。
+pub fn update_model_display_name(app: &AppState, sub_id: &str, model_id: &str, display_name: &str) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        m.display_name = display_name.trim().to_string();
+        let shown = if m.display_name.is_empty() { model_id.to_string() } else { m.display_name.clone() };
+        update_sub(app, &sub);
+        return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 显示名称", shown));
+    }
+    String::new()
+}
+
+pub fn toggle_model_modality(app: &AppState, sub_id: &str, model_id: &str, modality: &str) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        if let Some(pos) = m.input_modalities.iter().position(|x| x == modality) {
+            if m.input_modalities.len() > 1 {
+                m.input_modalities.remove(pos);
+            }
+        } else {
+            m.input_modalities.push(modality.to_string());
+        }
+        update_sub(app, &sub);
+        return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 输入模态", model_id));
+    }
+    String::new()
+}
+
+pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, level: &str) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
+        if let Some(pos) = m.reasoning_levels.iter().position(|x| x == level) {
+            m.reasoning_levels.remove(pos);
+        } else {
+            m.reasoning_levels.push(level.to_string());
+        }
+        update_sub(app, &sub);
+        return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 思考强度", model_id));
+    }
+    String::new()
+}
+
+/// Add/remove model bindings for a subscription across all agents.
+pub fn add_models_to_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    let cached_specs: Vec<crate::model::ModelSpec> = app
+        .fetched_models
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(sub_id).cloned())
+        .unwrap_or_default();
+    let mut added = 0;
+    for mid in model_ids {
+        if sub.models.iter().any(|m| m.id == *mid) {
+            continue;
+        }
+        let spec = cached_specs
+            .iter()
+            .find(|m| m.id == *mid)
+            .cloned()
+            .unwrap_or_else(|| crate::model::ModelSpec::new(mid, 200, 16, &["text", "image"], &[]));
+        sub.models.push(spec);
+        added += 1;
+    }
+    if added > 0 {
+        update_sub(app, &sub);
+        return format!("✓ 已向 {} 添加 {} 个模型", sub.name, added);
+    }
+    String::new()
+}
+
+pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> String {
+    let mut sub = match app.find_sub(sub_id) {
+        Some(s) => s,
+        None => return String::new(),
+    };
+    if model_ids.is_empty() {
+        return String::new();
+    }
+    let before = sub.models.len();
+    let mut last_removed = String::new();
+    sub.models.retain(|m| {
+        if model_ids.contains(&m.id) {
+            last_removed = m.id.clone();
+            false
+        } else {
+            true
+        }
+    });
+    let removed = before - sub.models.len();
+    if removed == 0 {
+        return String::new();
+    }
+    update_sub(app, &sub);
+    let changed_plans = {
+        let mut changed_out = vec![];
+        if let Ok(mut r) = app.router.write() {
+            for plan in r.plans.iter_mut() {
+                let mut changed = false;
+                plan.bindings.retain(|b| {
+                    let hit = b.sub_id == sub_id && model_ids.contains(&b.model_id);
+                    if hit {
+                        changed = true;
+                    }
+                    !hit
+                });
+                if plan.default_binding.sub_id == sub_id
+                    && model_ids.contains(&plan.default_binding.model_id)
+                {
+                    plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
+                    changed = true;
+                }
+                if changed {
+                    changed_out.push(plan.clone());
+                }
+            }
+        }
+        changed_out
+    };
+    if let Ok(db) = app.db.lock() {
+        for plan in &changed_plans {
+            if let Err(e) = db.save_agent_plan(plan) {
+                crate::logger::warn("aisub.db", &format!("保存 Agent 绑定失败: {}", e));
+            }
+        }
+    }
+    let msg = if removed == 1 {
+        format!("✓ 已从 {} 移除模型 {}", sub.name, last_removed)
+    } else {
+        format!("✓ 已从 {} 移除 {} 个模型", sub.name, removed)
+    };
+    super::common::with_refreshed_agents(app, msg)
+}
+
+pub fn remote_catalog_for_sub(app: &AppState, sub_id: &str) -> Vec<String> {
+    app.fetched_models
+        .lock()
+        .ok()
+        .and_then(|cache| {
+            cache
+                .get(sub_id)
+                .map(|list| list.iter().map(|m| m.id.clone()).collect())
+        })
+        .unwrap_or_default()
+}
+
