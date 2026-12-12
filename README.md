@@ -2,9 +2,9 @@
 
 **[简体中文](#简体中文) | [English](#english)**
 
-统一管理多个 AI 编程 Agent 的模型来源：把 OpenCode、Claude Code、Claude Desktop、Codex、omp、Antigravity 等工具的模型请求，集中路由到你自己的模型订阅与 API Key 上。
+桌面应用的统一配置管理平台——一处管理多个 AI 编程 Agent 的模型来源、MCP 服务器、Skills，以及实时本地路由与配额监控。无需各 Agent 应用单独配置，ProviderDock 集中 OpenCode、Claude Code、Codex、omp、Antigravity 的模型请求，统一管理订阅账号、MCP 工具和技能库。
 
-ProviderDock 是一款基于 Tauri 构建的桌面应用，应用数据保存在本机 `~/.providerdock` 目录。
+ProviderDock 基于 Tauri 构建，所有数据保存在 `~/.providerdock` 目录。
 
 ## 界面预览 | Screenshots
 
@@ -188,9 +188,9 @@ src-tauri/              Rust 后端
 
 **[简体中文](#简体中文) | [English](#english)**
 
-Manage model sources for all your AI coding agents in one place: route requests from OpenCode, Claude Code, Claude Desktop, Codex, omp, and Antigravity to your own model subscriptions and API keys.
+Desktop application for unified configuration—manage model sources, MCP servers, and skills for multiple AI coding agents in one place, with real-time local routing and quota monitoring. Instead of configuring each agent individually, ProviderDock centralizes requests from OpenCode, Claude Code, Codex, omp, and Antigravity, while letting you manage subscriptions, MCP tools, and skill libraries together.
 
-ProviderDock is a desktop application built with Tauri. Application data is stored locally in `~/.providerdock`.
+ProviderDock is built with Tauri. All data is stored locally in `~/.providerdock`.
 
 ### Features
 
