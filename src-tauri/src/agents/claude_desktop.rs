@@ -7,12 +7,22 @@ use std::path::{Path, PathBuf};
 
 pub struct ClaudeDesktopAgent;
 
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 fn claude_desktop_dir(third_party: bool) -> PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .or_else(|_| dirs::config_dir().ok_or(()))
-            .unwrap_or_else(|_| dirs::home_dir().unwrap_or_default().join("AppData/Roaming"))
+    // Windows 上两者分家：主程序配置在 APPDATA(Roaming)（deploymentMode 就在这份里），
+    // 3p 版界面以 --user-data-dir 指向 LOCALAPPDATA 启动，configLibrary 也落在那边。
+    let base = if cfg!(windows) && third_party {
+        env_path("LOCALAPPDATA")
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("AppData/Local"))
+    } else if cfg!(windows) {
+        env_path("APPDATA")
+            .or_else(dirs::config_dir)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("AppData/Roaming"))
     } else if cfg!(target_os = "macos") {
         dirs::home_dir()
             .unwrap_or_default()
@@ -365,5 +375,20 @@ impl Agent for ClaudeDesktopAgent {
             claude_desktop_dir(false).join("claude_desktop_config.json")
         };
         read_json_mcp(&target.to_string_lossy(), "mcpServers")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_third_party_dir_lives_in_local_appdata() {
+        use super::{claude_desktop_dir, env_path};
+        if let Some(local) = env_path("LOCALAPPDATA") {
+            assert_eq!(claude_desktop_dir(true), local.join("Claude-3p"));
+        }
+        if let Some(roaming) = env_path("APPDATA") {
+            assert_eq!(claude_desktop_dir(false), roaming.join("Claude"));
+        }
     }
 }
