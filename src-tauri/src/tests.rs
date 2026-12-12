@@ -484,7 +484,7 @@ fn session_lock_redirects_background_model_to_locked_binding() {
     // 会话首条请求（主对话，model-a）：锁定 model-a。
     let r1 = resolve_route(
         &[sub_a.clone(), sub_b.clone()],
-        &[plan.clone()],
+        std::slice::from_ref(&plan),
         ag.as_ref(),
         "antigravity",
         "model-a",
@@ -498,7 +498,7 @@ fn session_lock_redirects_background_model_to_locked_binding() {
     // 同会话第二条请求携带 hy4-flash（后台征用）：改道回锁定的 model-a。
     let r2 = resolve_route(
         &[sub_a.clone(), sub_b.clone()],
-        &[plan.clone()],
+        std::slice::from_ref(&plan),
         ag.as_ref(),
         "antigravity",
         "hy4-flash",
