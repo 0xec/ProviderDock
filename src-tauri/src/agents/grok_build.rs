@@ -326,4 +326,15 @@ impl Agent for GrokBuildAgent {
         let text = fs::read_to_string(expand_home(config_path())).unwrap_or_default();
         crate::agents::config_io::scan_toml_mcp(&text)
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读解析 ~/.grok/sessions/**/usage.json（按 Turn 与模型汇总，含精确成本）",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(crate::usage_import::grok_build::GrokBuildUsageSource::default()))
+    }
 }
