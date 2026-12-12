@@ -2885,6 +2885,7 @@ dependencies = [
  "toml_edit",
  "uuid",
  "window-vibrancy",
+ "windows",
 ]
 
 [[package]]
