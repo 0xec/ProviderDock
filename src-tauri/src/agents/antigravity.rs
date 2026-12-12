@@ -165,4 +165,15 @@ impl Agent for AntigravityAgent {
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.gemini/config/mcp_config.json", "mcpServers")
     }
+
+    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
+        crate::agents::LocalUsageCapability {
+            support: "full",
+            note: "只读增量解析 ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl",
+        }
+    }
+
+    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
+        Some(Box::new(crate::usage_import::antigravity::AntigravityUsageSource::default()))
+    }
 }
