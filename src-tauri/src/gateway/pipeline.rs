@@ -1,4 +1,5 @@
 use crate::agents;
+use crate::gateway::background_probe::{classify_probe, ProbeKind};
 use crate::gateway::http::{
     finish_chunked, write_chunk, write_chunked_head, write_simple, ParsedHttpRequest,
 };
@@ -109,23 +110,36 @@ pub async fn handle_request(
         )
     };
     // 客户端后台通道识别（第二道防线，公共逻辑见 background_probe 模块）：
-    // 判定为后台探针（无工具定义的小 body 请求）时改道到该 Agent 的默认绑定。
-    if let Some(_kind) = crate::gateway::background_probe::classify_probe(&req_json, req.body.len())
-    {
-        if let Some(plan) = agent_plan {
-            let redirected = crate::gateway::background_probe::redirect_to_default_binding(
-                &mut route,
-                &agent_id,
-                &incoming_model,
-                &subs,
-                &plan.default_binding.sub_id,
-                &plan.default_binding.model_id,
-            );
-            if redirected {
+    // 普通后台探针（无工具定义的小 body 请求）改道到该 Agent 的默认绑定；
+    // 网关健康检查保留按请求模型解析出的路由，避免默认绑定上游拒绝探针。
+    if let Some(kind) = classify_probe(&req_json, req.body.len()) {
+        match kind {
+            ProbeKind::ToollessSmallRequest => {
+                if let Some(plan) = agent_plan {
+                    let redirected = crate::gateway::background_probe::redirect_to_default_binding(
+                        &mut route,
+                        &agent_id,
+                        &incoming_model,
+                        &subs,
+                        &plan.default_binding.sub_id,
+                        &plan.default_binding.model_id,
+                    );
+                    if redirected {
+                        crate::logger::info(
+                            "aisub.gateway",
+                            &format!(
+                                "Probe redirect: model={} -> {} (agent={})",
+                                incoming_model, route.model_id, agent_id
+                            ),
+                        );
+                    }
+                }
+            }
+            ProbeKind::GatewayHealthCheck => {
                 crate::logger::info(
                     "aisub.gateway",
                     &format!(
-                        "Probe redirect: model={} -> {} (agent={})",
+                        "Health probe kept on model={} -> {} (agent={})",
                         incoming_model, route.model_id, agent_id
                     ),
                 );
