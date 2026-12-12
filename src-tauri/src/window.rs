@@ -9,6 +9,9 @@
 //! window -> state (settings storage), window -> paths.
 
 use crate::state::{self, AppState};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::Emitter;
 use tauri::Manager;
 // Import widget sync function for desktop companion visibility
@@ -295,7 +298,7 @@ fn with_float_ns_window<R>(
 /// Re-apply the native backdrop from persisted settings (after create, after
 /// opacity changes, or when "floatVisible" recreates the window).
 #[cfg(target_os = "macos")]
-fn refresh_float_backdrop(app: &tauri::AppHandle, state: &state::AppInner) {
+pub(crate) fn refresh_float_backdrop(app: &tauri::AppHandle, state: &state::AppInner) {
     let opacity = float_opacity(state);
     let theme_mode = get_setting(state, "themeMode").unwrap_or_else(|| "dark".to_string());
     let _ = with_float_ns_window(app, |ns_win| {
@@ -303,8 +306,110 @@ fn refresh_float_backdrop(app: &tauri::AppHandle, state: &state::AppInner) {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
-fn refresh_float_backdrop(_app: &tauri::AppHandle, _state: &state::AppInner) {}
+#[cfg(windows)]
+pub(crate) fn refresh_float_backdrop(app: &tauri::AppHandle, state: &state::AppInner) {
+    use tauri::window::{Effect, EffectsBuilder};
+
+    // The pill shape is a capsule: a DWM backdrop always fills the
+    // rectangular window and cannot follow a 23px corner radius, so the
+    // material is only applied to the expanded card.
+    let pill = get_setting(state, "winWidgetMode").is_some_and(|v| v == "1");
+    let material = get_setting(state, "floatEffect").unwrap_or_else(|| "acrylic".to_string());
+
+    let Some(win) = app.get_webview_window("float") else {
+        return;
+    };
+    let theme_mode = get_setting(state, "themeMode").unwrap_or_else(|| "dark".to_string());
+    let dark = match theme_mode.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => !matches!(win.theme(), Ok(tauri::Theme::Light)),
+    };
+
+    // Centralize material mapping in a match block for better maintainability.
+    let effect = if pill {
+        None
+    } else {
+        match material.as_str() {
+            "mica" => Some(if dark {
+                Effect::MicaDark
+            } else {
+                Effect::MicaLight
+            }),
+            "micaAlt" => Some(if dark {
+                Effect::TabbedDark
+            } else {
+                Effect::TabbedLight
+            }),
+            "none" => None,
+            _ => Some(Effect::Acrylic),
+        }
+    };
+
+    let Some(effect) = effect else {
+        let _ = win.set_effects(None::<tauri::utils::config::WindowEffectsConfig>);
+        set_native_window_frame(&win, None);
+        return;
+    };
+    let _ = win.set_effects(EffectsBuilder::new().effect(effect).build());
+    set_native_window_frame(&win, Some(dark));
+}
+
+/// Round the Win11 window and remove its system border. Without the corner
+/// preference DWM paints its backdrop across the full rectangular window,
+/// leaving square corners around the rounded card. `dark` also selects the
+/// DWM light or dark acrylic tint; `None` restores the window defaults.
+#[cfg(windows)]
+fn set_native_window_frame(win: &tauri::WebviewWindow, dark: Option<bool>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+
+    let Ok(hwnd) = win.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(hwnd.0);
+    let corner = if dark.is_some() {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    let border = if dark.is_some() {
+        DWMWA_COLOR_NONE
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
+    // SAFETY: every pointer below refers to a live local of the length passed
+    // alongside it; the calls only update this window's DWM attributes.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&corner).cast(),
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            std::ptr::from_ref(&border).cast(),
+            std::mem::size_of_val(&border) as u32,
+        );
+        if let Some(dark) = dark {
+            let dark_flag = u32::from(dark);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                std::ptr::from_ref(&dark_flag).cast(),
+                std::mem::size_of_val(&dark_flag) as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn refresh_float_backdrop(_app: &tauri::AppHandle, _state: &state::AppInner) {}
 
 pub fn toggle_floating_widget(app: &tauri::AppHandle, state: &AppState) -> Result<bool, String> {
     if let Some(w) = app.get_webview_window("float") {
@@ -348,7 +453,13 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
         .map(|v| v != "0" && v != "false")
         .unwrap_or(true);
     let (w, h) = if pill { (210.0, 46.0) } else { (380.0, 330.0) };
-    let builder =
+    // Pass the position to the native builder. On Windows, moving a window
+    // that is still hidden via set_position is ignored, which made the widget
+    // reopen at the OS default location. Off-monitor saved points pin to
+    // (0, 0) so the widget stays reachable.
+    let saved_position = resolve_saved_position(app, state, "floatPosX", "floatPosY")
+        .map(|(x, y, on_screen)| if on_screen { (x, y) } else { (0.0, 0.0) });
+    let mut builder =
         WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
             .title("AI 额度总览")
             .inner_size(w, h)
@@ -356,16 +467,19 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
             .transparent(true)
             .background_color(tauri::window::Color(0, 0, 0, 0))
             .resizable(true)
+            .minimizable(false)
+            .maximizable(false)
             .always_on_top(always_on_top)
             .skip_taskbar(true)
             .shadow(false);
+    if let Some((x, y)) = saved_position {
+        builder = builder.position(x, y);
+    }
     #[cfg(target_os = "macos")]
     let builder = builder.visible_on_all_workspaces(true);
     let win = builder.build().map_err(|e| e.to_string())?;
-    refresh_float_backdrop(app, state);
-    // Off-monitor saved points pin the widget to (0, 0) so it stays reachable.
-    restore_geometry(app, &win, "floatPosX", "floatPosY", false);
     let _ = win.show();
+    refresh_float_backdrop(app, state);
     Ok(())
 }
 
@@ -438,6 +552,63 @@ pub fn set_floating_opacity(
 
 // ---------- Window geometry (saved positions) ----------
 
+const FLOAT_POSITION_SAVE_DELAY: Duration = Duration::from_millis(350);
+
+struct PendingFloatPosition {
+    state: AppState,
+    x: f64,
+    y: f64,
+}
+
+static FLOAT_POSITION_TX: OnceLock<Option<Sender<PendingFloatPosition>>> = OnceLock::new();
+
+fn persist_float_position(state: &AppState, x: f64, y: f64) {
+    set_setting(state, "floatPosX", &format!("{:.1}", x));
+    set_setting(state, "floatPosY", &format!("{:.1}", y));
+}
+
+/// Coalesce the stream of `Moved` events produced while dragging into one DB
+/// write after the window settles. Saving on every movement event would turn
+/// a single drag into dozens of SQLite writes.
+fn float_position_writer(rx: Receiver<PendingFloatPosition>) {
+    loop {
+        let Ok(mut pending) = rx.recv() else {
+            return;
+        };
+        loop {
+            match rx.recv_timeout(FLOAT_POSITION_SAVE_DELAY) {
+                Ok(next) => pending = next,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    persist_float_position(&pending.state, pending.x, pending.y);
+                    return;
+                }
+            }
+        }
+        persist_float_position(&pending.state, pending.x, pending.y);
+    }
+}
+
+fn queue_float_position(state: AppState, x: f64, y: f64) {
+    let sender = FLOAT_POSITION_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<PendingFloatPosition>();
+        std::thread::Builder::new()
+            .name("float-position-save".into())
+            .spawn(move || float_position_writer(rx))
+            .ok()
+            .map(|_| tx)
+    });
+    let pending = PendingFloatPosition {
+        state: state.clone(),
+        x,
+        y,
+    };
+    if sender.as_ref().is_some_and(|tx| tx.send(pending).is_ok()) {
+        return;
+    }
+    persist_float_position(&state, x, y);
+}
+
 /// Persist the window's position in *logical* pixels under `x_key`/`y_key`.
 /// Saving raw physical values breaks restore on scaled (Retina) displays, so
 /// the float widget and the main window share this one implementation.
@@ -462,33 +633,39 @@ pub fn save_float_position(win: &tauri::Window) {
     save_geometry(win, "floatPosX", "floatPosY");
 }
 
+/// Persist a move as soon as the drag settles. Relying only on focus loss and
+/// process exit misses force-quits and crashes, which made the next launch
+/// reopen the float widget at its default position.
+pub fn save_float_position_after_move(win: &tauri::Window, position: tauri::PhysicalPosition<i32>) {
+    let Some(state) = win.try_state::<AppState>() else {
+        return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    queue_float_position(
+        state.inner().clone(),
+        position.x as f64 / scale,
+        position.y as f64 / scale,
+    );
+}
+
 pub fn save_main_position(win: &tauri::Window) {
     save_geometry(win, "mainPosX", "mainPosY");
 }
 
-/// Restore a saved position when it is plausible: values far outside the
-/// primary display's logical bounds are treated as stale *physical* pixels
-/// (older builds stored those) and divided by the current scale factor. The
-/// point must land on some connected monitor; otherwise `keep_default` decides
-/// the fallback — keep the default placement (main window) or pin to (0, 0)
-/// (float widget) — so a display disconnected since last session can never
-/// strand the window off-screen.
-fn restore_geometry(
+/// Resolve a saved position into logical coordinates and whether it still
+/// lands on a connected monitor. Values far outside the primary display's
+/// bounds are treated as stale *physical* pixels from older builds.
+fn resolve_saved_position(
     app: &tauri::AppHandle,
-    win: &tauri::WebviewWindow,
+    state: &state::AppInner,
     x_key: &str,
     y_key: &str,
-    keep_default: bool,
-) {
-    // Same pre-`manage()` window: nothing saved to restore from yet.
-    let Some(state) = win.try_state::<state::AppInner>() else {
-        return;
-    };
+) -> Option<(f64, f64, bool)> {
     let (Some(raw_x), Some(raw_y)) = (
-        get_setting(state.inner(), x_key).and_then(|v| v.parse::<f64>().ok()),
-        get_setting(state.inner(), y_key).and_then(|v| v.parse::<f64>().ok()),
+        get_setting(state, x_key).and_then(|v| v.parse::<f64>().ok()),
+        get_setting(state, y_key).and_then(|v| v.parse::<f64>().ok()),
     ) else {
-        return; // No saved position: keep the default placement.
+        return None;
     };
     let primary = app.primary_monitor().ok().flatten();
     let (pw, ph) = primary
@@ -511,10 +688,26 @@ fn restore_geometry(
         let s = m.size().to_logical::<f64>(m.scale_factor());
         x >= p.x && y >= p.y && x <= p.x + s.width - 1.0 && y <= p.y + s.height - 1.0
     });
+    Some((x, y, on_screen))
+}
+
+/// Restore the main window's saved position. Off-screen points keep the
+/// default placement, which is always reachable.
+fn restore_geometry(
+    app: &tauri::AppHandle,
+    win: &tauri::WebviewWindow,
+    x_key: &str,
+    y_key: &str,
+) {
+    // Same pre-`manage()` window: nothing saved to restore from yet.
+    let Some(state) = win.try_state::<state::AppInner>() else {
+        return;
+    };
+    let Some((x, y, on_screen)) = resolve_saved_position(app, state.inner(), x_key, y_key) else {
+        return; // No saved position: keep the default placement.
+    };
     if on_screen {
         let _ = win.set_position(tauri::LogicalPosition::new(x, y));
-    } else if !keep_default {
-        let _ = win.set_position(tauri::LogicalPosition::new(0.0, 0.0));
     }
 }
 
@@ -541,15 +734,10 @@ pub fn show_main_window(app: &tauri::AppHandle) {
 }
 
 pub fn toggle_float_window(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("float") {
-        let visible = w.is_visible().unwrap_or(false);
-        if visible {
-            let _ = w.hide();
-        } else {
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
-    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let _ = toggle_floating_widget(app, state.inner());
 }
 
 /// Silent start: keep the app in the menu bar only, no main window.
@@ -608,7 +796,7 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 /// keep the default placement (centered), which is always sane.
 pub fn restore_main_position(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        restore_geometry(app, &w, "mainPosX", "mainPosY", true);
+        restore_geometry(app, &w, "mainPosX", "mainPosY");
     }
 }
 
