@@ -71,6 +71,8 @@ export type AgentInfo = {
   env: Record<string, string>;
   bindings: Binding[];
   bindingCount: number;
+  localUsageSupport?: "full" | "partial" | "unsupported";
+  localUsageNote?: string;
 };
 
 export type ProviderInfo = {
@@ -128,6 +130,26 @@ export type UsageLog = {
   date: string;
   status: number;
   errorBody: string;
+  source?: "gateway" | "local" | string;
+  tsMs?: number;
+};
+
+export type LocalUsageAgentStats = {
+  agentId: string;
+  scanned: number;
+  inserted: number;
+  updated: number;
+  skippedDedup: number;
+  warnings: string[];
+};
+
+export type LocalUsageSyncReport = {
+  skippedBusy: boolean;
+  totalScanned: number;
+  totalInserted: number;
+  totalUpdated: number;
+  totalSkippedDedup: number;
+  agents: LocalUsageAgentStats[];
 };
 
 export const FLOAT_EFFECTS = {
@@ -299,15 +321,24 @@ export const api = {
   updateSkill: (skillId: string) => invoke<string>("update_skill", { skillId }),
   updateAllSkills: () => invoke<string>("update_all_skills"),
 
-  analytics: (agentFilter: string, metricIdx: number, range = "30") =>
-    invoke<any>("compute_analytics", { agentFilter, metricIdx, range }),
-  logsPage: (agentFilter: string, range: string, page: number, pageSize = 20) =>
-    invoke<{ items: any[]; total: number }>("get_usage_logs_page", {
+  analytics: (agentFilter: string, metricIdx: number, range = "30", sourceFilter = "all") =>
+    invoke<any>("compute_analytics", { agentFilter, metricIdx, range, sourceFilter }),
+  logsPage: (
+    agentFilter: string,
+    range: string,
+    page: number,
+    pageSize = 20,
+    sourceFilter = "all",
+  ) =>
+    invoke<{ items: UsageLog[]; total: number }>("get_usage_logs_page", {
       agentFilter,
       range,
       page,
       pageSize,
+      sourceFilter,
     }),
+  syncLocalUsage: (resetCursors = false) =>
+    invoke<LocalUsageSyncReport>("sync_local_usage", { resetCursors }),
   clearLogs: () => invoke<string>("clear_usage_logs"),
   refreshAllQuotas: () => invoke<string>("refresh_all_quotas"),
   refreshQuota: (subId: string) =>
