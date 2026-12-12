@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   App as AntApp,
   Button,
@@ -99,6 +99,14 @@ function ResizableTitle(
   },
 ) {
   const { onResize, width, isLast, children, style, ...restProps } = props;
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+    };
+  }, []);
+
   if (!width || !onResize) {
     return (
       <th {...restProps} style={style}>
@@ -110,19 +118,24 @@ function ResizableTitle(
   const handlePointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    cleanupRef.current?.();
     const startX = e.clientX;
     const startWidth = width;
     const onMove = (ev: PointerEvent) => {
       onResize(Math.max(48, Math.round(startWidth + (ev.clientX - startX))));
     };
-    const onUp = () => {
+    const onEnd = () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
       document.body.style.cursor = "";
+      cleanupRef.current = null;
     };
+    cleanupRef.current = onEnd;
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
   };
 
   return (
@@ -147,7 +160,7 @@ function ResizableTitle(
 }
 
 export default function AnalyticsPage() {
-  const { usageLogs, agents, reload } = useApp();
+  const { usageLogs, agents, reload, toast } = useApp();
   const { modal } = AntApp.useApp();
   const { token } = theme.useToken();
   const iconColor = toHex(token.colorText, token.colorBgBase);
@@ -263,14 +276,16 @@ export default function AnalyticsPage() {
   }, [agents, usageLogs, agentIndex, iconColor]);
 
   const clearLogs = () => {
+    const count = Math.max(logTotal, usageLogs.length);
     modal.confirm({
       title: "确认清空统计数据？",
-      content: `将永久删除本地保存的全部请求日志与用量统计（共 ${usageLogs.length} 条），此操作不可恢复。`,
+      content: `将永久删除本地保存的全部请求日志与用量统计（共 ${count} 条），此操作不可恢复。`,
       okText: "确认清空",
       okButtonProps: { danger: true },
       cancelText: "取消",
       onOk: async () => {
-        await api.clearLogs();
+        const msg = await api.clearLogs();
+        if (msg) toast(msg);
         await reload();
       },
     });

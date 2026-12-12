@@ -52,7 +52,9 @@ impl Provider for CommandProvider {
         incoming: WireProtocol,
         model_id: &str,
     ) -> WireProtocol {
-        if incoming == WireProtocol::Anthropic && !model_id.to_lowercase().starts_with("claude") {
+        if incoming == WireProtocol::Anthropic
+            && !model_id.to_lowercase().starts_with("claude")
+        {
             WireProtocol::OpenAiChat
         } else if incoming != WireProtocol::Anthropic
             && sub.endpoint.to_lowercase().contains("anthropic")
@@ -64,7 +66,15 @@ impl Provider for CommandProvider {
     }
 
     fn resolve_endpoint(&self, sub: &SubscriptionAccount, protocol: WireProtocol) -> String {
-        let ep = sub.endpoint.trim().trim_end_matches('/');
+        let ep_owned = {
+            let raw = sub.endpoint.trim().trim_end_matches('/');
+            if raw.is_empty() {
+                self.default_endpoint_for_mode(sub.quota_mode)
+            } else {
+                raw.to_string()
+            }
+        };
+        let ep = ep_owned.trim_end_matches('/');
         if protocol == WireProtocol::Anthropic {
             return ep.strip_suffix("/v1").unwrap_or(ep).to_string();
         }
@@ -77,7 +87,12 @@ impl Provider for CommandProvider {
         } else {
             sub.quota_endpoint.trim()
         };
-        Some(QuotaRequest::get(url).bearer(&sub.api_key))
+        Some(
+            QuotaRequest::get(url)
+                .bearer(&sub.api_key)
+                .header("x-command-code-version", "1.0.0")
+                .header("x-cli-environment", "desktop"),
+        )
     }
 
     fn parse_quota_response(&self, _status: u16, body: &str) -> Result<QuotaSnapshot, String> {
@@ -93,15 +108,19 @@ impl Provider for CommandProvider {
         ] {
             let value = window_limits.get(key).cloned().unwrap_or(json!({}));
             let cap = js_num_or(value.get("cap").unwrap_or(&json!(0)), 0.0);
-            if cap <= 0.0 {
-                continue;
-            }
             let used = js_num_or(value.get("used").unwrap_or(&json!(0)), 0.0);
             let exceeded = value
                 .get("exceeded")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let percent = pct_clamp(100 - (used / cap * 100.0).round() as i64);
+            if cap <= 0.0 && !exceeded {
+                continue;
+            }
+            let percent = if cap > 0.0 {
+                pct_clamp(100 - (used / cap * 100.0).round() as i64)
+            } else {
+                0
+            };
             let reset = parse_reset_value(value.get("resetAt").unwrap_or(&json!(null)));
             let rw = RateWindow::new(period, percent, reset)
                 .with_quantity(QuotaQuantity::new(
@@ -141,13 +160,15 @@ impl Provider for CommandProvider {
                     || purchased > 0.0
                     || free > 0.0
                 {
-                    let primary_amount = if credits.contains_key("monthlyCredits") {
-                        monthly
+                    let (label, primary_amount) = if monthly > 0.0 {
+                        ("月度剩余", monthly)
+                    } else if purchased + free > 0.0 {
+                        ("可用余额", purchased + free)
                     } else {
-                        monthly + purchased + free
+                        ("月度剩余", monthly)
                     };
                     snap.balances.push(BalanceBucket {
-                        label: Some("月度剩余".into()),
+                        label: Some(label.into()),
                         currency: Currency::Usd,
                         kind: BalanceKind::Available {
                             amount: primary_amount,

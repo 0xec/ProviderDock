@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   App as AntApp,
-  Badge,
   Button,
   ConfigProvider,
   Layout,
@@ -23,7 +22,7 @@ import {
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppProvider, useApp } from "./store";
-import { useThemeSettings } from "./theme";
+import { isDarkMode, useThemeSettings } from "./theme";
 import { api } from "./api";
 import AgentsPage from "./pages/AgentsPage";
 import PoolPage from "./pages/PoolPage";
@@ -57,44 +56,48 @@ function TitleBar({
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
 }) {
-  const { settings, reload } = useApp();
+  const { settings, reload, toast } = useApp();
   const { token } = antdTheme.useToken();
+  const dark = isDarkMode(settings);
+  const gatewayRunning = settings.gatewayRunning ?? settings.gatewayAutoStart;
   const [busy, setBusy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const win = getCurrentWindow();
+  const win = useMemo(() => getCurrentWindow(), []);
   const isMacOS =
     typeof navigator !== "undefined" &&
     /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
   useEffect(() => {
     if (!isMacOS) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     const syncFullscreen = () => {
-      win.isFullscreen().then(setIsFullscreen).catch(() => {});
+      win.isFullscreen().then((v) => {
+        if (!disposed) setIsFullscreen(v);
+      }).catch(() => {});
     };
     syncFullscreen();
     win.onResized(syncFullscreen).then((fn) => {
-      unlisten = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     }).catch(() => {});
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [isMacOS, win]);
 
-  const toggleGateway = async () => {
-    setBusy(true);
-    try {
-      await api.gatewayToggle();
-      await reload();
-    } finally {
-      setBusy(false);
-    }
-  };
   const refresh = async () => {
     setBusy(true);
     try {
-      await api.refreshAllQuotas();
+      const msg = await api.refreshAllQuotas();
+      if (msg) toast(msg);
       await reload();
+    } catch (e) {
+      toast(`⚠ 刷新额度失败: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -143,19 +146,76 @@ function TitleBar({
         <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
 
         <Space size={6} align="center">
-          <Tooltip title="点击切换本地路由网关">
-            <Button size="small" loading={busy} onClick={toggleGateway}>
-              <Space size={6}>
-                <Badge
-                  color={settings.gatewayRunning ? token.colorSuccess : token.colorTextDisabled}
-                  dot
-                />
-                <span>{settings.gatewayRunning ? "路由已开启" : "路由未启动"}</span>
-              </Space>
+          <Tooltip
+            title={
+              gatewayRunning
+                ? `本地路由网关运行中 (127.0.0.1:${settings.gatewayActivePort || settings.gatewayPort})，点击停止`
+                : "本地路由网关未运行，点击启动"
+            }
+          >
+            <Button
+              size="small"
+              type="text"
+              onClick={async () => {
+                try {
+                  await api.setSetting("gatewayAutoStart", String(!gatewayRunning));
+                  await reload();
+                } catch (e) {
+                  toast(`⚠ 切换路由网关失败: ${String(e)}`);
+                }
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                height: 24,
+                padding: "0 10px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 500,
+                background: gatewayRunning
+                  ? dark
+                    ? "rgba(34, 197, 94, 0.14)"
+                    : "rgba(34, 197, 94, 0.10)"
+                  : dark
+                  ? "rgba(255, 255, 255, 0.06)"
+                  : "rgba(0, 0, 0, 0.04)",
+                border: `1px solid ${
+                  gatewayRunning
+                    ? dark
+                      ? "rgba(74, 222, 128, 0.35)"
+                      : "rgba(22, 163, 74, 0.30)"
+                    : token.colorBorderSecondary
+                }`,
+                color: gatewayRunning
+                  ? dark
+                    ? "#4ADE80"
+                    : "#15803D"
+                  : token.colorTextSecondary,
+              }}
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: gatewayRunning ? "#22C55E" : token.colorTextQuaternary,
+                  boxShadow: gatewayRunning ? "0 0 0 3px rgba(34, 197, 94, 0.22)" : "none",
+                  flex: "0 0 auto",
+                }}
+              />
+              <span>{gatewayRunning ? "网关运行中" : "网关未运行"}</span>
             </Button>
           </Tooltip>
-          <Tooltip title="悬浮窗总览">
-            <Button size="small" type="text" icon={<AppstoreOutlined />} onClick={() => api.toggleFloatingWidget()} />
+          <Tooltip title={settings.floatVisible ? "悬浮窗总览已开启" : "悬浮窗总览已关闭"}>
+            <Button
+              size="small"
+              type="text"
+              icon={<AppstoreOutlined style={{ color: settings.floatVisible ? token.colorSuccess : undefined }} />}
+              onClick={() => {
+                api.toggleFloatingWidget().catch((e) => toast(`⚠ 打开悬浮窗失败: ${String(e)}`));
+              }}
+            />
           </Tooltip>
           <Tooltip title="刷新全部额度">
             <Button
@@ -199,18 +259,18 @@ function TitleBar({
 
 function Shell() {
   const [tab, setTab] = useState("0");
-  const [prevTab, setPrevTab] = useState("0");
+  const prevTabRef = useRef("0");
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const hasSidebar = tab === "0" || tab === "1" || tab === "settings";
 
-  const toggleSettings = () => {
+  const toggleSettings = useCallback(() => {
     setTab((cur) => {
-      if (cur === "settings") return prevTab;
-      setPrevTab(cur);
+      if (cur === "settings") return prevTabRef.current;
+      prevTabRef.current = cur;
       return "settings";
     });
-  };
+  }, []);
 
   // Preferences shortcut (⌘, / Ctrl+,), matching the reference app.
   useEffect(() => {
@@ -222,7 +282,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [prevTab]);
+  }, [toggleSettings]);
 
   return (
     <Layout style={{ height: "100vh", overflow: "hidden" }}>

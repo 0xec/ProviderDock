@@ -1,7 +1,50 @@
 fn main() {
     #[cfg(target_os = "macos")]
     compile_macos_widget_bridge();
+    #[cfg(target_os = "macos")]
+    compile_smapp_bridge();
     tauri_build::build()
+}
+
+/// Compiles the SMAppService Objective-C bridge (login items with proper
+/// app icon/name in System Settings) and links it into the binary.
+#[cfg(target_os = "macos")]
+fn compile_smapp_bridge() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let m_src = PathBuf::from("macos-native/smapp.m");
+    println!("cargo:rerun-if-changed={}", m_src.display());
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let obj_path = out_dir.join("smapp.o");
+    let lib_path = out_dir.join("libsmapp.a");
+
+    let status = Command::new("clang")
+        .args([
+            "-c",
+            "-O",
+            "-fobjc-arc",
+            "-fmodules",
+            "-mmacosx-version-min=13.0",
+            "-o",
+            obj_path.to_str().unwrap(),
+            m_src.to_str().unwrap(),
+        ])
+        .status()
+        .expect("failed to invoke clang");
+    assert!(status.success(), "clang failed compiling smapp.m");
+
+    let ar_status = Command::new("ar")
+        .args(["rcs", lib_path.to_str().unwrap(), obj_path.to_str().unwrap()])
+        .status()
+        .expect("failed to invoke ar");
+    assert!(ar_status.success(), "ar failed creating libsmapp.a");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=smapp");
+    println!("cargo:rustc-link-lib=framework=ServiceManagement");
+    println!("cargo:rustc-link-lib=framework=Foundation");
 }
 
 #[cfg(target_os = "macos")]
