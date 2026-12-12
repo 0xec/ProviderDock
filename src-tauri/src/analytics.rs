@@ -132,8 +132,21 @@ pub fn compute_analytics(
         let in_t = parse_tokens(row.get("input").and_then(|v| v.as_str()).unwrap_or(""));
         let out_t = parse_tokens(row.get("output").and_then(|v| v.as_str()).unwrap_or(""));
         let cpct = parse_num(row.get("cachePct").and_then(|v| v.as_str()).unwrap_or(""));
-        let is_err = row.get("isError").and_then(|v| v.as_bool()).unwrap_or(false)
-            || row.get("httpStatus").and_then(|v| v.as_i64()).unwrap_or(200) >= 400;
+        let status_code = row
+            .get("httpStatus")
+            .or_else(|| row.get("status"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(200);
+        let source = row
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("gateway");
+        let is_status_err = if source == "local" && status_code == 0 {
+            false
+        } else {
+            status_code >= 400
+        };
+        let is_err = row.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) || is_status_err;
         let counts_for_cache = !is_err && in_t > 0;
 
         total_reqs += 1;
