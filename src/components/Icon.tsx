@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api } from "../api";
 
 const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string>>();

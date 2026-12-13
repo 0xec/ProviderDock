@@ -13,8 +13,8 @@ import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
 import { api, FLOAT_EFFECTS, type Snapshot, type Subscription } from "./api";
 import { isDarkMode, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
-import { BrandAvatar } from "./ui";
-import { formatResetCountdown } from "./format";
+import { BrandAvatar } from "./components/ui";
+import { formatResetCountdown } from "./utils/format";
 
 const { Text } = Typography;
 

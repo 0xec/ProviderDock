@@ -28,8 +28,8 @@ import {
   type CloudSyncProvider,
   type CloudSyncState,
 } from "../api";
-import { useApp } from "../store";
-import { SurfaceCard } from "../ui";
+import { useSnapshot, useToast } from "../store";
+import { SurfaceCard } from "./ui";
 
 const { Text, Title } = Typography;
 
@@ -133,7 +133,8 @@ function FormRow({
 }
 
 export default function CloudSyncSection() {
-  const { toast, reload } = useApp();
+  const { reload } = useSnapshot();
+  const toast = useToast();
   const { token } = theme.useToken();
   const [serverState, setServerState] = useState<CloudSyncState | null>(null);
   const [draft, setDraft] = useState<FormDraft>(DEFAULT_DRAFT);

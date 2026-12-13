@@ -3,6 +3,7 @@
 
 use super::common::{gateway_port, with_refreshed_agents};
 use super::hooks;
+use crate::settings::{get_setting_or, set_setting};
 use crate::state::AppState;
 use tauri::Emitter;
 use serde_json::{json, Value};
@@ -10,50 +11,27 @@ use std::sync::atomic::Ordering;
 
 // ---------- Settings and gateway lifecycle operations ----------
 
-fn setting(app: &AppState, key: &str, default_val: &str) -> String {
-    app.db
-        .lock()
-        .ok()
-        .map(|db| db.get_setting(key, default_val))
-        .unwrap_or_else(|| default_val.to_string())
-}
-
-/// Persist a setting with side effects: widget-layout keys notify listeners,
-/// and theme-affecting keys are broadcast window-wide (see `hooks`).
-pub fn set_setting(app: &AppState, key: &str, value: &str) {
-    if let Ok(db) = app.db.lock() {
-        let _ = db.set_setting(key, value);
-    }
-    if key == "quotaDisplayMode"
-        || key == "widgetBarWidthStyle"
-        || key == "widgetSubOrder"
-        || key == "widgetSubSelected"
-    {
-        app.emit_subscriptions_updated();
-    }
-}
-
 pub fn get_settings(app: &AppState) -> Value {
     json!({
-        "quotaDisplayMode": setting(app, "quotaDisplayMode", "used"),
-        "widgetBarWidthStyle": setting(app, "widgetBarWidthStyle", "fullWidth"),
-        "widgetSubOrder": serde_json::from_str::<Value>(&setting(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
-        "widgetSubSelected": serde_json::from_str::<Value>(&setting(app, "widgetSubSelected", "[]")).unwrap_or_else(|_| json!([])),
-        "launchAtLogin": setting(app, "launchAtLogin", "false") == "true",
-        "silentStart": setting(app, "silentStart", "false") == "true",
-        "gatewayAutoStart": setting(app, "gatewayAutoStart", "false") == "true",
-        "gatewayPort": setting(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),
-        "settingsCategory": setting(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),
-        "winWidgetMode": setting(app, "winWidgetMode", "0").parse::<i32>().unwrap_or(0),
-        "floatAlwaysOnTop": setting(app, "floatAlwaysOnTop", "1"),
-        "floatOpacity": setting(app, "floatOpacity", "1").parse::<f64>().unwrap_or(1.0),
-        "floatVisible": setting(app, "floatVisible", "true") == "true",
-        "floatEffect": setting(app, "floatEffect", "acrylic"),
-        "themeMode": setting(app, "themeMode", "dark"),
-        "lightPreset": setting(app, "lightPreset", "default"),
-        "darkPreset": setting(app, "darkPreset", "default"),
-        "highContrast": setting(app, "highContrast", "false") == "true",
-        "customAccent": setting(app, "customAccent", ""),
+        "quotaDisplayMode": get_setting_or(app, "quotaDisplayMode", "used"),
+        "widgetBarWidthStyle": get_setting_or(app, "widgetBarWidthStyle", "fullWidth"),
+        "widgetSubOrder": serde_json::from_str::<Value>(&get_setting_or(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
+        "widgetSubSelected": serde_json::from_str::<Value>(&get_setting_or(app, "widgetSubSelected", "[]")).unwrap_or_else(|_| json!([])),
+        "launchAtLogin": get_setting_or(app, "launchAtLogin", "false") == "true",
+        "silentStart": get_setting_or(app, "silentStart", "false") == "true",
+        "gatewayAutoStart": get_setting_or(app, "gatewayAutoStart", "false") == "true",
+        "gatewayPort": get_setting_or(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),
+        "settingsCategory": get_setting_or(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),
+        "winWidgetMode": get_setting_or(app, "winWidgetMode", "0").parse::<i32>().unwrap_or(0),
+        "floatAlwaysOnTop": get_setting_or(app, "floatAlwaysOnTop", "1"),
+        "floatOpacity": get_setting_or(app, "floatOpacity", "1").parse::<f64>().unwrap_or(1.0),
+        "floatVisible": get_setting_or(app, "floatVisible", "true") == "true",
+        "floatEffect": get_setting_or(app, "floatEffect", "acrylic"),
+        "themeMode": get_setting_or(app, "themeMode", "dark"),
+        "lightPreset": get_setting_or(app, "lightPreset", "default"),
+        "darkPreset": get_setting_or(app, "darkPreset", "default"),
+        "highContrast": get_setting_or(app, "highContrast", "false") == "true",
+        "customAccent": get_setting_or(app, "customAccent", ""),
         "logDir": crate::paths::logs_dir().to_string_lossy().to_string(),
         "logFile": crate::paths::log_file_path().to_string_lossy().to_string(),
         "backupDir": crate::paths::backups_dir().to_string_lossy().to_string(),
@@ -70,6 +48,14 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
         }
     }
     set_setting(app, key, value);
+    // Widget-layout keys notify the desktop companion listeners immediately.
+    if key == "quotaDisplayMode"
+        || key == "widgetBarWidthStyle"
+        || key == "widgetSubOrder"
+        || key == "widgetSubSelected"
+    {
+        app.emit_subscriptions_updated();
+    }
     if crate::cloud_sync::is_synced_setting_key(key) {
         app.notify_sync_dirty();
     }

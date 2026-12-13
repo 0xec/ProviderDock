@@ -22,10 +22,10 @@ import {
 import { ApiOutlined, DownOutlined, FileTextOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import CountUpPkg from "react-countup";
 import { Column } from "@ant-design/charts";
-import { useApp } from "../store";
+import { useSnapshot, useToast } from "../store";
 import { api, type UsageLog } from "../api";
-import { Icon } from "../Icon";
-import { SurfaceCard } from "../ui";
+import { Icon } from "../components/Icon";
+import { SurfaceCard } from "../components/ui";
 
 const CountUp =
   ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
@@ -165,7 +165,8 @@ function ResizableTitle(
 }
 
 export default function AnalyticsPage() {
-  const { usageLogs, agents, reload, toast } = useApp();
+  const { usageLogs, agents, reload } = useSnapshot();
+  const toast = useToast();
   const { modal } = AntApp.useApp();
   const { token } = theme.useToken();
   const iconColor = toHex(token.colorText, token.colorBgBase);

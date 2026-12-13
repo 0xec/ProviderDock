@@ -1,8 +1,8 @@
 import { Avatar, Card, theme, type CardProps } from "antd";
 import type { CSSProperties, ReactNode } from "react";
 import { useIcon } from "./Icon";
-import { useApp } from "./store";
-import { cardSurface, isDarkMode, successPill } from "./theme";
+import { useSnapshot } from "../store";
+import { cardSurface, isDarkMode, successPill } from "../theme";
 
 /**
  * Card with the 订阅池 surface — the one card look used across every page.
@@ -10,7 +10,7 @@ import { cardSurface, isDarkMode, successPill } from "./theme";
  * wrapper instead of re-declaring the colour themselves.
  */
 export function SurfaceCard({ style, ...rest }: CardProps) {
-  const { settings } = useApp();
+  const { settings } = useSnapshot();
   const { token } = theme.useToken();
   return (
     <Card
@@ -47,7 +47,7 @@ export function Pill({
   style?: CSSProperties;
 }) {
   const { token } = theme.useToken();
-  const { settings } = useApp();
+  const { settings } = useSnapshot();
   const palette = {
     neutral: { background: token.colorFillSecondary, color: token.colorTextSecondary },
     success: successPill(isDarkMode(settings)),

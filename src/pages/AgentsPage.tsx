@@ -29,8 +29,8 @@ import {
   PlusOutlined,
   UndoOutlined,
 } from "@ant-design/icons";
-import { useApp } from "../store";
-import { BrandAvatar, Pill, SurfaceCard } from "../ui";
+import { useSelection, useSnapshot } from "../store";
+import { BrandAvatar, Pill, SurfaceCard } from "../components/ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type AgentInfo, type CurrentConfigView, type Subscription } from "../api";
 
@@ -39,7 +39,7 @@ const { Text, Title } = Typography;
 type EnvRow = { key: string; value: string };
 
 function AgentEnvSection({ agent }: { agent: AgentInfo }) {
-  const { run } = useApp();
+  const { run } = useSnapshot();
   const [rows, setRows] = useState<EnvRow[]>([{ key: "", value: "" }]);
   const [error, setError] = useState("");
   const skipAutoSave = useRef(true);
@@ -153,7 +153,8 @@ export default function AgentsPage({
   onOpenPool: () => void;
   onOpenMcp: () => void;
 }) {
-  const { settings, agents, subscriptions, mcpServers, selectedAgentId, run } = useApp();
+  const { settings, agents, subscriptions, mcpServers, run } = useSnapshot();
+  const { selectedAgentId } = useSelection();
   const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
@@ -652,7 +653,7 @@ export default function AgentsPage({
 }
 
 function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
-  const { selectedAgentId, setSelectedAgentId } = useApp();
+  const { selectedAgentId, setSelectedAgentId } = useSelection();
   const { token } = antdTheme.useToken();
   if (agents.length === 0) {
     return (

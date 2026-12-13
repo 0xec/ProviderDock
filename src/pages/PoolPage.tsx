@@ -25,16 +25,16 @@ import {
   theme as antdTheme,
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
-import { useApp, useQuotaView } from "../store";
+import { useQuotaView, useSelection, useSnapshot, useToast } from "../store";
 import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
-import { BrandAvatar } from "../ui";
-import { formatResetCountdown } from "../format";
+import { BrandAvatar } from "../components/ui";
+import { formatResetCountdown } from "../utils/format";
 import { api, type ModelSpec, type Subscription } from "../api";
 
 const { Text } = Typography;
 
 function useMacSurface() {
-  const { settings } = useApp();
+  const { settings } = useSnapshot();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
   const borderColor = settings.highContrast
@@ -85,7 +85,9 @@ function MacSection({
 }
 
 export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
-  const { subscriptions, agents, selectedSubId, setSelectedSubId, run, reload, toast } = useApp();
+  const { subscriptions, agents, run, reload } = useSnapshot();
+  const { selectedSubId, setSelectedSubId } = useSelection();
+  const toast = useToast();
   const { dark, token, borderColor, groupStyle, pillBg, sidebarBg } = useMacSurface();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editSub, setEditSub] = useState<Subscription | null>(null);
@@ -738,7 +740,8 @@ function protocolLabelToOption(protocol: string | undefined, providerDefault: st
 }
 
 function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscription | null; onClose: () => void; onSaved: (msg: string) => void }) {
-  const { providers, toast } = useApp();
+  const { providers } = useSnapshot();
+  const toast = useToast();
   const { groupStyle } = useMacSurface();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);

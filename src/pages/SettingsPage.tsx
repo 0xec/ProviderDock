@@ -19,10 +19,10 @@ import {
   theme,
 } from "antd";
 import { HolderOutlined } from "@ant-design/icons";
-import { useApp } from "../store";
+import { useSnapshot, useToast } from "../store";
 import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
-import { SurfaceCard } from "../ui";
+import { SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
 
 const { Sider, Content } = Layout;
@@ -76,7 +76,8 @@ function SettingRow({
 }
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
-  const { settings, agents, subscriptions, run, reload, toast } = useApp();
+  const { settings, agents, subscriptions, run, reload } = useSnapshot();
+  const toast = useToast();
   const { token } = theme.useToken();
   const [category, setCategory] = useState("0");
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);

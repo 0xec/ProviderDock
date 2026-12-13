@@ -1,9 +1,11 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     anthropic_endpoint_for_sub, application_exists, command_exists, config_dir_exists,
-    endpoint_for_sub, Agent, AgentDescriptor, PlanCtx, LEGACY_PROVIDER_KEY,
+    endpoint_for_sub, Agent, AgentDescriptor, PlanCtx,
 };
-use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
+use crate::model::{
+    AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol, LEGACY_PROVIDER_KEY,
+};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;

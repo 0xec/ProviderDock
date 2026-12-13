@@ -21,10 +21,10 @@ import {
   MinusCircleOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
-import { useApp, type McpTestState } from "../store";
+import { useMcpTests, useSnapshot, useToast, type McpTestState } from "../store";
 import { api, type McpServer } from "../api";
-import { Icon } from "../Icon";
-import { toHex } from "../ui";
+import { Icon } from "../components/Icon";
+import { toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -55,19 +55,9 @@ function formatTestTooltip(state: McpTestState): string {
 export default function McpPage() {
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
-  const {
-    settings,
-    mcpServers,
-    agents,
-    run,
-    reload,
-    toast,
-    mcpTestStates,
-    testingAllMcp,
-    testMcp,
-    testAllMcp,
-    clearMcpTest,
-  } = useApp();
+  const { settings, mcpServers, agents, run, reload } = useSnapshot();
+  const toast = useToast();
+  const { mcpTestStates, testingAllMcp, testMcp, testAllMcp, clearMcpTest } = useMcpTests();
   const enabledAgents = agents.filter((a) => a.enabled);
   const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [editing, setEditing] = useState<McpServer | null>(null);
