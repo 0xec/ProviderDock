@@ -327,7 +327,7 @@ export default function CloudSyncSection() {
             云端同步
           </Title>
           <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.5 }}>
-            通过 S3 兼容存储或 iCloud 跨设备备份与同步订阅池、Agent 模型与排序、MCP、Skills、外部插件及应用设置；支持端到端加密、定时自动拉取与配置变更自动上传，覆盖本地前自动保留最近一次本地回滚备份。
+            通过 S3 兼容存储或 iCloud 跨设备备份与同步订阅池、Agent 模型与排序（不含各 Agent 本地启用开关）、MCP、Skills、外部插件及应用设置；支持端到端加密、定时自动拉取与配置变更自动上传，覆盖本地前自动保留最近一次本地回滚备份。
           </Text>
         </Flex>
       }

@@ -15,12 +15,18 @@ pub fn gateway_port(app: &AppState) -> u16 {
         .unwrap_or(18080)
 }
 
-/// Persist an agent plan to disk and refresh the in-memory router state.
-pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
+/// Persist an agent plan to disk and refresh the in-memory router state without notifying cloud sync.
+/// Used for device-local enable/disable switches that are excluded from cloud sync.
+pub fn save_plan_local(app: &AppState, plan: &crate::model::AgentConfigPlan) {
     if let Ok(db) = app.db.lock() {
         let _ = db.save_agent_plan(plan);
     }
     app.replace_plan(plan.clone());
+}
+
+/// Persist an agent plan to disk and refresh the in-memory router state.
+pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
+    save_plan_local(app, plan);
     app.notify_sync_dirty();
 }
 
