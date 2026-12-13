@@ -162,6 +162,7 @@ export default function AgentsPage({
   const [generatedPreview, setGeneratedPreview] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [resetHovered, setResetHovered] = useState(false);
   // Enabled-model ordering is the gateway's routing priority, so the list is
   // reorderable by drag; indices are tracked here to avoid a DnD dependency.
   const dragFrom = useRef(-1);
@@ -311,15 +312,6 @@ export default function AgentsPage({
                 <Flex vertical flex={1} style={{ minWidth: 200 }}>
                   <Space size={6}>
                     <Title level={5} style={{ margin: 0 }}>{agent.name}</Title>
-                    <Tooltip title="重置为默认">
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<UndoOutlined />}
-                        aria-label="重置为默认"
-                        onClick={confirmResetToDefault}
-                      />
-                    </Tooltip>
                     {!agent.installed && <Pill tone="neutral">未安装</Pill>}
                     <Pill tone={enabled ? "success" : "neutral"}>
                       {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
@@ -331,7 +323,35 @@ export default function AgentsPage({
                     </Text>
                   </Tooltip>
                 </Flex>
-                <Space>
+                <Space size={8}>
+                  <Tooltip title="恢复为官方出厂默认配置">
+                    <button
+                      type="button"
+                      aria-label="重置为默认"
+                      onClick={confirmResetToDefault}
+                      onMouseEnter={() => setResetHovered(true)}
+                      onMouseLeave={() => setResetHovered(false)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "1px 8px",
+                        borderRadius: 999,
+                        border: "none",
+                        fontSize: 11,
+                        fontWeight: 500,
+                        lineHeight: "18px",
+                        whiteSpace: "nowrap",
+                        cursor: "pointer",
+                        transition: "background 0.15s ease, color 0.15s ease",
+                        background: resetHovered ? token.colorFill : token.colorFillSecondary,
+                        color: resetHovered ? token.colorText : token.colorTextSecondary,
+                      }}
+                    >
+                      <UndoOutlined style={{ fontSize: 10 }} />
+                      重置为默认
+                    </button>
+                  </Tooltip>
                   <Text type="secondary">{enabled ? "已启用" : "未启用"}</Text>
                   <Switch checked={enabled} onChange={() => run(() => api.toggleAgentEnabled(agent.id))} />
                 </Space>
