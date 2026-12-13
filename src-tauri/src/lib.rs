@@ -76,7 +76,6 @@ fn spawn_quota_refresh_loop(state: App) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    paths::migrate_legacy_app_dir();
     logger::info("providerdock.app", "Application starting");
 
     tauri::Builder::default()

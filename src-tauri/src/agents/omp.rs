@@ -1,8 +1,6 @@
 use crate::agents::config_io::*;
 use crate::agents::{command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
-use crate::model::{
-    AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol, LEGACY_PROVIDER_KEY,
-};
+use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -245,7 +243,6 @@ impl Agent for OmpAgent {
         };
         let mut managed_keys: HashSet<String> = HashSet::new();
         managed_keys.insert("providerdock".into());
-        managed_keys.insert(LEGACY_PROVIDER_KEY.into());
         for b in &ordered {
             managed_keys.insert(b.sub_id.clone());
         }

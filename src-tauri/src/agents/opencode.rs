@@ -3,7 +3,7 @@ use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor,
     CurrentConfigView, PlanCtx,
 };
-use crate::model::{WireProtocol, LEGACY_PROVIDER_KEY};
+use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -114,7 +114,6 @@ impl Agent for OpenCodeAgent {
             );
         } else {
             providers.remove("providerdock");
-            providers.remove(LEGACY_PROVIDER_KEY);
             let mut built: Vec<(String, Value)> = vec![];
             for b in &ordered {
                 let sub = match ctx.find_sub(&b.sub_id) {
@@ -235,15 +234,11 @@ impl Agent for OpenCodeAgent {
                     if let Some(obj) = root.as_object_mut() {
                         if let Some(provs) = obj.get_mut("providers").and_then(|v| v.as_object_mut()) {
                             provs.remove("providerdock");
-                            provs.remove(LEGACY_PROVIDER_KEY);
                         }
                         if obj
                             .get("model")
                             .and_then(|v| v.as_str())
-                            .map(|s| {
-                                s.starts_with("providerdock/")
-                                    || s.starts_with(&format!("{}/", LEGACY_PROVIDER_KEY))
-                            })
+                            .map(|s| s.starts_with("providerdock/"))
                             .unwrap_or(false)
                         {
                             obj.remove("model");

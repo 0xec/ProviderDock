@@ -1,10 +1,6 @@
-use crate::agents::codex::{
-    is_toml_section_header,
-};
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
-    LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START,
 };
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
@@ -15,106 +11,29 @@ use toml_edit::{DocumentMut, Item, Table};
 
 pub struct GrokBuildAgent;
 
-const GROK_OLD_MCP_START: &str = "# --- providerdock mcp ---";
-const GROK_OLD_MCP_END: &str = "# --- end providerdock mcp ---";
-
 fn config_path() -> &'static str {
     "~/.grok/config.toml"
 }
 
-/// 从 TOML 表头 `[model.<name>]` 或 `[mcp_servers.<name>]` 中提取带引号的 `<name>`，
-/// 去掉首尾空白，再剥掉两侧引号。非法（引号不配对等）返回 `None`。
-fn extract_table_name(prefix: &str, header: &str) -> Option<String> {
-    let trimmed = header.trim();
-    let inner = trimmed.strip_prefix(prefix)?.strip_suffix(']')?.trim();
-    if inner.is_empty() {
-        return None;
-    }
-    if let Some(q) = inner.strip_prefix('"') {
-        if !q.ends_with('"') {
-            return None;
-        }
-        return Some(q[1..q.len() - 1].to_string());
-    }
-    if inner.contains(['.', ' ', '[', ']', '=']) {
-        return None;
-    }
-    Some(inner.to_string())
-}
-
-/// 解析 `[model.<name>]` 表头，返回模型名。
-fn parse_model_section(header: &str) -> Option<String> {
-    extract_table_name("[model.", header)
-}
-
-/// 删除 `text` 中 ProviderDock 托管的区块：
-///
-/// 1. 托管 MCP 标记块（`GROK_OLD_MCP_START`..`GROK_OLD_MCP_END`）；
-/// 2. `strip_models` 时移除 `[model.providerdock-*]` 表（同步 MCP 时保留）。
-///
-/// 其余用户与 Grok 自身的配置段落原样保留。
-pub(crate) fn strip_grok_managed_blocks(text: &str, strip_models: bool) -> String {
-    // 旧版本写的标记块按当前标记处理，升级后能一并清理。
-    let normalized = text
-        .replace(LEGACY_MCP_MARKER_START, GROK_OLD_MCP_START)
-        .replace(LEGACY_MCP_MARKER_END, GROK_OLD_MCP_END);
-    let lines: Vec<&str> = normalized.split('\n').collect();
-
-    // 先剥离 MCP 标记块（含块内的 [mcp_servers.*] 表），与 codex 的处理一致。
-    let mcp_start = lines.iter().position(|l| l.trim() == GROK_OLD_MCP_START);
-    let kept: Vec<&str> = match mcp_start {
-        Some(start_idx) => {
-            let mut end_idx = lines.len();
-            if let Some(rel_end) = lines[start_idx + 1..]
-                .iter()
-                .position(|l| l.trim() == GROK_OLD_MCP_END)
-            {
-                end_idx = start_idx + 1 + rel_end + 1;
-            }
-            let mut out: Vec<&str> = Vec::with_capacity(lines.len());
-            out.extend_from_slice(&lines[..start_idx]);
-            while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
-                out.pop();
-            }
-            if end_idx < lines.len() {
-                let mut tail_start = end_idx;
-                while tail_start < lines.len() && lines[tail_start].trim().is_empty() {
-                    tail_start += 1;
-                }
-                if tail_start < lines.len() {
-                    if !out.is_empty() {
-                        out.push("");
-                    }
-                    out.extend_from_slice(&lines[tail_start..]);
-                }
-            }
-            out
-        }
-        None => lines.clone(),
+/// 删除 Grok Build 配置中 ProviderDock 托管的模型表：
+/// `[model.providerdock-*]` 与 `[models]`，其余内容（含注释）原样保留。
+pub(crate) fn strip_grok_managed_models(text: &str) -> String {
+    let Ok(mut doc) = text.parse::<DocumentMut>() else {
+        return text.to_string();
     };
-
-    if strip_models {
-        let mut out: Vec<&str> = Vec::with_capacity(kept.len());
-        let mut skip = false;
-        for ln in &kept {
-            let t = ln.trim();
-            if is_toml_section_header(t) {
-                let is_managed_model = parse_model_section(t)
-                    .map(|n| n.starts_with("providerdock-"))
-                    .unwrap_or(false);
-                // 托管 [models] 表整表移除（default 指向托管键；用户键可在
-                // 下次 setup 时按原样重新写入）。
-                skip = is_managed_model || t == "[models]";
-            }
-            if skip {
-                continue;
-            }
-            out.push(ln);
+    let mut removal = ManagedTableRemoval::default();
+    if let Some(model_tbl) = doc.get_mut("model").and_then(|item| item.as_table_mut()) {
+        let managed: Vec<String> = model_tbl
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .filter(|name| name.starts_with("providerdock-"))
+            .collect();
+        for name in managed {
+            removal.remove(model_tbl, &name);
         }
-        out.join("\n")
-    } else {
-        kept.join("\n")
     }
+    removal.remove(doc.as_table_mut(), "models");
+    removal.finish(&mut doc)
 }
 
 fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -129,12 +48,6 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
     };
 
     let root = doc.as_table_mut();
-    // 旧版顶层标量键由 [models] 表接管；同名子表（[model.*]）不受影响。
-    for key in ["default", "model"] {
-        if root.get(key).map(|i| i.is_value()).unwrap_or(false) {
-            root.remove(key);
-        }
-    }
     if let Some(model_tbl) = root.get_mut("model").and_then(|i| i.as_table_mut()) {
         let managed: Vec<String> = model_tbl
             .iter()
@@ -271,10 +184,6 @@ impl Agent for GrokBuildAgent {
             config_path(),
             &base,
             mcp_servers,
-            &[
-                (GROK_OLD_MCP_START, GROK_OLD_MCP_END),
-                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-            ],
         )
         .map(|m| m.text)
         .unwrap_or(base)
@@ -294,17 +203,13 @@ impl Agent for GrokBuildAgent {
         if !real.exists() {
             return Ok(());
         }
-        // 全新安装（无备份）：按托管命名规则移除模型表与 MCP 块。
+        // 全新安装（无备份）：按托管命名规则移除模型表与 MCP 条目。
         let text = fs::read_to_string(&real).unwrap_or_default();
-        let text = strip_grok_managed_blocks(&text, true);
+        let text = strip_grok_managed_models(&text);
         let cleaned = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
             "grok-build",
             config_path(),
             &text,
-            &[
-                (GROK_OLD_MCP_START, GROK_OLD_MCP_END),
-                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-            ],
         );
         write_atomic(
             &real,
@@ -329,10 +234,6 @@ impl Agent for GrokBuildAgent {
             config_path(),
             &existing_raw,
             servers,
-            &[
-                (GROK_OLD_MCP_START, GROK_OLD_MCP_END),
-                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-            ],
         )?;
         atomic_write("grok-build", config_path(), &merged.text)?;
         crate::agents::config_io::record_mcp_owned_names(

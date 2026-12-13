@@ -8,27 +8,17 @@ fn meta_path(dir: &Path) -> PathBuf {
     dir.join(".providerdock-meta.json")
 }
 
-fn legacy_meta_path(dir: &Path) -> PathBuf {
-    dir.join(".ai-sub-switch-meta.json")
-}
-
 pub(super) fn read_meta(dir: &Path) -> Value {
-    for path in [meta_path(dir), legacy_meta_path(dir)] {
-        if let Some(v) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-        {
-            return v;
-        }
-    }
-    json!({})
+    std::fs::read_to_string(meta_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}))
 }
 
 pub(super) fn write_meta(dir: &Path, v: &Value) {
     if let Ok(s) = serde_json::to_string_pretty(v) {
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(meta_path(dir), s);
-        let _ = std::fs::remove_file(legacy_meta_path(dir));
     }
 }
 

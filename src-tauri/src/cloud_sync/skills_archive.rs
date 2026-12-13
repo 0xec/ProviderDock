@@ -62,7 +62,7 @@ fn should_skip_entry(name: &str) -> bool {
 }
 
 fn sanitize_skill_meta(name: &str, bytes: &[u8]) -> Vec<u8> {
-    if name != ".providerdock-meta.json" && name != ".ai-sub-switch-meta.json" {
+    if name != ".providerdock-meta.json" {
         return bytes.to_vec();
     }
     if let Ok(mut val) = serde_json::from_slice::<Value>(bytes) {
