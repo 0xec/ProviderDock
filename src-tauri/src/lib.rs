@@ -338,6 +338,14 @@ fn sync_all_mcp_servers(app: tauri::State<'_, App>) -> String {
     ops::mcp::sync_all_mcp(&app.inner().clone())
 }
 
+#[tauri::command]
+async fn test_mcp_server(
+    app: tauri::State<'_, App>,
+    mcp_id: String,
+) -> Result<ops::mcp_probe::McpTestResult, String> {
+    Ok(ops::mcp::test_mcp_server(&app.inner().clone(), &mcp_id).await)
+}
+
 // ---------- Skills commands ----------
 
 #[tauri::command]
@@ -819,6 +827,7 @@ pub fn run() {
             toggle_mcp_target,
             scan_agent_mcp_servers,
             sync_all_mcp_servers,
+            test_mcp_server,
             scan_agent_skills,
             toggle_skill_target,
             delete_skill,

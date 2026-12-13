@@ -223,6 +223,14 @@ export type UpdateInfo = {
   hasUpdate: boolean;
 };
 
+export type McpTestResult = {
+  ok: boolean;
+  message: string;
+  serverName?: string | null;
+  serverVersion?: string | null;
+  latencyMs: number;
+};
+
 export type CloudSyncProvider = "s3" | "icloud";
 
 export type CloudSyncS3Input = {
@@ -375,6 +383,7 @@ export const api = {
     invoke<string>("toggle_mcp_target", { mcpId, agentId }),
   scanMcp: () => invoke<string>("scan_agent_mcp_servers"),
   syncAllMcp: () => invoke<string>("sync_all_mcp_servers"),
+  testMcp: (mcpId: string) => invoke<McpTestResult>("test_mcp_server", { mcpId }),
 
   scanSkills: () => invoke<string>("scan_agent_skills"),
   toggleSkillTarget: (skillId: string, agentId: string) =>
