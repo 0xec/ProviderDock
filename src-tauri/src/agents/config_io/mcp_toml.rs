@@ -67,46 +67,6 @@ pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
     out
 }
 
-fn mcp_section_name(header: &str) -> Option<String> {
-    let inner = header.strip_prefix("[mcp_servers.")?.strip_suffix(']')?;
-    let first = inner.split('.').next()?.trim();
-    if first.is_empty() {
-        return None;
-    }
-    Some(first.trim_matches('"').trim_matches('\'').to_string())
-}
-
-/// 标记块内定义的 MCP server 名（含旧版本标记）。没有结束标记时，
-/// 遇到非 mcp_servers 表头即视为块结束。
-fn marked_mcp_names(text: &str, pairs: &[(&str, &str)]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for (start, end) in pairs {
-        let mut in_block = false;
-        for raw in text.split('\n') {
-            let line = raw.trim();
-            if in_block && line == *end {
-                in_block = false;
-                continue;
-            }
-            if line == *start {
-                in_block = true;
-                continue;
-            }
-            if !in_block {
-                continue;
-            }
-            if line.starts_with('[') && !line.starts_with("[mcp_servers.") {
-                in_block = false;
-                continue;
-            }
-            if let Some(name) = mcp_section_name(line) {
-                names.insert(name);
-            }
-        }
-    }
-    names
-}
-
 fn mcp_server_item(m: &Value) -> Option<(String, Table)> {
     let name = str_field(m, "name");
     let transport = str_field(m, "transport").trim().to_string();
@@ -157,12 +117,105 @@ pub struct TomlMcpMerge {
     pub owned: Vec<String>,
 }
 
-fn strip_marker_lines(text: &str, pairs: &[(&str, &str)]) -> String {
-    let markers: HashSet<&str> = pairs.iter().flat_map(|(s, e)| [*s, *e]).collect();
-    text.split('\n')
-        .filter(|line| !markers.contains(line.trim()))
-        .collect::<Vec<_>>()
-        .join("\n")
+fn collect_explicit_tables(
+    table: &Table,
+    path: &mut Vec<String>,
+    out: &mut Vec<(isize, Vec<String>)>,
+) {
+    for (key, item) in table.iter() {
+        if let Some(child) = item.as_table() {
+            path.push(key.to_string());
+            if let Some(position) = child.position() {
+                out.push((position, path.clone()));
+            }
+            collect_explicit_tables(child, path, out);
+            path.pop();
+        }
+    }
+}
+
+fn table_at_path_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Table> {
+    let mut table = doc.as_table_mut();
+    for segment in path {
+        table = table.get_mut(segment)?.as_table_mut()?;
+    }
+    Some(table)
+}
+
+/// 把 `comments` 插到文档顺序中位于 `after` 之后的第一张显式表前。
+/// 返回 `false` 表示后面没有可挂载的表。
+pub fn prepend_comments_to_next_table(
+    doc: &mut DocumentMut,
+    after: isize,
+    comments: &str,
+) -> bool {
+    if comments.is_empty() {
+        return true;
+    }
+    let mut tables = vec![];
+    collect_explicit_tables(doc.as_table(), &mut Vec::new(), &mut tables);
+    let Some((_, path)) = tables
+        .into_iter()
+        .filter(|(position, _)| *position > after)
+        .min_by_key(|(position, _)| *position)
+    else {
+        return false;
+    };
+    let Some(table) = table_at_path_mut(doc, &path) else {
+        return false;
+    };
+    let existing = table
+        .decor()
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .unwrap_or("")
+        .to_string();
+    table
+        .decor_mut()
+        .set_prefix(format!("{comments}{existing}"));
+    true
+}
+
+/// 按表删除托管条目，同时保留表头前的用户注释。
+#[derive(Default)]
+pub struct ManagedTableRemoval {
+    comments: String,
+    first_position: Option<isize>,
+}
+
+impl ManagedTableRemoval {
+    pub fn remove(&mut self, container: &mut Table, key: &str) {
+        let Some(Item::Table(table)) = container.remove(key) else {
+            return;
+        };
+        if let Some(prefix) = table.decor().prefix().and_then(|prefix| prefix.as_str()) {
+            for line in prefix.lines() {
+                if line.trim().starts_with('#') {
+                    self.comments.push_str(line);
+                    self.comments.push('\n');
+                }
+            }
+        }
+        if let Some(position) = table.position() {
+            self.first_position = Some(match self.first_position {
+                Some(current) => current.min(position),
+                None => position,
+            });
+        }
+    }
+
+    /// 把保留下来的注释挂到下一张仍存在的表前，并序列化文档。
+    pub fn finish(self, doc: &mut DocumentMut) -> String {
+        let attached = match self.first_position {
+            Some(position) => prepend_comments_to_next_table(doc, position, &self.comments),
+            None => self.comments.is_empty(),
+        };
+        let mut out = doc.to_string();
+        if !attached && !self.comments.is_empty() {
+            out.insert_str(0, &self.comments);
+        }
+        out
+    }
 }
 
 fn merge_mcp_extras_into_table(existing: &mut Table, m: &Value) {
@@ -191,16 +244,14 @@ fn merge_mcp_extras_into_table(existing: &mut Table, m: &Value) {
 
 /// 把 MCP server 合并进 TOML 文档的 `[mcp_servers.*]`，其余内容（含注释）原样保留。
 ///
-/// 托管条目记录在 `backups/<agent>/<file>.mcp_owned.json`，不再向配置文件写围栏注释。
-/// `legacy_markers` 仅用于识别旧版本写下的标记块。文档中已存在但不归 ProviderDock
-/// 所有的同名表保持原样，只把其中缺失的环境变量 / 请求头合并进去，避免覆盖 Codex
-/// 自带的启动命令，也避免重复 key。
+/// 托管条目记录在 `backups/<agent>/<file>.mcp_owned.json`。文档中已存在但不归
+/// ProviderDock 所有的同名表保持原样，只把其中缺失的环境变量 / 请求头合并进去，
+/// 避免覆盖 Codex 自带的启动命令，也避免重复 key。
 pub fn merge_mcp_servers_into_toml(
     agent_id: &str,
     path_template: &str,
     existing: &str,
     servers: &[Value],
-    legacy_markers: &[(&str, &str)],
 ) -> Result<TomlMcpMerge, String> {
     let mut doc: DocumentMut = if existing.trim().is_empty() {
         DocumentMut::new()
@@ -216,10 +267,9 @@ pub fn merge_mcp_servers_into_toml(
     {
         return Err("配置中的 mcp_servers 不是表，无法写入 MCP".into());
     }
-    let mut managed: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
+    let managed: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
         .into_iter()
         .collect();
-    managed.extend(marked_mcp_names(existing, legacy_markers));
     if let Some(table) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) {
         for name in &managed {
             table.remove(name);
@@ -252,7 +302,7 @@ pub fn merge_mcp_servers_into_toml(
         }
     }
     Ok(TomlMcpMerge {
-        text: strip_marker_lines(&doc.to_string(), legacy_markers),
+        text: doc.to_string(),
         owned,
     })
 }
@@ -261,17 +311,15 @@ pub fn record_mcp_owned_names(agent_id: &str, path_template: &str, names: &[Stri
     write_mcp_owned_names(agent_id, path_template, names);
 }
 
-/// 还原时移除 ProviderDock 写过的 MCP 条目（清单 + 旧标记块），并清空清单。
+/// 还原时移除 ProviderDock 写过的 MCP 条目，并清空清单。
 pub fn remove_owned_mcp_servers_from_toml(
     agent_id: &str,
     path_template: &str,
     existing: &str,
-    legacy_markers: &[(&str, &str)],
 ) -> String {
-    let mut owned: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
+    let owned: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
         .into_iter()
         .collect();
-    owned.extend(marked_mcp_names(existing, legacy_markers));
     let mut text = existing.to_string();
     if let Ok(mut doc) = existing.parse::<DocumentMut>() {
         if let Some(table) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) {
@@ -282,5 +330,5 @@ pub fn remove_owned_mcp_servers_from_toml(
         text = doc.to_string();
     }
     write_mcp_owned_names(agent_id, path_template, &[]);
-    strip_marker_lines(&text, legacy_markers)
+    text
 }

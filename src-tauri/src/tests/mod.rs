@@ -4,7 +4,6 @@
 pub(crate) mod agents;
 pub(crate) mod gateway;
 pub(crate) mod ops;
-pub(crate) mod paths;
 pub(crate) mod protocol;
 pub(crate) mod providers;
 pub(crate) mod regression;

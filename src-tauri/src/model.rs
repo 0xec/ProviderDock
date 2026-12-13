@@ -1,10 +1,6 @@
 use crate::quota_types::QuotaSnapshot;
 use serde::{Deserialize, Serialize};
 
-/// Managed-config key written by older builds into tool configs; still used
-/// to clean up or filter historical data.
-pub(crate) const LEGACY_PROVIDER_KEY: &str = "ai-sub-switch";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuotaMode {
     Window,

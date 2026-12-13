@@ -1,9 +1,8 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
-    LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START,
 };
-use crate::model::{WireProtocol, LEGACY_PROVIDER_KEY};
+use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
 use std::fs;
@@ -12,94 +11,28 @@ use toml_edit::{DocumentMut, Item, Table};
 
 pub struct CodexAgent;
 
-const CODEX_OLD_MCP_START: &str = "# --- providerdock mcp ---";
-const CODEX_OLD_MCP_END: &str = "# --- end providerdock mcp ---";
 const CODEX_DEFAULT_BASE_INSTRUCTIONS: &str = "You are Codex, an agent that works alongside the user in their workspace. Collaborate with the user until their goal is completely handled. Inspect files before changing them, prefer targeted patches, verify your work by running commands, and keep responses concise.";
-const CODEX_LEGACY_CATALOG: &str = "~/.codex/ai-sub-switch-model-catalog.json";
 
-pub(crate) fn is_toml_section_header(trimmed: &str) -> bool {
-    if !trimmed.starts_with('[') {
-        return false;
-    }
-    // Strip trailing inline comment outside quotes before checking closing `]`.
-    let mut in_str = false;
-    let mut quote = '\0';
-    let mut escaped = false;
-    let mut end = trimmed.len();
-    for (idx, c) in trimmed.char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' && quote == '"' {
-                escaped = true;
-            } else if c == quote {
-                in_str = false;
-            }
-        } else if c == '"' || c == '\'' {
-            in_str = true;
-            quote = c;
-        } else if c == '#' {
-            end = idx;
-            break;
-        }
-    }
-    let clean = trimmed[..end].trim();
-    if !clean.ends_with(']') {
-        return false;
-    }
-    let inner = if clean.starts_with("[[") && clean.ends_with("]]") {
-        clean[2..clean.len() - 2].trim()
-    } else {
-        clean[1..clean.len() - 1].trim()
+/// Fresh-install restore: remove ProviderDock-written Codex sections with toml_edit.
+pub(crate) fn strip_codex_managed_config(text: &str) -> String {
+    let Ok(mut doc) = text.parse::<DocumentMut>() else {
+        return text.to_string();
     };
-    !inner.is_empty() && !inner.contains('=') && !inner.contains(',')
-}
-
-/// Remove the ProviderDock-managed MCP block from a Codex `config.toml` string
-/// while preserving any user or Codex sections that come after it.
-pub(crate) fn strip_codex_managed_mcp_block(text: &str) -> String {
-    // 旧版本写的标记块按当前标记处理，升级后能一并清理。
-    let normalized = text
-        .replace(LEGACY_MCP_MARKER_START, CODEX_OLD_MCP_START)
-        .replace(LEGACY_MCP_MARKER_END, CODEX_OLD_MCP_END);
-    let lines: Vec<&str> = normalized.split('\n').collect();
-    let Some(start_idx) = lines.iter().position(|l| l.trim() == CODEX_OLD_MCP_START) else {
-        return normalized;
-    };
-    let mut end_idx = lines.len();
-    if let Some(rel_end) = lines[start_idx + 1..]
-        .iter()
-        .position(|l| l.trim() == CODEX_OLD_MCP_END)
+    let mut removal = ManagedTableRemoval::default();
+    if let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(|item| item.as_table_mut())
     {
-        end_idx = start_idx + 1 + rel_end + 1;
-    } else {
-        // Legacy block without end marker: stop at the first non-[mcp_servers.*] section header.
-        for (offset, ln) in lines[start_idx + 1..].iter().enumerate() {
-            let t = ln.trim();
-            if is_toml_section_header(t) && !t.starts_with("[mcp_servers.") {
-                end_idx = start_idx + 1 + offset;
-                break;
-            }
-        }
+        removal.remove(providers, "providerdock");
     }
-    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
-    kept.extend_from_slice(&lines[..start_idx]);
-    while kept.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
-        kept.pop();
-    }
-    if end_idx < lines.len() {
-        let mut tail_start = end_idx;
-        while tail_start < lines.len() && lines[tail_start].trim().is_empty() {
-            tail_start += 1;
+    {
+        let root = doc.as_table_mut();
+        if root.get("model_provider").and_then(|item| item.as_str()) == Some("providerdock") {
+            root.remove("model_provider");
         }
-        if tail_start < lines.len() {
-            if !kept.is_empty() {
-                kept.push("");
-            }
-            kept.extend_from_slice(&lines[tail_start..]);
-        }
+        root.remove("model_catalog_json");
     }
-    kept.join("\n")
+    removal.finish(&mut doc).trim().to_string()
 }
 
 fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -142,7 +75,6 @@ pub(crate) fn build_codex_config_from(
     if let Some(providers) = root.get_mut("model_providers").and_then(|i| i.as_table_mut()) {
         providers.remove(&provider_key);
         providers.remove("providerdock");
-        providers.remove(LEGACY_PROVIDER_KEY);
     }
 
     let catalog = expand_home("~/.codex/providerdock-model-catalog.json")
@@ -214,7 +146,6 @@ pub(crate) fn reset_codex_in(codex_dir: &Path, backup_root: &Path) -> Result<Str
         atomic_replace(&cfg, "")?;
     }
     remove_file_if_exists(&codex_dir.join("providerdock-model-catalog.json"))?;
-    remove_file_if_exists(&codex_dir.join("ai-sub-switch-model-catalog.json"))?;
 
     let auth_path = codex_dir.join("auth.json");
     if auth_path.is_file() {
@@ -277,10 +208,6 @@ impl Agent for CodexAgent {
             "~/.codex/config.toml",
             &base,
             mcp_servers,
-            &[
-                (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
-                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-            ],
         )
         .map(|m| m.text)
         .unwrap_or(base)
@@ -361,10 +288,6 @@ impl Agent for CodexAgent {
             &expand_home("~/.codex/providerdock-model-catalog.json").to_string_lossy(),
             &json_pretty(&catalog),
         )?;
-        let legacy_catalog = expand_home(CODEX_LEGACY_CATALOG);
-        if legacy_catalog.exists() {
-            let _ = fs::remove_file(&legacy_catalog);
-        }
 
         if plan.route_mode != "proxy" {
             if let Some(def_sub) = ctx.find_sub(&plan.default_binding.sub_id) {
@@ -401,37 +324,12 @@ impl Agent for CodexAgent {
         } else if real.exists() {
             // Fresh install (no pre-existing config.toml): strip our managed block cleanly.
             let text = fs::read_to_string(&real).unwrap_or_default();
-            let text = strip_codex_managed_mcp_block(&text);
             let stripped = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
                 "codex",
                 "~/.codex/config.toml",
                 &text,
-                &[
-                    (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
-                    (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-                ],
             );
-            let legacy_provider = format!("[model_providers.{}]", LEGACY_PROVIDER_KEY);
-            let legacy_model_provider = format!("model_provider = \"{}\"", LEGACY_PROVIDER_KEY);
-            let mut out_lines = Vec::new();
-            let mut skip = false;
-            for ln in stripped.split('\n') {
-                let t = ln.trim();
-                if is_toml_section_header(t) {
-                    skip = t == "[model_providers.providerdock]" || t == legacy_provider;
-                }
-                if skip {
-                    continue;
-                }
-                if t == "model_provider = \"providerdock\""
-                    || t == legacy_model_provider
-                    || t.starts_with("model_catalog_json = ")
-                {
-                    continue;
-                }
-                out_lines.push(ln);
-            }
-            let cleaned = out_lines.join("\n").trim().to_string();
+            let cleaned = strip_codex_managed_config(&stripped);
             write_atomic(
                 &real,
                 if cleaned.is_empty() {
@@ -458,10 +356,6 @@ impl Agent for CodexAgent {
             "~/.codex/config.toml",
             &existing_raw,
             servers,
-            &[
-                (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
-                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
-            ],
         )?;
         atomic_write("codex", "~/.codex/config.toml", &merged.text)?;
         crate::agents::config_io::record_mcp_owned_names(

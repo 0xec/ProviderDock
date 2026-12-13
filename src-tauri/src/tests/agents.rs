@@ -285,7 +285,7 @@ fn grok_build_agent_extension() {
 }
 
 #[test]
-fn grok_build_strip_managed_blocks() {
+fn grok_build_strip_managed_models() {
     let text = r#"# user comment
 [models]
 default = "providerdock-1-1"
@@ -296,27 +296,14 @@ model = "glm-4.7"
 [model.my-own]
 model = "claude"
 
-# --- providerdock mcp ---
-[mcp_servers.github]
-command = "npx"
-# --- end providerdock mcp ---
-
 [mcp_servers.user]
 url = "https://example.com/mcp"
 "#;
-    let stripped = crate::agents::grok_build::strip_grok_managed_blocks(text, true);
+    let stripped = crate::agents::grok_build::strip_grok_managed_models(text);
     assert!(!stripped.contains("providerdock-"), "应移除托管模型表：\n{}", stripped);
-    assert!(!stripped.contains("providerdock mcp"), "应移除托管 MCP 标记块：\n{}", stripped);
     assert!(stripped.contains("[model.my-own]"), "应保留用户模型表：\n{}", stripped);
     assert!(stripped.contains("[mcp_servers.user]"), "应保留用户 MCP：\n{}", stripped);
     assert!(stripped.contains("# user comment"), "应保留注释：\n{}", stripped);
-
-    // 旧版本标记块同样会被清理。
-    let legacy = text
-        .replace("providerdock mcp", "ai-sub-switch mcp")
-        .replace("end providerdock mcp", "end ai-sub-switch mcp");
-    let stripped_legacy = crate::agents::grok_build::strip_grok_managed_blocks(&legacy, true);
-    assert!(!stripped_legacy.contains("[mcp_servers.github]"));
 }
 
 #[test]
@@ -363,7 +350,7 @@ fn shell_args_preserve_windows_paths() {
 
 #[test]
 fn codex_mcp_sync_skips_existing_sections() {
-    let existing = "[mcp_servers.node_repl]\ncommand = \"node_repl.exe\"\n\n# --- ai-sub-switch mcp ---\n[mcp_servers.old]\nurl = \"https://old.example.com/mcp\"\n# --- end ai-sub-switch mcp ---\n";
+    let existing = "[mcp_servers.node_repl]\ncommand = \"node_repl.exe\"\n";
     let servers = vec![
         json!({"name": "node_repl", "transport": r"C:\Tools\node_repl.exe", "env": {"NODE_ENV": "1"}}),
         json!({"name": "qt", "transport": "https://qt-docs-mcp.qt.io/mcp"}),
@@ -374,17 +361,11 @@ fn codex_mcp_sync_skips_existing_sections() {
         "~/.codex/test-config.toml",
         existing,
         &servers,
-        &[
-            ("# --- providerdock mcp ---", "# --- end providerdock mcp ---"),
-            ("# --- ai-sub-switch mcp ---", "# --- end ai-sub-switch mcp ---"),
-        ],
     )
     .unwrap();
     let merged = merged.text;
     assert_eq!(merged.matches("[mcp_servers.node_repl]").count(), 1);
     assert!(merged.contains("[mcp_servers.qt]"));
-    assert!(!merged.contains("[mcp_servers.old]"), "旧围栏内的条目应被移除");
-    assert!(!merged.contains("mcp ---"), "不应再写围栏注释：\n{}", merged);
     assert!(merged.contains("[mcp_servers.fs.env]"), "本地命令应写入 env：\n{}", merged);
     assert!(merged.contains("API_KEY = \"x\""));
     // 同名外部条目只补 env，不覆盖 Codex 自己的启动命令
@@ -413,19 +394,17 @@ fn mcp_env_is_written_and_scanned() {
 }
 
 #[test]
-fn codex_build_config_preserves_user_sections_and_replaces_legacy_keys() {
+fn codex_build_config_preserves_user_sections() {
     let existing = r#"model = "o3"
-model_provider = "ai-sub-switch"
+model_provider = "providerdock"
 model_catalog_json = "C:\\old\\catalog.json"
 
 # user comment
 [projects."/tmp"]
 trust_level = "trusted"
 
-# --- ai-sub-switch mcp ---
 [mcp_servers.user]
 url = "https://example.com/mcp"
-# --- end ai-sub-switch mcp ---
 "#;
     let plan = AgentConfigPlan {
         agent_id: "codex".into(),
@@ -464,8 +443,6 @@ url = "https://example.com/mcp"
     assert!(out.contains("# user comment"));
     assert!(out.contains("[projects.\"/tmp\"]"));
     assert!(out.contains("[mcp_servers.user]"));
-    assert!(!out.contains("[model_providers.ai-sub-switch]"));
-    assert!(!out.contains("model_provider = \"ai-sub-switch\""));
 }
 
 
@@ -656,7 +633,6 @@ fn all_agents_reset_to_factory_default_in_temp_dirs() {
     std::fs::create_dir_all(&codex).unwrap();
     std::fs::write(codex.join("config.toml"), "model = \"gpt-5\"\n").unwrap();
     std::fs::write(codex.join("providerdock-model-catalog.json"), "{}").unwrap();
-    std::fs::write(codex.join("ai-sub-switch-model-catalog.json"), "{}").unwrap();
     std::fs::write(
         codex.join("auth.json"),
         r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-x","tokens":{"access_token":"keep-me"}}"#,
@@ -666,7 +642,6 @@ fn all_agents_reset_to_factory_default_in_temp_dirs() {
     agents::codex::reset_codex_in(&codex, &backups).unwrap();
     assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), "");
     assert!(!codex.join("providerdock-model-catalog.json").exists());
-    assert!(!codex.join("ai-sub-switch-model-catalog.json").exists());
     let codex_auth: Value = serde_json::from_str(&std::fs::read_to_string(codex.join("auth.json")).unwrap()).unwrap();
     assert!(codex_auth.get("OPENAI_API_KEY").is_none());
     assert_eq!(codex_auth["tokens"]["access_token"], "keep-me");

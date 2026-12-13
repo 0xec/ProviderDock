@@ -3,9 +3,7 @@ use crate::agents::{
     anthropic_endpoint_for_sub, application_exists, command_exists, config_dir_exists,
     endpoint_for_sub, Agent, AgentDescriptor, PlanCtx,
 };
-use crate::model::{
-    AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol, LEGACY_PROVIDER_KEY,
-};
+use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -162,7 +160,6 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         .unwrap_or_default();
 
     if plan.route_mode == "proxy" {
-        providers.remove(LEGACY_PROVIDER_KEY);
         let mut models = Vec::with_capacity(ordered.len());
         for b in &ordered {
             let sub = ctx.find_sub(&b.sub_id);
@@ -194,7 +191,6 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         );
     } else {
         providers.remove("providerdock");
-        providers.remove(LEGACY_PROVIDER_KEY);
         let mut order: Vec<String> = Vec::new();
         let mut grouped: HashMap<String, Vec<AgentBinding>> = HashMap::new();
         for b in &ordered {
@@ -320,7 +316,7 @@ fn non_empty_json_str(val: Option<&Value>) -> bool {
 
 fn is_managed_provider(val: Option<&Value>) -> bool {
     val.and_then(|v| v.as_str())
-        .map(|s| s == "providerdock" || s == LEGACY_PROVIDER_KEY)
+        .map(|s| s == "providerdock")
         .unwrap_or(false)
 }
 
@@ -452,8 +448,7 @@ fn restore_pi_files_at(
                 .and_then(|o| o.get_mut("providers"))
                 .and_then(|v| v.as_object_mut())
             {
-                let removed = provs.remove("providerdock").is_some()
-                    | provs.remove(LEGACY_PROVIDER_KEY).is_some();
+                let removed = provs.remove("providerdock").is_some();
                 if removed {
                     let _ = atomic_replace(&models_path, &format!("{}\n", json_pretty(&root)));
                 }
@@ -723,10 +718,6 @@ mod tests {
                     "api": "openai-completions",
                     "apiKey": "sk-user",
                     "models": [{ "id": "user-model" }]
-                },
-                "ai-sub-switch": {
-                    "baseUrl": "http://127.0.0.1:9999/v1",
-                    "models": []
                 }
             }
         });
@@ -745,7 +736,6 @@ mod tests {
             "https://pi.dev/schemas/models.schema.json"
         );
         assert!(proxy_val["providers"].get("funde").is_some());
-        assert!(proxy_val["providers"].get("ai-sub-switch").is_none());
         let pd = &proxy_val["providers"]["providerdock"];
         assert_eq!(pd["baseUrl"], "http://127.0.0.1:18080/route/pi/v1");
         assert_eq!(pd["api"], "openai-completions");

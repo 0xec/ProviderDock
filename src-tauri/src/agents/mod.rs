@@ -9,9 +9,6 @@ pub mod omp;
 pub mod opencode;
 pub mod pi;
 
-pub(crate) const LEGACY_MCP_MARKER_START: &str = "# --- ai-sub-switch mcp ---";
-pub(crate) const LEGACY_MCP_MARKER_END: &str = "# --- end ai-sub-switch mcp ---";
-
 use crate::model::{
     ordered_bindings_default_first, AgentBinding, AgentConfigPlan, ModelSpec, SubscriptionAccount,
     WireProtocol,
