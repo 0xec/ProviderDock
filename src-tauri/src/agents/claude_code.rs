@@ -3,7 +3,7 @@ use crate::agents::{anthropic_endpoint_for_sub, command_exists, config_dir_exist
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub struct ClaudeCodeAgent;
@@ -36,6 +36,119 @@ pub fn write_custom_env(
     atomic_write("claude", path, &json_pretty(&root))
 }
 
+pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) -> String {
+    let plan = ctx.plan;
+    if !root.is_object() {
+        root = json!({});
+    }
+    let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
+    let mut env = root
+        .get("env")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    if plan.route_mode == "proxy" {
+        env.insert(
+            "ANTHROPIC_BASE_URL".into(),
+            json!(format!(
+                "http://127.0.0.1:{}/route/claude",
+                plan.gateway_port
+            )),
+        );
+        env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("local-gateway-token"));
+    } else {
+        env.insert(
+            "ANTHROPIC_BASE_URL".into(),
+            json!(anthropic_endpoint_for_sub(def_sub)),
+        );
+        let token = match def_sub {
+            Some(s) if !s.api_key.is_empty() => s.api_key.clone(),
+            _ => "sk-••••".to_string(),
+        };
+        env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!(token));
+    }
+    // 不再写入 ANTHROPIC_MODEL，避免覆盖 settings.json 的 `model` 字段导致 /model 切换在下次启动失效。
+    env.remove("ANTHROPIC_MODEL");
+    let alias_keys = [
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    ];
+    if !plan.default_binding.model_id.is_empty() {
+        for key in alias_keys {
+            env.insert(key.into(), json!(plan.default_binding.model_id));
+        }
+        root["model"] = json!(plan.default_binding.model_id);
+    } else {
+        for key in alias_keys {
+            env.remove(key);
+        }
+        if let Some(obj) = root.as_object_mut() {
+            obj.remove("model");
+        }
+    }
+    // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值。
+    for (key, value) in &plan.env {
+        env.insert(key.clone(), json!(value));
+    }
+    root["env"] = Value::Object(env);
+
+    // 写入 modelPicker，使 Claude Code /model 列表与 ProviderDock 配置一致。
+    let mut seen = HashSet::new();
+    let mut options = vec![];
+    for b in ctx.ordered() {
+        if b.model_id.is_empty() {
+            continue;
+        }
+        if plan.route_mode != "proxy"
+            && !plan.default_binding.sub_id.is_empty()
+            && b.sub_id != plan.default_binding.sub_id
+        {
+            continue;
+        }
+        if !seen.insert(b.model_id.clone()) {
+            continue;
+        }
+        let sub = ctx.find_sub(&b.sub_id);
+        let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+        let shown = spec
+            .map(|sp| sp.display_name_for_user())
+            .unwrap_or(b.model_id.as_str());
+        let mut entry = json!({
+            "model": b.model_id,
+            "label": shown,
+        });
+        if let Some(s) = sub.filter(|s| !s.name.is_empty()) {
+            let desc = if shown != b.model_id {
+                format!("{} · {}", s.name, b.model_id)
+            } else {
+                s.name.clone()
+            };
+            entry["description"] = json!(desc);
+        } else if shown != b.model_id {
+            entry["description"] = json!(b.model_id);
+        }
+        if !b.model_id.to_lowercase().starts_with("claude-")
+            && spec.is_some_and(|s| !s.reasoning_levels.is_empty())
+        {
+            entry["behavesAs"] = json!("claude-sonnet-4-6");
+        }
+        options.push(entry);
+    }
+    if options.is_empty() {
+        if let Some(obj) = root.as_object_mut() {
+            obj.remove("modelPicker");
+        }
+    } else {
+        root["modelPicker"] = json!({
+            "replaceBuiltInOptions": true,
+            "options": options,
+        });
+    }
+
+    json_pretty(&root)
+}
+
 pub(crate) fn reset_claude_code_in(
     settings_path: &Path,
     backup_root: &Path,
@@ -65,7 +178,7 @@ impl Agent for ClaudeCodeAgent {
             id: "claude".into(),
             display_name: "Claude Code".into(),
             icon_glyph: "✳".into(),
-            supports_multi_provider: false,
+            supports_multi_provider: true,
             primary_config_path: "~/.claude/settings.json".into(),
             skills_dir: "~/.claude/skills".into(),
         }
@@ -84,59 +197,12 @@ impl Agent for ClaudeCodeAgent {
     }
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
-        let plan = ctx.plan;
         let real = expand_home("~/.claude/settings.json");
         let mut root = read_jsonc(&real);
         if !root.is_object() {
             root = json!({});
         }
-        let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
-        let mut env = root
-            .get("env")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-        if plan.route_mode == "proxy" {
-            env.insert(
-                "ANTHROPIC_BASE_URL".into(),
-                json!(format!(
-                    "http://127.0.0.1:{}/route/claude",
-                    plan.gateway_port
-                )),
-            );
-            env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("local-gateway-token"));
-        } else {
-            env.insert(
-                "ANTHROPIC_BASE_URL".into(),
-                json!(anthropic_endpoint_for_sub(def_sub)),
-            );
-            let token = match def_sub {
-                Some(s) if !s.api_key.is_empty() => s.api_key.clone(),
-                _ => "sk-••••".to_string(),
-            };
-            env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!(token));
-        }
-        let model_keys = [
-            "ANTHROPIC_MODEL",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-        ];
-        if !plan.default_binding.model_id.is_empty() {
-            for key in model_keys {
-                env.insert(key.into(), json!(plan.default_binding.model_id));
-            }
-        } else {
-            for key in model_keys {
-                env.remove(key);
-            }
-        }
-        // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值。
-        for (key, value) in &plan.env {
-            env.insert(key.clone(), json!(value));
-        }
-        root["env"] = Value::Object(env);
-        json_pretty(&root)
+        render_claude_code_settings(ctx, root)
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -156,16 +222,20 @@ impl Agent for ClaudeCodeAgent {
             restore_backup("claude", "~/.claude/settings.json")
         } else if real.exists() {
             let mut root = read_jsonc_strict(&real)?;
-            if let Some(env) = root.get_mut("env").and_then(|v| v.as_object_mut()) {
-                for key in [
-                    "ANTHROPIC_BASE_URL",
-                    "ANTHROPIC_AUTH_TOKEN",
-                    "ANTHROPIC_MODEL",
-                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-                ] {
-                    env.remove(key);
+            if let Some(obj) = root.as_object_mut() {
+                obj.remove("modelPicker");
+                obj.remove("model");
+                if let Some(env) = obj.get_mut("env").and_then(|v| v.as_object_mut()) {
+                    for key in [
+                        "ANTHROPIC_BASE_URL",
+                        "ANTHROPIC_AUTH_TOKEN",
+                        "ANTHROPIC_MODEL",
+                        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    ] {
+                        env.remove(key);
+                    }
                 }
             }
             write_atomic(&real, json_pretty(&root).as_bytes())

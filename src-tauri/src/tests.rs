@@ -3252,3 +3252,128 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
+    let cc = agents::registry().get("claude").unwrap();
+    assert!(cc.descriptor().supports_multi_provider);
+
+    let sub1 = SubscriptionAccount {
+        id: "sub-a".into(),
+        name: "Provider A".into(),
+        provider_id: "openai-compat".into(),
+        api_key: "sk-a".into(),
+        endpoint: "https://a.example.com".into(),
+        models: vec![
+            ModelSpec {
+                display_name: "Qwen Next".into(),
+                ..ModelSpec::new("qwen-next", 128, 16, &["text"], &["medium", "high"])
+            },
+            ModelSpec::new("glm-5.4", 128, 16, &["text"], &[]),
+        ],
+        ..Default::default()
+    };
+    let sub2 = SubscriptionAccount {
+        id: "sub-b".into(),
+        name: "Provider B".into(),
+        provider_id: "anthropic".into(),
+        api_key: "sk-b".into(),
+        endpoint: "https://b.example.com".into(),
+        models: vec![
+            ModelSpec::new("claude-sonnet-4-6", 200, 16, &["text"], &["high"]),
+            // 同名模型不应在 modelPicker 中重复出现
+            ModelSpec::new("glm-5.4", 128, 16, &["text"], &[]),
+        ],
+        ..Default::default()
+    };
+    let subs = vec![sub1, sub2];
+    let plan = AgentConfigPlan {
+        agent_id: "claude".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub-a".into(),
+                model_id: "qwen-next".into(),
+            },
+            AgentBinding {
+                sub_id: "sub-a".into(),
+                model_id: "glm-5.4".into(),
+            },
+            AgentBinding {
+                sub_id: "sub-b".into(),
+                model_id: "claude-sonnet-4-6".into(),
+            },
+            AgentBinding {
+                sub_id: "sub-b".into(),
+                model_id: "glm-5.4".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub-a".into(),
+            model_id: "qwen-next".into(),
+        },
+        env: Default::default(),
+    };
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+
+    // 模拟已有 settings.json：包含历史 ANTHROPIC_MODEL 与用户其他设置
+    let existing = json!({
+        "theme": "auto",
+        "env": {
+            "ANTHROPIC_MODEL": "old-model",
+            "DISABLE_TELEMETRY": "1"
+        }
+    });
+    let rendered: Value =
+        serde_json::from_str(&agents::claude_code::render_claude_code_settings(&ctx, existing))
+            .unwrap();
+
+    assert_eq!(rendered["theme"], "auto");
+    assert_eq!(rendered["model"], "qwen-next");
+    assert!(rendered["env"].get("ANTHROPIC_MODEL").is_none());
+    assert_eq!(rendered["env"]["DISABLE_TELEMETRY"], "1");
+    assert_eq!(
+        rendered["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:18080/route/claude"
+    );
+    assert_eq!(rendered["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "qwen-next");
+    assert_eq!(rendered["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "qwen-next");
+    assert_eq!(rendered["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "qwen-next");
+
+    assert_eq!(rendered["modelPicker"]["replaceBuiltInOptions"], true);
+    let opts = rendered["modelPicker"]["options"].as_array().unwrap();
+    assert_eq!(opts.len(), 3);
+    assert_eq!(opts[0]["model"], "qwen-next");
+    assert_eq!(opts[0]["label"], "Qwen Next");
+    assert_eq!(opts[0]["description"], "Provider A · qwen-next");
+    assert_eq!(opts[0]["behavesAs"], "claude-sonnet-4-6");
+
+    assert_eq!(opts[1]["model"], "glm-5.4");
+    assert_eq!(opts[1]["label"], "glm-5.4");
+    assert_eq!(opts[1]["description"], "Provider A");
+    assert!(opts[1].get("behavesAs").is_none());
+
+    assert_eq!(opts[2]["model"], "claude-sonnet-4-6");
+    assert!(opts[2].get("behavesAs").is_none());
+
+    // direct 模式仅保留默认订阅下的模型
+    let mut direct_plan = plan.clone();
+    direct_plan.route_mode = "direct".into();
+    let direct_ctx = agents::PlanCtx {
+        plan: &direct_plan,
+        subscriptions: &subs,
+    };
+    let direct_rendered: Value = serde_json::from_str(
+        &agents::claude_code::render_claude_code_settings(&direct_ctx, json!({})),
+    )
+    .unwrap();
+    let direct_opts = direct_rendered["modelPicker"]["options"].as_array().unwrap();
+    assert_eq!(direct_opts.len(), 2);
+    assert_eq!(direct_opts[0]["model"], "qwen-next");
+    assert_eq!(direct_opts[1]["model"], "glm-5.4");
+}
