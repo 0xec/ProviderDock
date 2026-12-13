@@ -767,6 +767,9 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .item(&quit)
         .build()?;
 
+    #[cfg(target_os = "macos")]
+    let icon = Image::new(include_bytes!("../icons/tray-macos.rgba"), 44, 44);
+    #[cfg(not(target_os = "macos"))]
     let icon = Image::new(include_bytes!("../icons/tray.rgba"), 44, 44);
 
     #[cfg(target_os = "macos")]
