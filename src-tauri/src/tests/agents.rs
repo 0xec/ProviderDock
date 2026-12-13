@@ -165,6 +165,52 @@ fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
     assert!(small.get("prefer1m").is_none(), "got: {:?}", small);
 }
 
+#[test]
+fn claude_desktop_config_backup_omits_owned_mcp_entries() {
+    let dir = std::env::temp_dir().join(format!("providerdock-cd-mcp-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let cfg = dir.join("claude_desktop_config.json");
+    std::fs::write(
+        &cfg,
+        r#"{"deploymentMode":"1p","mcpServers":{"user-own":{"command":"user-mcp"}}}"#,
+    )
+    .unwrap();
+    // MCP syncs while the agent is disabled, which also records the ownership manifest.
+    agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg.to_string_lossy(),
+        "mcpServers",
+        &[json!({"name": "context7", "transport": "npx -y @upstash/context7-mcp", "env": {}})],
+        false,
+    )
+    .unwrap();
+
+    let bak = agents::config_io::backup_file_path("claude-desktop_main", &cfg);
+    assert!(!bak.exists());
+    agents::config_io::ensure_mcp_free_backup(
+        "claude-desktop_main",
+        &cfg,
+        "claude-desktop",
+        "mcpServers",
+    );
+    let backed: Value = serde_json::from_str(&std::fs::read_to_string(&bak).unwrap()).unwrap();
+    assert!(
+        backed["mcpServers"].get("context7").is_none(),
+        "backup must not capture ProviderDock-owned MCP entries, got: {}",
+        backed
+    );
+    assert!(
+        backed["mcpServers"].get("user-own").is_some(),
+        "foreign MCP entries must be kept, got: {}",
+        backed
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 // =========================================================================
 // Grok Build（grok-build）Agent 测试：TOML 生成、托管块剥离与 MCP 扫描

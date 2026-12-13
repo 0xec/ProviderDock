@@ -140,13 +140,7 @@ impl Db {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
         let ts_ms = resolve_entry_ts_ms(e, date, time);
-        let status = e.get("status").and_then(|v| v.as_i64()).unwrap_or_else(|| {
-            if source == "local" {
-                0
-            } else {
-                200
-            }
-        });
+        let status = e.get("status").and_then(|v| v.as_i64()).unwrap_or(200);
 
         self.conn.execute(
             "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ext_id, ts_ms)

@@ -123,7 +123,9 @@ fn write_deployment_mode(backup_key: &str, path: &Path, mode: &str) -> Result<()
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    ensure_backup(backup_key, path);
+    // MCP entries are synced outside the proxy switch, so the "original config"
+    // snapshot for disable must not capture entries this app wrote.
+    ensure_mcp_free_backup(backup_key, path, "claude-desktop", "mcpServers");
     write_atomic(path, json_pretty(&root).as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
 }

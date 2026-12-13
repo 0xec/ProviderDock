@@ -1,6 +1,8 @@
 //! MCP entries in JSON/JSONC config files.
 
-use super::file::{atomic_write, json_pretty, read_jsonc_strict, str_field, strip_jsonc};
+use super::file::{
+    atomic_write, backup_file_path, json_pretty, read_jsonc_strict, str_field, strip_jsonc,
+};
 use super::mcp::{m_env, m_headers, read_mcp_owned_names, write_mcp_owned_names};
 use super::transport::{extract_http_url, is_remote_mcp_transport, parse_shell_args};
 use crate::paths::expand_home;
@@ -253,4 +255,50 @@ pub fn remove_owned_mcp_entries(
     }
     write_mcp_owned_names(agent_id, path_template, &[]);
     Ok(())
+}
+
+/// Create an agent-config backup (when none exists yet) with this app's MCP
+/// entries stripped. MCP is synced independently of the proxy switch, so a
+/// full-file snapshot taken on enable may contain servers the user removes
+/// later; restoring that snapshot must not resurrect them.
+pub fn ensure_mcp_free_backup(
+    backup_key: &str,
+    path: &std::path::Path,
+    mcp_agent_id: &str,
+    key: &str,
+) {
+    let bak = backup_file_path(backup_key, path);
+    if bak.exists() || !path.exists() {
+        return;
+    }
+    if let Some(parent) = bak.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let owned = read_mcp_owned_names(mcp_agent_id, &path.to_string_lossy());
+    let mut root = match read_jsonc_strict(path) {
+        Ok(root) if !owned.is_empty() => root,
+        // Nothing to strip (or unparsable config): preserve the file verbatim.
+        _ => {
+            let _ = fs::copy(path, &bak);
+            return;
+        }
+    };
+    let mut segments: Vec<&str> = key.split('.').collect();
+    let last = segments.pop().unwrap_or(key);
+    let mut node = &mut root;
+    for seg in segments {
+        match node.get_mut(seg) {
+            Some(next) if next.is_object() => node = next,
+            _ => {
+                let _ = fs::copy(path, &bak);
+                return;
+            }
+        }
+    }
+    if let Some(map) = node.get_mut(last).and_then(|v| v.as_object_mut()) {
+        for name in &owned {
+            map.remove(name);
+        }
+    }
+    let _ = fs::write(&bak, json_pretty(&root));
 }
