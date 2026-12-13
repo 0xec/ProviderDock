@@ -161,21 +161,24 @@ impl ModelsDev {
                         }
                     }
                 }
-                if spec.input_modalities.is_empty() {
-                    spec.input_modalities.push("text".into());
-                }
+                spec.input_modalities =
+                    crate::agents::config_io::normalize_input_modalities(&spec.input_modalities);
                 let has_reasoning = m_obj
                     .get("reasoning")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if let Some(opts) = m_obj.get("reasoning_options").and_then(|v| v.as_array()) {
                     for opt in opts {
-                        if opt.get("type").and_then(|v| v.as_str()) == Some("effort") {
+                        let kind = opt.get("type").and_then(|v| v.as_str());
+                        if kind == Some("toggle")
+                            && !spec.reasoning_levels.iter().any(|x| x.eq_ignore_ascii_case("none"))
+                        {
+                            spec.reasoning_levels.push("none".to_string());
+                        } else if kind == Some("effort") {
                             if let Some(vals) = opt.get("values").and_then(|v| v.as_array()) {
                                 for val in vals {
                                     if let Some(lvl) = val.as_str() {
-                                        if lvl != "none"
-                                            && !lvl.is_empty()
+                                        if !lvl.is_empty()
                                             && !spec.reasoning_levels.iter().any(|x| x == lvl)
                                         {
                                             spec.reasoning_levels.push(lvl.to_string());
@@ -189,6 +192,8 @@ impl ModelsDev {
                 if has_reasoning && spec.reasoning_levels.is_empty() {
                     spec.reasoning_levels = vec!["low".into(), "medium".into(), "high".into()];
                 }
+                spec.reasoning_levels =
+                    crate::agents::config_io::normalize_reasoning_levels(&spec.reasoning_levels);
                 if let Some(cost) = m_obj.get("cost").filter(|c| c.is_object()) {
                     if cost.get("input").is_some() || cost.get("output").is_some() {
                         spec.has_pricing = true;

@@ -1177,7 +1177,7 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
         msg = (await api.updateModelDisplayName(sub.id, model.id, trimmedName)) || msg;
       }
       // Apply modality additions BEFORE removals so backend's "keep at least 1 modality" guard never blocks replacements.
-      const allMods = ["text", "image", "pdf", "video"];
+      const allMods = ["text", "image", "audio", "pdf", "video"];
       for (const md of allMods) {
         if (!model.inputModalities.includes(md) && modalities.includes(md)) {
           msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
@@ -1188,7 +1188,7 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
           msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
         }
       }
-      for (const lv of ["low", "medium", "high", "xhigh", "max"]) {
+      for (const lv of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
         if (model.reasoningLevels.includes(lv) !== reasoning.includes(lv)) {
           msg = (await api.toggleModelReasoning(sub.id, model.id, lv)) || msg;
         }
@@ -1203,7 +1203,7 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
   };
 
   return (
-    <Modal open title={`编辑模型 · ${model.displayName || model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
+    <Modal open title={`编辑模型 · ${model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
       <Form layout="vertical" style={{ marginTop: 12 }} onKeyDown={(e) => { if (e.key === "Enter" && !saving && !e.nativeEvent.isComposing) { e.preventDefault(); void save(); } }}>
         <Form.Item label="显示名称" extra="仅用于界面展示，留空则默认使用模型 ID">
           <Input
@@ -1233,14 +1233,14 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
               const next = v as string[];
               if (next.length > 0) setModalities(next);
             }}
-            options={["text", "image", "pdf", "video"]}
+            options={["text", "image", "audio", "pdf", "video"]}
           />
         </Form.Item>
         <Form.Item label="思考强度">
           <Checkbox.Group
             value={reasoning}
             onChange={(v) => setReasoning(v as string[])}
-            options={["low", "medium", "high", "xhigh", "max"]}
+            options={["none", "minimal", "low", "medium", "high", "xhigh", "max"]}
           />
         </Form.Item>
       </Form>

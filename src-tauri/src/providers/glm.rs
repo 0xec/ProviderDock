@@ -28,7 +28,7 @@ impl Provider for GlmProvider {
                     "glm-4.7",
                     200,
                     16,
-                    &["text", "image", "pdf"],
+                    &["text"],
                     &["low", "medium", "high"],
                 ),
                 ModelSpec::new("glm-4-plus", 128, 8, &["text", "image"], &[]),
