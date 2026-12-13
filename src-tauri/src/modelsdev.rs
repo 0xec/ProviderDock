@@ -315,6 +315,7 @@ impl ModelsDev {
         match self.lookup_for_provider(provider_id, &spec.id) {
             Some((prov, mut found)) => {
                 let matched_id = std::mem::replace(&mut found.id, std::mem::take(&mut spec.id));
+                found.display_name = std::mem::take(&mut spec.display_name);
                 *spec = found;
                 Some((prov, matched_id))
             }
@@ -481,11 +482,13 @@ mod tests {
         assert!(md.is_stale());
 
         let mut spec = ModelSpec::new("gpt-6-luna", 200, 16, &["text"], &[]);
+        spec.display_name = "GPT 6 Luna Custom".into();
         assert_eq!(
             md.enrich_for_provider("", &mut spec),
             Some(("openrouter".to_string(), "openai/gpt-6-luna".to_string()))
         );
         assert_eq!(spec.id, "gpt-6-luna");
+        assert_eq!(spec.display_name, "GPT 6 Luna Custom");
         assert_eq!(spec.context_limit_k, 400);
         assert_eq!(spec.max_output_tokens_k, 32);
         assert!(spec.has_pricing);

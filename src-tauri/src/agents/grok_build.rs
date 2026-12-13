@@ -153,19 +153,9 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
         let sub = ctx.find_sub(&b.sub_id);
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
         let mut table = Table::new();
+        let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
         table.insert("model", toml_edit::value(b.model_id.as_str()));
-        table.insert(
-            "name",
-            toml_edit::value(match sub {
-                Some(s) => format!(
-                    "{} ({})",
-                    spec.map(|sp| sp.display_name_for_user())
-                        .unwrap_or(b.model_id.as_str()),
-                    s.name
-                ),
-                None => b.model_id.clone(),
-            }),
-        );
+        table.insert("name", toml_edit::value(display_name));
         if is_proxy {
             table.insert(
                 "base_url",

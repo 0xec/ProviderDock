@@ -3377,3 +3377,143 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
     assert_eq!(direct_opts[0]["model"], "qwen-next");
     assert_eq!(direct_opts[1]["model"], "glm-5.4");
 }
+
+#[test]
+fn all_agents_preserve_exact_model_display_name() {
+    let dir = std::env::temp_dir().join(format!(
+        "providerdock-exact-model-display-name-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let mut qwen_spec = ModelSpec::new("qwen-next", 512, 128, &["text", "image"], &["low", "high"]);
+    qwen_spec.display_name = "qwen4 35b a3b".into();
+    let plain_spec = ModelSpec::new("glm-5.4", 128, 16, &["text"], &[]);
+
+    let subs = vec![SubscriptionAccount {
+        id: "custom_959e77".into(),
+        provider_id: "custom".into(),
+        name: "富德数智".into(),
+        endpoint: "https://newapi.example.com/v1".into(),
+        api_key: "sk-test".into(),
+        models: vec![qwen_spec, plain_spec],
+        ..Default::default()
+    }];
+
+    let mk_plan = |agent_id: &str, route_mode: &str| AgentConfigPlan {
+        agent_id: agent_id.into(),
+        enabled: true,
+        route_mode: route_mode.into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "custom_959e77".into(),
+                model_id: "qwen-next".into(),
+            },
+            AgentBinding {
+                sub_id: "custom_959e77".into(),
+                model_id: "glm-5.4".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "custom_959e77".into(),
+            model_id: "qwen-next".into(),
+        },
+        env: Default::default(),
+    };
+
+    // 1. OpenCode (proxy + direct)
+    let oc = agents::registry().get("opencode").unwrap();
+    for mode in ["proxy", "direct"] {
+        let plan = mk_plan("opencode", mode);
+        let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
+        let v: Value = serde_json::from_str(&oc.preview_config(&ctx)).unwrap();
+        let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
+        assert_eq!(v["providers"][prov_key]["models"]["qwen-next"]["name"], "qwen4 35b a3b");
+        assert_eq!(v["providers"][prov_key]["models"]["glm-5.4"]["name"], "glm-5.4");
+    }
+
+    // 2. omp (proxy + direct): 双引号包裹且保持原样显示名称
+    let omp = agents::registry().get("omp").unwrap();
+    for mode in ["proxy", "direct"] {
+        let plan = mk_plan("omp", mode);
+        let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
+        let yml = omp.preview_config(&ctx);
+        assert!(yml.contains("      - id: \"qwen-next\"\n        name: \"qwen4 35b a3b\""), "got:\n{}", yml);
+        assert!(yml.contains("      - id: \"glm-5.4\"\n        name: \"glm-5.4\""), "got:\n{}", yml);
+        assert!(!yml.contains("qwen4 35b a3b (富德数智)"), "got:\n{}", yml);
+    }
+
+    // 3. Pi (proxy + direct)
+    let pi = agents::registry().get("pi").unwrap();
+    for mode in ["proxy", "direct"] {
+        let plan = mk_plan("pi", mode);
+        let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
+        let v: Value = serde_json::from_str(&pi.preview_config(&ctx)).unwrap();
+        let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
+        let models = v["providers"][prov_key]["models"].as_array().unwrap();
+        assert_eq!(models[0]["name"], "qwen4 35b a3b");
+        assert_eq!(models[1]["name"], "glm-5.4");
+    }
+
+    // 4. Grok Build (proxy + direct)
+    let gb = agents::registry().get("grok-build").unwrap();
+    for mode in ["proxy", "direct"] {
+        let plan = mk_plan("grok-build", mode);
+        let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
+        let doc: toml_edit::DocumentMut = gb.preview_config(&ctx).parse().unwrap();
+        assert_eq!(doc["model"]["providerdock-1-1"]["name"].as_str(), Some("qwen4 35b a3b"));
+        assert_eq!(doc["model"]["providerdock-2-2"]["name"].as_str(), Some("glm-5.4"));
+    }
+
+    // 5. Antigravity (proxy + direct)
+    let ag = agents::registry().get("antigravity").unwrap();
+    for mode in ["proxy", "direct"] {
+        let plan = mk_plan("antigravity", mode);
+        let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
+        let v: Value = serde_json::from_str(&ag.preview_config(&ctx)).unwrap();
+        let list = v["models"]["list"].as_array().unwrap();
+        assert_eq!(list[0]["displayName"], "qwen4 35b a3b");
+        assert_eq!(list[1]["displayName"], "glm-5.4");
+    }
+
+    // 6. Claude Desktop
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let cd_plan = mk_plan("claude-desktop", "proxy");
+    let cd_ctx = agents::PlanCtx { plan: &cd_plan, subscriptions: &subs };
+    let cd_v: Value = serde_json::from_str(&cd.preview_config(&cd_ctx)).unwrap();
+    assert_eq!(cd_v["inferenceModels"][0]["labelOverride"], "qwen4 35b a3b");
+    assert_eq!(cd_v["inferenceModels"][1]["labelOverride"], "glm-5.4");
+
+    // 7. Claude Code
+    let cc = agents::registry().get("claude").unwrap();
+    let cc_plan = mk_plan("claude", "proxy");
+    let cc_ctx = agents::PlanCtx { plan: &cc_plan, subscriptions: &subs };
+    let cc_v: Value = serde_json::from_str(&cc.preview_config(&cc_ctx)).unwrap();
+    assert_eq!(cc_v["modelPicker"]["options"][0]["label"], "qwen4 35b a3b");
+    assert_eq!(cc_v["modelPicker"]["options"][1]["label"], "glm-5.4");
+
+    // 8. Codex model catalog
+    let codex = agents::registry().get("codex").unwrap();
+    let codex_plan = mk_plan("codex", "proxy");
+    let codex_ctx = agents::PlanCtx { plan: &codex_plan, subscriptions: &subs };
+    codex.setup(&codex_ctx).unwrap();
+    let catalog: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join(".codex/providerdock-model-catalog.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(catalog["models"][0]["display_name"], "qwen4 35b a3b");
+    assert_eq!(catalog["models"][1]["display_name"], "glm-5.4");
+
+    // 9. Gateway /v1/models
+    let local_resp = oc
+        .handle_local_endpoint("GET", "/v1/models", b"", &subs, Some(&mk_plan("opencode", "proxy")))
+        .unwrap();
+    let local_json: Value = serde_json::from_slice(&local_resp.body).unwrap();
+    assert_eq!(local_json["data"][0]["display_name"], "qwen4 35b a3b");
+    assert_eq!(local_json["data"][1]["display_name"], "glm-5.4");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

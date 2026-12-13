@@ -21,6 +21,23 @@ fn filter_omp_modalities(raw: &[String]) -> Vec<String> {
     out
 }
 
+fn yaml_double_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn append_omp_model(
     lines: &mut Vec<String>,
     model_id: &str,
@@ -28,8 +45,8 @@ fn append_omp_model(
     spec: Option<&ModelSpec>,
     per_model_api: &str,
 ) {
-    lines.push(format!("      - id: \"{}\"", model_id));
-    lines.push(format!("        name: \"{}\"", label));
+    lines.push(format!("      - id: {}", yaml_double_quote(model_id)));
+    lines.push(format!("        name: {}", yaml_double_quote(label)));
     if !per_model_api.is_empty() {
         lines.push(format!("        api: {}", per_model_api));
     }
@@ -62,7 +79,125 @@ fn append_omp_model(
     }
 }
 
-fn replace_yaml_default(text: &str, new_default: &str) -> String {
+fn replace_flow_default_in_line(line: &str, new_ref: &str) -> Option<String> {
+    let colon_pos = line.find(':')?;
+    let after_colon = &line[colon_pos + 1..];
+    let brace_rel = after_colon.find('{')?;
+    if !after_colon[..brace_rel].trim().is_empty() {
+        return None;
+    }
+    let open_brace = colon_pos + 1 + brace_rel;
+    let close_brace_rel = line[open_brace + 1..].find('}')?;
+    let close_brace = open_brace + 1 + close_brace_rel;
+    let inner = &line[open_brace + 1..close_brace];
+
+    // 在 `{ ... }` 流式映射中定位独立键 `default:`
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if inner[i..].starts_with("default:") {
+            let boundary_ok = i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b',' | b'{'
+                );
+            if boundary_ok {
+                let mut val_start = i + "default:".len();
+                while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
+                    val_start += 1;
+                }
+                let mut val_end = val_start;
+                if val_start < bytes.len() && bytes[val_start] == b'"' {
+                    val_end += 1;
+                    let mut esc = false;
+                    while val_end < bytes.len() {
+                        if esc {
+                            esc = false;
+                        } else if bytes[val_end] == b'\\' {
+                            esc = true;
+                        } else if bytes[val_end] == b'"' {
+                            val_end += 1;
+                            break;
+                        }
+                        val_end += 1;
+                    }
+                } else if val_start < bytes.len() && bytes[val_start] == b'\'' {
+                    val_end += 1;
+                    while val_end < bytes.len() {
+                        if bytes[val_end] == b'\'' {
+                            val_end += 1;
+                            break;
+                        }
+                        val_end += 1;
+                    }
+                } else {
+                    while val_end < bytes.len() && bytes[val_end] != b',' {
+                        val_end += 1;
+                    }
+                    while val_end > val_start && matches!(bytes[val_end - 1], b' ' | b'\t') {
+                        val_end -= 1;
+                    }
+                }
+                let abs_start = open_brace + 1 + val_start;
+                let abs_end = open_brace + 1 + val_end;
+                let mut out = String::with_capacity(line.len() + new_ref.len());
+                out.push_str(&line[..abs_start]);
+                out.push_str(new_ref);
+                out.push_str(&line[abs_end..]);
+                return Some(out);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn yaml_role_scalar(s: &str) -> String {
+    let needs_quote = s.is_empty()
+        || s.chars().any(|c| {
+            c.is_whitespace() || matches!(c, ',' | '{' | '}' | '[' | ']' | ':' | '#' | '"' | '\'' | '\\')
+        });
+    if needs_quote {
+        yaml_double_quote(s)
+    } else {
+        s.to_string()
+    }
+}
+
+fn replace_yaml_default(text: &str, new_ref: &str) -> String {
+    let safe_ref = yaml_role_scalar(new_ref);
     let mut out = String::new();
     let mut replaced = false;
     let mut in_model_section = false;
@@ -73,20 +208,27 @@ fn replace_yaml_default(text: &str, new_default: &str) -> String {
             in_model_section = trimmed.starts_with("modelRoles:")
                 || trimmed.starts_with("defaultModels:")
                 || trimmed.starts_with("models:");
+            if !replaced && in_model_section {
+                if let Some(updated_line) = replace_flow_default_in_line(line, &safe_ref) {
+                    out.push_str(&updated_line);
+                    out.push('\n');
+                    replaced = true;
+                    continue;
+                }
+            }
         }
         if !replaced && in_model_section && indent_len > 0 && trimmed.starts_with("default:") {
             let indent = &line[..indent_len];
             out.push_str(indent);
-            out.push_str(new_default.trim_start());
+            out.push_str("default: ");
+            out.push_str(&safe_ref);
             replaced = true;
         } else {
             out.push_str(line);
         }
         out.push('\n');
     }
-    if out.ends_with('\n') && !text.ends_with('\n') {
-        out.pop();
-    }
+    out.pop();
     out
 }
 
@@ -220,17 +362,13 @@ impl Agent for OmpAgent {
             for b in &ordered {
                 let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let label = match sub {
-                    // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
-                    Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
-                    None => b.model_id.clone(),
-                };
+                let label = ctx.model_display_name(&b.sub_id, &b.model_id);
                 let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
                     "openai-responses"
                 } else {
                     ""
                 };
-                append_omp_model(&mut lines, &b.model_id, &label, spec, api);
+                append_omp_model(&mut lines, &b.model_id, label, spec, api);
             }
         } else {
             let mut order: Vec<String> = vec![];
@@ -251,23 +389,21 @@ impl Agent for OmpAgent {
                 lines.push(format!("  {}:", sub.id));
                 lines.push(format!("    api: {}", sub_proto.config_key()));
                 lines.push(format!(
-                    "    baseUrl: \"{}\"",
-                    crate::agents::endpoint_for_sub(sub, sub_proto)
+                    "    baseUrl: {}",
+                    yaml_double_quote(&crate::agents::endpoint_for_sub(sub, sub_proto))
                 ));
                 lines.push(format!(
-                    "    apiKey: \"{}\"",
-                    if sub.api_key.is_empty() {
+                    "    apiKey: {}",
+                    yaml_double_quote(if sub.api_key.is_empty() {
                         "sk-••••"
                     } else {
                         &sub.api_key
-                    }
+                    })
                 ));
                 lines.push("    models:".into());
                 for b in grouped.get(&sid).cloned().unwrap_or_default() {
                     let spec = ctx.find_spec(&sid, &b.model_id);
-                    let display_name = spec
-                        .map(|sp| sp.display_name_for_user())
-                        .unwrap_or(b.model_id.as_str());
+                    let display_name = ctx.model_display_name(&sid, &b.model_id);
                     append_omp_model(&mut lines, &b.model_id, display_name, spec, "");
                 }
             }
@@ -292,7 +428,7 @@ impl Agent for OmpAgent {
                         plan.default_binding.sub_id.clone()
                     };
                     let new_default =
-                        format!("  default: {}/{}", prefix, plan.default_binding.model_id);
+                        format!("{}/{}", prefix, plan.default_binding.model_id);
                     let updated = replace_yaml_default(&text, &new_default);
                     atomic_write(
                         &format!("{}_cfg", plan.agent_id),
@@ -337,5 +473,39 @@ impl Agent for OmpAgent {
 
     fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
         Some(Box::new(crate::usage_import::omp::OmpUsageSource::default()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_yaml_default_handles_block_and_inline_flow_syntax() {
+        let block = "modelRoles:\n  default: fundeai/qwen4-35b-a3b-fp8\n  small: a/b\n";
+        assert_eq!(
+            replace_yaml_default(block, "custom_959e77/Qwen-Next"),
+            "modelRoles:\n  default: custom_959e77/Qwen-Next\n  small: a/b\n"
+        );
+
+        let flow = "modelRoles: { default: fundeai/qwen4-35b-a3b-fp8 }\n";
+        assert_eq!(
+            replace_yaml_default(flow, "custom_959e77/Qwen-Next"),
+            "modelRoles: { default: custom_959e77/Qwen-Next }\n"
+        );
+
+        let flow_multi = "modelRoles: { small: a/b, default: \"old/m\", slow: c/d }\n";
+        assert_eq!(
+            replace_yaml_default(flow_multi, "providerdock/qwen next"),
+            "modelRoles: { small: a/b, default: \"providerdock/qwen next\", slow: c/d }\n"
+        );
+    }
+
+    #[test]
+    fn yaml_double_quote_escapes_quotes_and_backslashes() {
+        assert_eq!(
+            yaml_double_quote(r#"Qwen4 "35B" \ FP8"#),
+            r#""Qwen4 \"35B\" \\ FP8""#
+        );
     }
 }

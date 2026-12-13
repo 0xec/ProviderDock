@@ -264,16 +264,12 @@ impl Agent for ClaudeDesktopAgent {
         let ordered = ctx.ordered();
         let mut models = vec![];
         for (i, b) in ordered.iter().enumerate() {
-            let sub = ctx.find_sub(&b.sub_id);
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
             let alias = self.public_model_id(i, &b.model_id);
+            let display = ctx.model_display_name(&b.sub_id, &b.model_id);
             let mut m = json!({
                 "name": alias,
-                "labelOverride": match sub {
-                    // 展示统一用模型显示名称（未设置时回退模型 ID）。
-                    Some(s) => format!("{} / {}", s.name, spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str())),
-                    None => b.model_id.clone(),
-                },
+                "labelOverride": display,
             });
             if let Some(behaves) = alias_behaves_as(&alias) {
                 m["behavesAs"] = json!(behaves);
