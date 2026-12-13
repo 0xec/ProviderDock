@@ -13,10 +13,10 @@ import {
   theme,
 } from "antd";
 import { CloseOutlined, CloudDownloadOutlined, DeleteOutlined, SearchOutlined } from "@ant-design/icons";
-import { useApp } from "../store";
+import { useSnapshot, useToast } from "../store";
 import { api, type SkillSearchResult } from "../api";
-import { Icon } from "../Icon";
-import { toHex } from "../ui";
+import { Icon } from "../components/Icon";
+import { toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -24,7 +24,8 @@ const { Text, Title } = Typography;
 export default function SkillsPage() {
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
-  const { settings, skills, skillAgents, centralSkillsDir, run, reload, toast } = useApp();
+  const { settings, skills, skillAgents, centralSkillsDir, run, reload } = useSnapshot();
+  const toast = useToast();
   const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SkillSearchResult[]>([]);

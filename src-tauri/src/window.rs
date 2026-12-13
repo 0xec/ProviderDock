@@ -2,12 +2,10 @@
 //! the tray, and persisted window geometry.
 //!
 //! Window *preference* keys (position, opacity, always-on-top, widget mode,
-//! silent start, "show float") live in the app settings store; the raw
-//! read/write helpers below historically lived in `ops` while `lib.rs` back-
-//! referenced them, creating a state<->ops<->lib tangle. Everything that is
-//! purely about windows now lives here, with one-way dependencies:
-//! window -> state (settings storage), window -> paths.
+//! silent start, "show float") are read/written through the `settings`
+//! module's KV seam; nothing here touches the database directly.
 
+use crate::settings::{get_setting, set_setting};
 use crate::state::{self, AppState};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -21,28 +19,7 @@ use crate::widget_sync::sync_widget_state;
 /// threshold count as "fully opaque": the native backdrop drops the vibrant
 /// glass layer and paints a solid surface instead.
 #[cfg(target_os = "macos")]
-/// The persisted float-widget opacity (0.2–1.0). Values at/above this
-/// threshold count as "fully opaque": the native backdrop drops the vibrant
-/// glass layer and paints a solid surface instead.
 const FLOAT_FULLY_OPAQUE: f64 = 0.995;
-
-// ---------- Settings accessors (window-preference keys) ----------
-
-/// A saved setting or `None` when unset/blank; callers interpret the value.
-pub fn get_setting(app: &state::AppInner, key: &str) -> Option<String> {
-    app.db
-        .lock()
-        .ok()
-        .map(|db| db.get_setting(key, ""))
-        .filter(|v| !v.is_empty())
-}
-
-/// Persist a setting raw, without side effects (no event emission).
-pub fn set_setting(app: &state::AppInner, key: &str, value: &str) {
-    if let Ok(db) = app.db.lock() {
-        let _ = db.set_setting(key, value);
-    }
-}
 
 // ---------- Open directory helpers ----------
 

@@ -1,6 +1,6 @@
 //! OMP (`~/.omp/agent/sessions/**/*.jsonl`) 本地用量只读增量解析器。
 
-use crate::agents::LEGACY_PROVIDER_KEY;
+use crate::model::LEGACY_PROVIDER_KEY;
 use crate::paths::expand_home;
 use crate::protocol::ir::Usage;
 use crate::storage::ImportCursorRow;

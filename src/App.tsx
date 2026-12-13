@@ -21,7 +21,7 @@ import {
   AppstoreOutlined,
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppProvider, useApp } from "./store";
+import { AppProvider, useSnapshot, useToast } from "./store";
 import { isDarkMode, useThemeSettings } from "./theme";
 import { api } from "./api";
 import AgentsPage from "./pages/AgentsPage";
@@ -56,7 +56,8 @@ function TitleBar({
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
 }) {
-  const { settings, reload, toast } = useApp();
+  const { settings, reload } = useSnapshot();
+  const toast = useToast();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
   const gatewayRunning = settings.gatewayRunning ?? settings.gatewayAutoStart;

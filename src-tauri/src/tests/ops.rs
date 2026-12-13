@@ -1,0 +1,444 @@
+use crate::model::*;
+use serde_json::{json, Value};
+use super::TempHomeGuard;
+
+#[test]
+fn model_edits_refresh_only_enabled_agent_configs() {
+    let plan = |agent_id: &str, enabled: bool| AgentConfigPlan {
+        agent_id: agent_id.into(),
+        enabled,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![],
+        default_binding: AgentBinding::default(),
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(
+        vec![],
+        vec![plan("fake-enabled", true), plan("fake-disabled", false)],
+    );
+
+    let errors = crate::ops::common::refresh_enabled_agent_configs(&app);
+
+    // Unknown ids make setup fail, which surfaces exactly the plans that were attempted.
+    assert_eq!(
+        errors.len(),
+        1,
+        "only enabled agents are refreshed: {:?}",
+        errors
+    );
+    assert!(
+        errors[0].starts_with("fake-enabled:"),
+        "unexpected error: {:?}",
+        errors
+    );
+}
+
+#[test]
+fn agent_env_is_persisted_and_normalized() {
+    let mut plan = AgentConfigPlan {
+        agent_id: "claude".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![],
+        default_binding: AgentBinding::default(),
+        env: Default::default(),
+    };
+    plan.env.insert("FOO".into(), "bar".into());
+    let db = crate::storage::Db::open_in_memory().unwrap();
+    db.save_agent_plan(&plan).unwrap();
+    let loaded = db.load_agent_plans().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].env.get("FOO").map(String::as_str), Some("bar"));
+
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![plan]);
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("  API_MODE  ".into(), "strict".into());
+    env.insert("EMPTY_VALUE".into(), String::new());
+    crate::ops::agents_ops::save_agent_env(&app, "claude", env).unwrap();
+    let saved = app.find_plan("claude").unwrap();
+    assert_eq!(
+        saved.env.get("API_MODE").map(String::as_str),
+        Some("strict")
+    );
+    assert_eq!(saved.env.get("EMPTY_VALUE").map(String::as_str), Some(""));
+    assert!(!saved.env.contains_key("FOO"));
+
+    let mut duplicate = std::collections::BTreeMap::new();
+    duplicate.insert("FOO".into(), "a".into());
+    duplicate.insert(" FOO ".into(), "b".into());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "claude", duplicate).is_err());
+    assert!(crate::ops::agents_ops::save_agent_env(&app, "codex", Default::default()).is_err());
+}
+
+
+#[test]
+fn disabled_agent_allows_model_binding_edits_without_writing_config() {
+    let dir = std::env::temp_dir().join(format!("providerdock-disabled-models-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-test".into(),
+        models: vec![
+            ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[]),
+            ModelSpec::new("deepseek-reasoner", 128, 16, &["text"], &["high"]),
+        ],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![],
+        default_binding: AgentBinding::default(),
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+    let cfg_path = dir.join(".config/opencode/opencode.json");
+
+    // 1. 未启用态单选添加模型：入库且不写磁盘配置文件
+    let msg = crate::ops::agents_ops::toggle_model_binding(&app, "opencode", "sub-1", "deepseek-chat")
+        .unwrap();
+    assert!(msg.contains("启用 Agent 后写入配置"), "msg={}", msg);
+    assert!(!cfg_path.exists());
+    let p = app.find_plan("opencode").unwrap();
+    assert_eq!(p.bindings.len(), 1);
+    assert_eq!(p.default_binding.model_id, "deepseek-chat");
+
+    // 2. 未启用态全选订阅模型
+    let msg_all = crate::ops::agents_ops::toggle_all_models_for_sub(&app, "opencode", "sub-1").unwrap();
+    assert!(msg_all.contains("启用 Agent 后写入配置"), "msg={}", msg_all);
+    assert!(!cfg_path.exists());
+    assert_eq!(app.find_plan("opencode").unwrap().bindings.len(), 2);
+
+    // 3. 未启用态调整模型顺序
+    let msg_move = crate::ops::agents_ops::move_model_binding(&app, "opencode", 0, 1).unwrap();
+    assert!(msg_move.contains("启用 Agent 后写入配置"), "msg={}", msg_move);
+    assert_eq!(
+        app.find_plan("opencode").unwrap().bindings[0].model_id,
+        "deepseek-reasoner"
+    );
+
+    // 4. 未启用态设置默认主模型
+    let msg_def =
+        crate::ops::agents_ops::set_default_model(&app, "opencode", "sub-1", "deepseek-reasoner")
+            .unwrap();
+    assert!(msg_def.contains("启用 Agent 后写入配置"), "msg={}", msg_def);
+    assert_eq!(
+        app.find_plan("opencode").unwrap().default_binding.model_id,
+        "deepseek-reasoner"
+    );
+
+    // 5. 未启用态移除单个模型，并核实持久化到 DB
+    let msg_rm =
+        crate::ops::agents_ops::toggle_model_binding(&app, "opencode", "sub-1", "deepseek-chat")
+            .unwrap();
+    assert!(msg_rm.contains("启用 Agent 后生效"), "msg={}", msg_rm);
+    assert!(!cfg_path.exists());
+    let persisted = app.db.lock().unwrap().load_agent_plans().unwrap();
+    let opencode_db = persisted.iter().find(|x| x.agent_id == "opencode").unwrap();
+    assert_eq!(opencode_db.bindings.len(), 1);
+    assert_eq!(opencode_db.bindings[0].model_id, "deepseek-reasoner");
+    assert_eq!(opencode_db.default_binding.model_id, "deepseek-reasoner");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disabled_agent_preselected_mcp_syncs_on_enable() {
+    let dir = std::env::temp_dir().join(format!("providerdock-disabled-mcp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+    {
+        let db = app.db.lock().unwrap();
+        db.save_mcp_server(&json!({
+            "id": "mcp-1",
+            "name": "context7",
+            "transport": "npx -y @upstash/context7-mcp",
+            "desc": "docs",
+            "targets": {},
+            "headers": {}
+        }))
+        .unwrap();
+    }
+
+    let cfg_path = dir.join(".config/opencode/opencode.json");
+
+    // 1. 未启用态勾选 MCP：只保存目标关系，不写磁盘配置
+    let mcp_msg = crate::ops::mcp::toggle_mcp_target(&app, "mcp-1", "opencode");
+    assert!(mcp_msg.contains("启用 Agent 后写入配置"), "msg={}", mcp_msg);
+    assert!(!cfg_path.exists());
+
+    // 2. 启用 Agent：同时写入模型配置与预勾选的 MCP
+    let en_msg = crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    assert!(en_msg.contains("已启用"), "msg={}", en_msg);
+    let raw = std::fs::read_to_string(&cfg_path).unwrap();
+    let cfg: Value = serde_json::from_str(&raw).unwrap();
+    assert!(cfg["mcp"]["servers"]["context7"].is_object(), "cfg={}", raw);
+    assert!(cfg["providers"].is_object(), "cfg={}", raw);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disabled_agent_route_mode_persists_and_applies_on_enable() {
+    let dir = std::env::temp_dir().join(format!("providerdock-disabled-route-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-direct-secret".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+    let cfg_path = dir.join(".config/opencode/opencode.json");
+
+    // 1. 未启用态切换为直写配置：只落库，不写磁盘
+    let msg = crate::ops::agents_ops::set_agent_route_mode(&app, "opencode", "direct").unwrap();
+    assert!(msg.contains("启用 Agent 后写入配置"), "msg={}", msg);
+    assert!(!cfg_path.exists());
+    assert_eq!(app.find_plan("opencode").unwrap().route_mode, "direct");
+    let persisted = app.db.lock().unwrap().load_agent_plans().unwrap();
+    assert_eq!(
+        persisted.iter().find(|x| x.agent_id == "opencode").unwrap().route_mode,
+        "direct"
+    );
+
+    // 2. 启用后直接按直写配置写入真实上游端点（而非 127.0.0.1 网关）
+    let en_msg = crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    assert!(en_msg.contains("已启用"), "msg={}", en_msg);
+    let raw = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(raw.contains("https://api.deepseek.com"), "raw={}", raw);
+    assert!(!raw.contains("127.0.0.1:18080"), "raw={}", raw);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn ops_reset_agent_to_default_disables_plan_and_reads_current_file() {
+    let dir = std::env::temp_dir().join(format!("providerdock-ops-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-secret".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // 未创建文件时读取当前配置应返回 exists=false
+    let before_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(!before_view.exists);
+    assert!(before_view.content.is_empty());
+
+    // 启用后文件落地，read_agent_config_file 读到完整托管内容
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    let enabled_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(enabled_view.exists);
+    assert!(enabled_view.content.contains("providerdock"));
+
+    // 重置为官方默认：文件恢复为官方 schema、自动停用托管、保留预选模型绑定
+    let msg = crate::ops::agents_ops::reset_agent_to_default(&app, "opencode").unwrap();
+    assert!(msg.contains("已重置 OpenCode"), "msg={}", msg);
+    let after_plan = app.find_plan("opencode").unwrap();
+    assert!(!after_plan.enabled);
+    assert_eq!(after_plan.route_mode, "proxy");
+    assert_eq!(after_plan.bindings.len(), 1);
+
+    let reset_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(reset_view.exists);
+    let reset_val: Value = serde_json::from_str(&reset_view.content).unwrap();
+    assert_eq!(reset_val, json!({ "$schema": "https://opencode.ai/config.json" }));
+
+    let persisted = app.db.lock().unwrap().load_agent_plans().unwrap();
+    assert!(
+        !persisted.iter().find(|p| p.agent_id == "opencode").unwrap().enabled,
+        "数据库中的 enabled 状态也应持久化为 false"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preview_agent_config_matches_written_file_with_mcp() {
+    let dir = std::env::temp_dir().join(format!("providerdock-preview-exact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let mut deepseek = ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[]);
+    deepseek.display_name = "DeepSeek Chat".into();
+    let mut gpt5 = ModelSpec::new("gpt-5", 400, 128, &["text", "image"], &["low", "medium", "high"]);
+    gpt5.display_name = "GPT-5".into();
+
+    let sub_chat = SubscriptionAccount {
+        id: "sub-chat".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-chat".into(),
+        models: vec![deepseek],
+        ..Default::default()
+    };
+    let sub_codex = SubscriptionAccount {
+        id: "sub-codex".into(),
+        provider_id: "openai".into(),
+        name: "OpenAI".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        api_key: "sk-codex".into(),
+        models: vec![gpt5],
+        ..Default::default()
+    };
+
+    let oc_plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-chat".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-chat".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let codex_plan = AgentConfigPlan {
+        agent_id: "codex".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-codex".into(),
+            model_id: "gpt-5".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-codex".into(),
+            model_id: "gpt-5".into(),
+        },
+        env: Default::default(),
+    };
+
+    let app = crate::state::AppInner::new_in_memory(
+        vec![sub_chat, sub_codex],
+        vec![oc_plan, codex_plan],
+    );
+    {
+        let db = app.db.lock().unwrap();
+        db.save_mcp_server(&json!({
+            "id": "mcp-1",
+            "name": "context7",
+            "transport": "npx -y @upstash/context7-mcp",
+            "desc": "docs",
+            "targets": { "opencode": true, "codex": true },
+            "headers": {}
+        }))
+        .unwrap();
+    }
+
+    // OpenCode：未启用时预览必须与启用后写入 ~/.config/opencode/opencode.json 完全一致
+    let oc_preview_before = crate::ops::agents_ops::preview_agent_config(&app, "opencode");
+    let oc_preview_json: Value = serde_json::from_str(&oc_preview_before).unwrap();
+    assert!(oc_preview_json["mcp"]["servers"]["context7"].is_object());
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    let oc_disk = std::fs::read_to_string(dir.join(".config/opencode/opencode.json")).unwrap();
+    assert_eq!(oc_preview_before, oc_disk);
+    assert_eq!(
+        crate::ops::agents_ops::preview_agent_config(&app, "opencode"),
+        oc_disk
+    );
+
+    // Codex：未启用时预览必须包含 [mcp_servers.context7] 且与启用后写入 ~/.codex/config.toml 完全一致
+    let codex_preview_before = crate::ops::agents_ops::preview_agent_config(&app, "codex");
+    assert!(
+        codex_preview_before.contains("[mcp_servers.context7]"),
+        "codex preview missing mcp:\n{}",
+        codex_preview_before
+    );
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "codex").unwrap();
+    let codex_disk = std::fs::read_to_string(dir.join(".codex/config.toml")).unwrap();
+    assert_eq!(codex_preview_before, codex_disk);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

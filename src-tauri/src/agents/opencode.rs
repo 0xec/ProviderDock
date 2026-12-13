@@ -1,9 +1,9 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor,
-    CurrentConfigView, PlanCtx, LEGACY_PROVIDER_KEY,
+    CurrentConfigView, PlanCtx,
 };
-use crate::model::WireProtocol;
+use crate::model::{WireProtocol, LEGACY_PROVIDER_KEY};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
 use std::path::Path;
