@@ -223,37 +223,107 @@ pub fn json_pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".to_string())
 }
 
+const OPENCODE_INPUT_MODALITIES: &[&str] = &["text", "image", "audio", "video", "pdf"];
+const OPENCODE_REASONING_EFFORTS: &[&str] =
+    &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// 将单条原始输入模态或 MIME 类型映射为标准模态名称。
+pub(crate) fn canonical_input_modality(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "text" || lower.starts_with("text/") {
+        Some("text")
+    } else if lower == "image" || lower.starts_with("image/") {
+        Some("image")
+    } else if lower == "audio" || lower.starts_with("audio/") {
+        Some("audio")
+    } else if lower == "video" || lower.starts_with("video/") {
+        Some("video")
+    } else if lower == "pdf" || lower == "application/pdf" {
+        Some("pdf")
+    } else {
+        None
+    }
+}
+
+/// 将输入模态规范化为 OpenCode V2 支持的值（含 MIME 类型到标准模态的转换），
+/// 并按官方顺序去重保序（默认至少包含 `"text"`）。
+pub(crate) fn normalize_input_modalities(raw: &[String]) -> Vec<String> {
+    let canonical: Vec<&'static str> = raw
+        .iter()
+        .filter_map(|s| canonical_input_modality(s))
+        .collect();
+    let mut out = Vec::new();
+    for &known in OPENCODE_INPUT_MODALITIES {
+        if canonical.contains(&known) {
+            out.push(known.to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push("text".to_string());
+    }
+    out
+}
+
+/// 将思考强度档位规范化为标准顺序并去重，过滤非法值。
+pub(crate) fn normalize_reasoning_levels(raw: &[String]) -> Vec<String> {
+    let lower: Vec<String> = raw
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for &known in OPENCODE_REASONING_EFFORTS {
+        if lower.iter().any(|s| s == known) {
+            out.push(known.to_string());
+        }
+    }
+    out
+}
+
+/// Convert a ModelSpec into OpenCode's model config entry (`Config.Model`).
+/// OpenCode V2 defaults omitted `capabilities.input` to `["text", "image"]`,
+/// so `capabilities` is always emitted explicitly (defaulting to `["text"]`
+/// and `reasoning.supported = false` when no spec is available).
 pub fn model_spec_to_opencode(spec: Option<&ModelSpec>, fallback_name: &str) -> Value {
     let mut obj = Map::new();
     obj.insert("name".into(), json!(fallback_name));
-    if let Some(spec) = spec {
-        obj.insert(
-            "limit".into(),
-            json!({
-                "context": spec.context_limit_k * 1000,
-                "output": spec.max_output_tokens_k * 1000,
-            }),
-        );
-        let mut inputs: Vec<String> = spec.input_modalities.clone();
-        if inputs.is_empty() {
-            inputs.push("text".into());
-        }
-        let mut caps = Map::new();
-        caps.insert("tools".into(), json!(true));
-        caps.insert("input".into(), json!(inputs));
-        caps.insert("output".into(), json!(["text"]));
-        if !spec.reasoning_levels.is_empty() {
-            caps.insert(
-                "reasoning".into(),
+    let (inputs, levels) = match spec {
+        Some(spec) => {
+            obj.insert(
+                "limit".into(),
                 json!({
-                    "supported": true,
-                    "toggle": true,
-                    "effort": spec.reasoning_levels,
+                    "context": spec.context_limit_k * 1000,
+                    "output": spec.max_output_tokens_k * 1000,
                 }),
             );
+            (
+                normalize_input_modalities(&spec.input_modalities),
+                normalize_reasoning_levels(&spec.reasoning_levels),
+            )
         }
-        obj.insert("capabilities".into(), Value::Object(caps));
+        None => (vec!["text".to_string()], Vec::new()),
+    };
+
+    let mut caps = Map::new();
+    caps.insert("tools".into(), json!(true));
+    caps.insert("input".into(), json!(inputs));
+    caps.insert("output".into(), json!(["text"]));
+    if levels.is_empty() {
+        caps.insert("reasoning".into(), json!({ "supported": false }));
+    } else {
+        let has_toggle = levels.iter().any(|r| r == "none");
+        let efforts: Vec<String> = levels.into_iter().filter(|r| r != "none").collect();
+        let mut reasoning = Map::new();
+        reasoning.insert("supported".into(), json!(true));
+        if has_toggle {
+            reasoning.insert("toggle".into(), json!(true));
+        }
+        if !efforts.is_empty() {
+            reasoning.insert("effort".into(), json!(efforts));
+        }
+        caps.insert("reasoning".into(), Value::Object(reasoning));
     }
+    obj.insert("capabilities".into(), Value::Object(caps));
     Value::Object(obj)
 }
 
@@ -610,19 +680,16 @@ fn write_mcp_owned_names(agent_id: &str, path_template: &str, names: &[String]) 
     let _ = fs::write(path, json_pretty(&json!(names)));
 }
 
-/// Merge MCP servers into a shared JSON config file while preserving all
-/// foreign entries not owned by ProviderDock.
-/// `key` may be a dotted path (`"mcp.servers"`); intermediate objects are
-/// created as needed.
-pub fn merge_json_mcp_and_write_preserving(
+/// 在内存中将 MCP 服务器列表合并进指定 JSON 对象，不写盘（供写盘与预览共用，确保完全一致）。
+/// 返回合并后的 JSON 值及本次由 ProviderDock 接管的服务器名称列表。
+pub fn merge_json_mcp_into_value_preserving(
     agent_id: &str,
     path_template: &str,
+    mut root: Value,
     key: &str,
     servers: &[Value],
     opencode_format: bool,
-) -> Result<(), String> {
-    let real = expand_home(path_template);
-    let mut root = read_jsonc_strict(&real)?;
+) -> (Value, Vec<String>) {
     // Walk (creating as needed) to the container object named by `key`.
     let mut segments = key.split('.');
     let last = segments.next_back().unwrap_or(key);
@@ -649,7 +716,31 @@ pub fn merge_json_mcp_and_write_preserving(
     }
     let owned: Vec<String> = fresh_map.keys().cloned().collect();
     node[last] = Value::Object(merged);
-    let res = atomic_write(agent_id, path_template, &json_pretty(&root));
+    (root, owned)
+}
+
+/// Merge MCP servers into a shared JSON config file while preserving all
+/// foreign entries not owned by ProviderDock.
+/// `key` may be a dotted path (`"mcp.servers"`); intermediate objects are
+/// created as needed.
+pub fn merge_json_mcp_and_write_preserving(
+    agent_id: &str,
+    path_template: &str,
+    key: &str,
+    servers: &[Value],
+    opencode_format: bool,
+) -> Result<(), String> {
+    let real = expand_home(path_template);
+    let root = read_jsonc_strict(&real)?;
+    let (merged_root, owned) = merge_json_mcp_into_value_preserving(
+        agent_id,
+        path_template,
+        root,
+        key,
+        servers,
+        opencode_format,
+    );
+    let res = atomic_write(agent_id, path_template, &json_pretty(&merged_root));
     if res.is_ok() {
         write_mcp_owned_names(agent_id, path_template, &owned);
     }

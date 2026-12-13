@@ -30,6 +30,15 @@ pub struct Db {
 }
 
 impl Db {
+    #[cfg(test)]
+    pub(crate) fn set_raw_models_json(&self, sub_id: &str, models_json: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE subscriptions SET models_json = ?1 WHERE id = ?2",
+            params![models_json, sub_id],
+        )?;
+        Ok(())
+    }
+
     pub fn open() -> rusqlite::Result<Self> {
         let path = db_path();
         if let Some(parent) = path.parent() {
@@ -1116,7 +1125,7 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
                 &[],
                 &[],
             );
-            m.input_modalities = v["inputModalities"]
+            let raw_modalities: Vec<String> = v["inputModalities"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -1124,10 +1133,9 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
                         .collect()
                 })
                 .unwrap_or_default();
-            if m.input_modalities.is_empty() {
-                m.input_modalities.push("text".to_string());
-            }
-            m.reasoning_levels = v["reasoningLevels"]
+            m.input_modalities =
+                crate::agents::config_io::normalize_input_modalities(&raw_modalities);
+            let raw_reasoning: Vec<String> = v["reasoningLevels"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -1135,6 +1143,8 @@ fn parse_models(json: Option<&str>) -> Vec<ModelSpec> {
                         .collect()
                 })
                 .unwrap_or_default();
+            m.reasoning_levels =
+                crate::agents::config_io::normalize_reasoning_levels(&raw_reasoning);
             // 加载用户自定义的显示名称；缺失/为空时保持空字符串，
             // 展示时由 display_name_for_user() 回退为模型 ID。
             m.display_name = v["displayName"].as_str().unwrap_or_default().to_string();

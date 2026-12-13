@@ -342,6 +342,8 @@ pub fn toggle_model_modality(app: &AppState, sub_id: &str, model_id: &str, modal
         } else {
             m.input_modalities.push(modality.to_string());
         }
+        m.input_modalities =
+            crate::agents::config_io::normalize_input_modalities(&m.input_modalities);
         update_sub(app, &sub);
         return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 输入模态", model_id));
     }
@@ -359,6 +361,8 @@ pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, leve
         } else {
             m.reasoning_levels.push(level.to_string());
         }
+        m.reasoning_levels =
+            crate::agents::config_io::normalize_reasoning_levels(&m.reasoning_levels);
         update_sub(app, &sub);
         return super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 思考强度", model_id));
     }
@@ -386,7 +390,15 @@ pub fn add_models_to_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> 
             .iter()
             .find(|m| m.id == *mid)
             .cloned()
-            .unwrap_or_else(|| crate::model::ModelSpec::new(mid, 200, 16, &["text", "image"], &[]));
+            .or_else(|| {
+                app.models_dev
+                    .lookup_for_provider(&sub.provider_id, mid)
+                    .map(|(_, mut sp)| {
+                        sp.id = mid.clone();
+                        sp
+                    })
+            })
+            .unwrap_or_else(|| crate::model::ModelSpec::new(mid, 200, 16, &["text"], &[]));
         sub.models.push(spec);
         added += 1;
     }
