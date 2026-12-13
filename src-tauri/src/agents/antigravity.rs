@@ -61,7 +61,6 @@ impl Agent for AntigravityAgent {
         let ordered = ctx.ordered();
         let mut model_list = vec![];
         for b in &ordered {
-            let sub = ctx.find_sub(&b.sub_id);
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
             let max_tokens = spec
                 .filter(|s| s.context_limit_k > 0)
@@ -78,11 +77,7 @@ impl Agent for AntigravityAgent {
                         .any(|m| canonical_input_modality(m) == Some("image"))
                 })
                 .unwrap_or(false);
-            let display = match sub {
-                // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
-                Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
-                None => b.model_id.clone(),
-            };
+            let display = ctx.model_display_name(&b.sub_id, &b.model_id);
             model_list.push(json!({
                 "modelId": b.model_id,
                 "displayName": display,

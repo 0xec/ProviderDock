@@ -165,15 +165,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         for b in &ordered {
             let sub = ctx.find_sub(&b.sub_id);
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-            let label = match sub {
-                Some(s) => format!(
-                    "{} ({})",
-                    spec.map(|sp| sp.display_name_for_user())
-                        .unwrap_or(b.model_id.as_str()),
-                    s.name
-                ),
-                None => b.model_id.clone(),
-            };
+            let label = ctx.model_display_name(&b.sub_id, &b.model_id);
             let upstream_proto = resolve_sub_protocol(sub);
             let (per_model_api, effective_proto) =
                 if upstream_proto == WireProtocol::OpenAiResponses {
@@ -183,7 +175,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                 };
             models.push(model_spec_to_pi(
                 &b.model_id,
-                &label,
+                label,
                 spec,
                 per_model_api,
                 effective_proto,
@@ -231,9 +223,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                         .iter()
                         .map(|b| {
                             let spec = ctx.find_spec(&sid, &b.model_id);
-                            let label = spec
-                                .map(|sp| sp.display_name_for_user())
-                                .unwrap_or(b.model_id.as_str());
+                            let label = ctx.model_display_name(&sid, &b.model_id);
                             model_spec_to_pi(&b.model_id, label, spec, None, sub_proto)
                         })
                         .collect()
@@ -778,7 +768,7 @@ mod tests {
 
         // Chat model: filtered input modalities, cost, compat.supportsReasoningEffort
         assert_eq!(models[0]["id"], "qwen3.8-27b");
-        assert_eq!(models[0]["name"], "Qwen 3.8 (OpenAI Compatible)");
+        assert_eq!(models[0]["name"], "Qwen 3.8");
         assert!(models[0].get("api").is_none());
         assert_eq!(models[0]["input"], json!(["text", "image"]));
         assert_eq!(models[0]["contextWindow"], 235_000);

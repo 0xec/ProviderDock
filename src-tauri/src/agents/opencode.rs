@@ -96,14 +96,9 @@ impl Agent for OpenCodeAgent {
         if plan.route_mode == "proxy" {
             let mut models = Map::new();
             for b in &ordered {
-                let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let label = match sub {
-                    // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
-                    Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
-                    None => b.model_id.clone(),
-                };
-                models.insert(b.model_id.clone(), model_spec_to_opencode(spec, &label));
+                let label = ctx.model_display_name(&b.sub_id, &b.model_id);
+                models.insert(b.model_id.clone(), model_spec_to_opencode(spec, label));
             }
             providers.insert(
                 "providerdock".into(),
@@ -178,9 +173,7 @@ impl Agent for OpenCodeAgent {
                     }
                 };
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let display_name = spec
-                    .map(|sp| sp.display_name_for_user())
-                    .unwrap_or(b.model_id.as_str());
+                let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
                 entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, display_name);
             }
             for (k, v) in built {

@@ -111,9 +111,7 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
         }
         let sub = ctx.find_sub(&b.sub_id);
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-        let shown = spec
-            .map(|sp| sp.display_name_for_user())
-            .unwrap_or(b.model_id.as_str());
+        let shown = ctx.model_display_name(&b.sub_id, &b.model_id);
         let mut entry = json!({
             "model": b.model_id,
             "label": shown,

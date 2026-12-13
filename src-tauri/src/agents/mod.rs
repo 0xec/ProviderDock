@@ -57,6 +57,12 @@ impl<'a> PlanCtx<'a> {
     pub fn ordered(&self) -> Vec<AgentBinding> {
         ordered_bindings_default_first(self.plan)
     }
+    /// 返回写入 Agent 配置时的模型显示名称：与用户设置完全一致，未设置时回退为模型 ID。
+    pub fn model_display_name(&self, sub_id: &str, model_id: &'a str) -> &'a str {
+        self.find_spec(sub_id, model_id)
+            .map(|sp| sp.display_name_for_user())
+            .unwrap_or(model_id)
+    }
 }
 
 pub struct GatewayLocalResponse {
@@ -317,7 +323,7 @@ pub trait Agent: Send + Sync {
                         "id": exposed,
                         "object": "model",
                         "type": "model",
-                        "display_name": format!("{} / {}", sub_name, shown),
+                        "display_name": shown,
                         "owned_by": sub_name,
                     }));
                 }

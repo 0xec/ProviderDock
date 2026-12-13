@@ -308,14 +308,11 @@ impl Agent for CodexAgent {
             let ctx_win = spec
                 .map(|s| (s.context_limit_k * 1000).max(1000))
                 .unwrap_or(200000);
+            let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
             m["slug"] = json!(b.model_id);
-            m["display_name"] = json!(match sub {
-                // 展示统一用模型显示名称（未设置时回退模型 ID），后接供应商名。
-                Some(s) => format!("{} ({})", spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str()), s.name),
-                None => b.model_id.clone(),
-            });
+            m["display_name"] = json!(display_name);
             m["description"] = json!(match sub {
-                Some(s) => format!("{} · {}", s.name, spec.map(|sp| sp.display_name_for_user()).unwrap_or(b.model_id.as_str())),
+                Some(s) => format!("{} · {}", s.name, display_name),
                 None => b.model_id.clone(),
             });
             m["context_window"] = json!(ctx_win);
