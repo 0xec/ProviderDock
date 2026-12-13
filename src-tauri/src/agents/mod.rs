@@ -7,6 +7,7 @@ pub mod config_io;
 pub mod grok_build;
 pub mod omp;
 pub mod opencode;
+pub mod pi;
 
 /// 旧版本写入各工具配置里的托管标识，仍用于清理历史数据。
 pub(crate) const LEGACY_PROVIDER_KEY: &str = "ai-sub-switch";
@@ -62,6 +63,14 @@ pub struct GatewayLocalResponse {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentConfigView {
+    pub path: String,
+    pub exists: bool,
+    pub content: String,
 }
 
 /// 检查命令是否存在于 PATH 或常见安装目录，避免 GUI 应用继承的 PATH 不完整。
@@ -208,6 +217,36 @@ pub trait Agent: Send + Sync {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String>;
     fn scan_mcp(&self) -> Vec<Value>;
 
+    /// 读取当前磁盘上的主配置文件原始内容（供未启用态与已启用态双视图预览）。
+    fn read_current_config(&self) -> Result<CurrentConfigView, String> {
+        let raw_path = self.display_config_path();
+        if raw_path.trim().is_empty() {
+            return Ok(CurrentConfigView {
+                path: String::new(),
+                exists: false,
+                content: String::new(),
+            });
+        }
+        let real = crate::paths::expand_home(&raw_path);
+        if !real.is_file() {
+            return Ok(CurrentConfigView {
+                path: raw_path,
+                exists: false,
+                content: String::new(),
+            });
+        }
+        let content = std::fs::read_to_string(&real)
+            .map_err(|e| format!("无法读取配置文件 {}：{}", real.display(), e))?;
+        Ok(CurrentConfigView {
+            path: raw_path,
+            exists: true,
+            content,
+        })
+    }
+
+    /// 恢复对应 harness 的本地配置文件为官方出厂默认配置。
+    fn reset_to_factory_default(&self) -> Result<String, String>;
+
     // ---- Gateway ingress / egress adaptation ----
 
     /// Default wire protocol this agent speaks when path detection is ambiguous.
@@ -336,6 +375,7 @@ impl AgentRegistry {
                 Arc::new(claude_desktop::ClaudeDesktopAgent),
                 Arc::new(codex::CodexAgent),
                 Arc::new(omp::OmpAgent),
+                Arc::new(pi::PiAgent),
                 Arc::new(antigravity::AntigravityAgent),
                 // Arc::new(antigravity_cli::AntigravityCliAgent), // 已停用（见文件头模块注释）
                 Arc::new(grok_build::GrokBuildAgent),
@@ -415,6 +455,20 @@ pub fn scan_mcp(agent_id: &str) -> Vec<Value> {
         .get(agent_id)
         .map(|a| a.scan_mcp())
         .unwrap_or_default()
+}
+
+pub fn read_current_config(agent_id: &str) -> Result<CurrentConfigView, String> {
+    let ag = registry()
+        .get(agent_id)
+        .ok_or_else(|| format!("未知 Agent: {}", agent_id))?;
+    ag.read_current_config()
+}
+
+pub fn reset_to_factory_default(agent_id: &str) -> Result<String, String> {
+    let ag = registry()
+        .get(agent_id)
+        .ok_or_else(|| format!("未知 Agent: {}", agent_id))?;
+    ag.reset_to_factory_default()
 }
 
 /// Resolve the inference endpoint for a subscription + wire protocol via its Provider.

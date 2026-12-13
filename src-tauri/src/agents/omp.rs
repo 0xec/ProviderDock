@@ -3,9 +3,10 @@ use crate::agents::{
     command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx, LEGACY_PROVIDER_KEY,
 };
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 
 pub struct OmpAgent;
 
@@ -109,6 +110,28 @@ fn preserve_foreign_omp_providers(
         kept.pop();
     }
     kept
+}
+
+pub(crate) fn reset_omp_in(agent_dir: &Path, backup_root: &Path) -> Result<String, String> {
+    let models_yml = agent_dir.join("models.yml");
+    let models_yaml = agent_dir.join("models.yaml");
+    let models_json = agent_dir.join("models.json");
+    let had_alt = models_yaml.is_file() || models_json.is_file();
+    remove_file_if_exists(&models_yaml)?;
+    remove_file_if_exists(&models_json)?;
+    if models_yml.is_file() || had_alt {
+        atomic_replace(&models_yml, "providers: {}\n")?;
+    }
+    let cfg_yml = agent_dir.join("config.yml");
+    if cfg_yml.is_file() {
+        atomic_replace(&cfg_yml, "")?;
+    }
+    let mcp_json = agent_dir.join("mcp.json");
+    if mcp_json.is_file() {
+        atomic_replace(&mcp_json, "{\n  \"mcpServers\": {}\n}\n")?;
+    }
+    clear_agent_backups_in(backup_root, &["omp", "omp_cfg", "omp_prompt"]);
+    Ok("已重置 omp 为官方默认配置".into())
 }
 
 impl Agent for OmpAgent {
@@ -286,6 +309,10 @@ impl Agent for OmpAgent {
 
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.omp/agent/mcp.json", "mcpServers")
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_omp_in(&expand_home("~/.omp/agent"), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {

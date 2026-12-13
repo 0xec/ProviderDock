@@ -7,9 +7,10 @@ use crate::agents::{
     LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START,
 };
 use crate::model::WireProtocol;
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 use toml_edit::{DocumentMut, Item, Table};
 
 pub struct GrokBuildAgent;
@@ -225,6 +226,17 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+pub(crate) fn reset_grok_build_in(
+    config_file: &Path,
+    backup_root: &Path,
+) -> Result<String, String> {
+    if config_file.is_file() {
+        atomic_replace(config_file, "")?;
+    }
+    clear_agent_backups_in(backup_root, &["grok-build"]);
+    Ok("已重置 Grok Build 为官方默认配置".into())
+}
+
 impl Agent for GrokBuildAgent {
     fn id(&self) -> &str {
         "grok-build"
@@ -325,6 +337,10 @@ impl Agent for GrokBuildAgent {
     fn scan_mcp(&self) -> Vec<Value> {
         let text = fs::read_to_string(expand_home(config_path())).unwrap_or_default();
         crate::agents::config_io::scan_toml_mcp(&text)
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_grok_build_in(&expand_home(config_path()), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {

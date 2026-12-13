@@ -118,6 +118,16 @@ fn sync_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String {
 }
 
 #[tauri::command]
+fn read_agent_config_file(agent_id: String) -> Result<agents::CurrentConfigView, String> {
+    ops::agents_ops::read_agent_config_file(&agent_id)
+}
+
+#[tauri::command]
+fn reset_agent_to_default(app: tauri::State<'_, App>, agent_id: String) -> Result<String, String> {
+    ops::agents_ops::reset_agent_to_default(&app.inner().clone(), &agent_id)
+}
+
+#[tauri::command]
 fn save_agent_env(
     app: tauri::State<'_, App>,
     agent_id: String,
@@ -787,6 +797,8 @@ pub fn run() {
             set_default_model,
             preview_agent_config,
             sync_agent_config,
+            read_agent_config_file,
+            reset_agent_to_default,
             save_agent_env,
             save_subscription_account,
             move_subscription,

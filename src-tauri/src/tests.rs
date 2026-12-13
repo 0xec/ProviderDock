@@ -2370,3 +2370,483 @@ fn disabled_agent_route_mode_persists_and_applies_on_enable() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pi_agent_extension() {
+    let reg = agents::registry();
+    let pi = reg.get("pi").expect("pi agent 已注册");
+
+    assert_eq!(pi.id(), "pi");
+    assert_eq!(pi.icon_file(), "pi.svg");
+    assert!(
+        crate::icons::load_icon("pi.svg").is_some(),
+        "pi.svg 图标应已注册加载"
+    );
+    assert_eq!(pi.default_ingress_protocol(), WireProtocol::OpenAiChat);
+    assert_eq!(pi.local_usage_capability().support, "full");
+    assert!(pi.local_usage_source().is_some());
+
+    let desc = pi.descriptor();
+    assert_eq!(desc.id, "pi");
+    assert_eq!(desc.display_name, "Pi");
+    assert!(desc.supports_multi_provider);
+    assert!(desc.primary_config_path.ends_with("models.json"));
+    assert!(desc.skills_dir.ends_with("skills"));
+
+    let plan = AgentConfigPlan {
+        agent_id: "pi".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 19191,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "s1".into(),
+                model_id: "qwen3.8-27b".into(),
+            },
+            AgentBinding {
+                sub_id: "s2".into(),
+                model_id: "gpt-5".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "s1".into(),
+            model_id: "qwen3.8-27b".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![
+        SubscriptionAccount {
+            id: "s1".into(),
+            provider_id: "custom".into(),
+            name: "ChatSub".into(),
+            endpoint: "https://api.chat.com/v1".into(),
+            api_key: "sk-chat".into(),
+            protocol: "openai-completions".into(),
+            models: vec![ModelSpec::new(
+                "qwen3.8-27b",
+                235,
+                10,
+                &["text", "image"],
+                &["high"],
+            )],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "s2".into(),
+            provider_id: "custom".into(),
+            name: "RespSub".into(),
+            endpoint: "https://api.resp.com/v1".into(),
+            api_key: "sk-resp".into(),
+            protocol: "openai-responses".into(),
+            models: vec![ModelSpec::new("gpt-5", 400, 128, &["text"], &[])],
+            ..Default::default()
+        },
+    ];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+
+    let preview = pi.preview_config(&ctx);
+    let parsed: Value = serde_json::from_str(&preview).expect("preview 必须是合法 JSON");
+    let pd = &parsed["providers"]["providerdock"];
+    assert_eq!(pd["baseUrl"], "http://127.0.0.1:19191/route/pi/v1");
+    assert_eq!(pd["api"], "openai-completions");
+    assert_eq!(pd["apiKey"], "local-gateway-token");
+    assert!(!preview.contains("sk-chat"));
+    assert!(!preview.contains("sk-resp"));
+    assert_eq!(pd["models"][0]["id"], "qwen3.8-27b");
+    assert_eq!(pd["models"][1]["api"], "openai-responses");
+
+    let clean_direct = agents::pi::build_models_json(
+        &AgentConfigPlan {
+            route_mode: "direct".into(),
+            ..plan.clone()
+        }
+        .pipe_ctx(&subs),
+        json!({}),
+    );
+    let direct_val: Value = serde_json::from_str(&clean_direct).unwrap();
+    assert!(direct_val["providers"].get("providerdock").is_none());
+    assert_eq!(
+        direct_val["providers"]["s1"]["baseUrl"],
+        "https://api.chat.com/v1"
+    );
+    assert_eq!(
+        direct_val["providers"]["s2"]["api"],
+        "openai-responses"
+    );
+}
+
+trait PlanCtxHelper {
+    fn pipe_ctx<'a>(&'a self, subs: &'a [SubscriptionAccount]) -> agents::PlanCtx<'a>;
+}
+
+impl PlanCtxHelper for AgentConfigPlan {
+    fn pipe_ctx<'a>(&'a self, subs: &'a [SubscriptionAccount]) -> agents::PlanCtx<'a> {
+        agents::PlanCtx {
+            plan: self,
+            subscriptions: subs,
+        }
+    }
+}
+
+#[tokio::test]
+async fn gateway_pi_route_chat_and_responses() {
+    // 1. OpenAI Chat Completions 透传与用量落库
+    let chat_reply = json!({
+        "id": "chatcmpl_pi",
+        "object": "chat.completion",
+        "model": "qwen3.8-27b",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok-chat"},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 18}
+    })
+    .to_string();
+    let (chat_port, chat_rx) = start_mock_upstream("200 OK", "application/json", chat_reply).await;
+
+    // 2. OpenAI Responses 透传与用量落库
+    let resp_reply = json!({
+        "id": "resp_pi",
+        "object": "response",
+        "status": "completed",
+        "model": "gpt-5",
+        "output": [{
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "ok-responses"}]
+        }],
+        "usage": {"input_tokens": 80, "output_tokens": 12}
+    })
+    .to_string();
+    let (resp_port, resp_rx) = start_mock_upstream("200 OK", "application/json", resp_reply).await;
+
+    let sub_chat = SubscriptionAccount {
+        id: "pi_chat".into(),
+        provider_id: "custom".into(),
+        name: "Pi Chat".into(),
+        protocol: "openai-completions".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", chat_port),
+        api_key: "sk-pi-chat".into(),
+        models: vec![ModelSpec::new("qwen3.8-27b", 235, 10, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_resp = SubscriptionAccount {
+        id: "pi_resp".into(),
+        provider_id: "custom".into(),
+        name: "Pi Resp".into(),
+        protocol: "openai-responses".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", resp_port),
+        api_key: "sk-pi-resp".into(),
+        models: vec![ModelSpec::new("gpt-5", 400, 128, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "pi".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "pi_chat".into(),
+                model_id: "qwen3.8-27b".into(),
+            },
+            AgentBinding {
+                sub_id: "pi_resp".into(),
+                model_id: "gpt-5".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "pi_chat".into(),
+            model_id: "qwen3.8-27b".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_chat, sub_resp], vec![plan]);
+
+    let chat_body = json!({
+        "model": "qwen3.8-27b",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+    })
+    .to_string();
+    let chat_raw = format!(
+        "POST /route/pi/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Session-Id: ses-pi-chat\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        chat_body.len(),
+        chat_body
+    );
+    let chat_res = send_to_gateway_pipeline(app.clone(), chat_raw.as_bytes()).await;
+    let (_head1, up1) = chat_rx.await.unwrap();
+    let up1_json: Value = serde_json::from_str(&up1).unwrap();
+    assert_eq!(up1_json["model"], "qwen3.8-27b");
+    assert!(chat_res.contains("ok-chat"));
+
+    let resp_body = json!({
+        "model": "gpt-5",
+        "input": "hi",
+        "tools": [{"type": "function", "name": "read", "parameters": {"type": "object"}}]
+    })
+    .to_string();
+    let resp_raw = format!(
+        "POST /route/pi/v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Session-Id: ses-pi-resp\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        resp_body.len(),
+        resp_body
+    );
+    let resp_res = send_to_gateway_pipeline(app.clone(), resp_raw.as_bytes()).await;
+    let (_head2, up2) = resp_rx.await.unwrap();
+    let up2_json: Value = serde_json::from_str(&up2).unwrap();
+    assert_eq!(up2_json["model"], "gpt-5");
+    assert!(resp_res.contains("ok-responses"));
+
+    let logs = app.db.lock().unwrap().load_usage_logs(50).unwrap();
+    let pi_logs: Vec<_> = logs
+        .iter()
+        .filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("pi"))
+        .collect();
+    assert_eq!(pi_logs.len(), 2, "两条 /route/pi 请求都应落库: {:?}", logs);
+}
+
+#[test]
+fn all_agents_reset_to_factory_default_in_temp_dirs() {
+    let root = std::env::temp_dir().join(format!(
+        "providerdock-reset-factory-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 0. 空目录校验：所有 reset_*_in 都不应为不存在的配置凭空创建目录或文件
+    let empty = root.join("empty");
+    let empty_bak = root.join("empty_bak");
+    std::fs::create_dir_all(&empty).unwrap();
+    agents::opencode::reset_opencode_in(&empty.join("oc"), &empty_bak).unwrap();
+    agents::claude_code::reset_claude_code_in(&empty.join("cc/settings.json"), &empty_bak).unwrap();
+    agents::claude_desktop::reset_claude_desktop_in(&empty.join("cd1"), &empty.join("cd3"), &empty_bak).unwrap();
+    agents::codex::reset_codex_in(&empty.join("codex"), &empty_bak).unwrap();
+    agents::omp::reset_omp_in(&empty.join("omp"), &empty_bak).unwrap();
+    agents::pi::reset_pi_in(&empty.join("pi"), &empty.join("pi_desk"), &empty_bak).unwrap();
+    agents::antigravity::reset_antigravity_in(&empty.join("ag"), &empty_bak).unwrap();
+    agents::grok_build::reset_grok_build_in(&empty.join("grok/config.toml"), &empty_bak).unwrap();
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+
+    let backups = root.join("backups");
+    let mk_bak = |key: &str, file: &str| {
+        let p = backups.join(key).join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "backup").unwrap();
+    };
+
+    // 1. OpenCode
+    let oc = root.join("oc");
+    std::fs::create_dir_all(&oc).unwrap();
+    std::fs::write(oc.join("opencode.jsonc"), "{ \"providers\": {} }").unwrap();
+    std::fs::write(oc.join("opencode.json"), "{ \"providers\": { \"providerdock\": {} } }").unwrap();
+    mk_bak("opencode", "opencode.json.orig");
+    mk_bak("opencode_prompt", "AGENTS.md.orig");
+    agents::opencode::reset_opencode_in(&oc, &backups).unwrap();
+    assert!(!oc.join("opencode.jsonc").exists());
+    let oc_val: Value = serde_json::from_str(&std::fs::read_to_string(oc.join("opencode.json")).unwrap()).unwrap();
+    assert_eq!(oc_val, json!({ "$schema": "https://opencode.ai/config.json" }));
+    assert!(!backups.join("opencode").exists());
+    assert!(!backups.join("opencode_prompt").exists());
+
+    // 2. Claude Code
+    let cc_set = root.join("cc/settings.json");
+    std::fs::create_dir_all(cc_set.parent().unwrap()).unwrap();
+    std::fs::write(&cc_set, "{ \"env\": { \"ANTHROPIC_BASE_URL\": \"http://127.0.0.1\" } }").unwrap();
+    mk_bak("claude", "settings.json.orig");
+    agents::claude_code::reset_claude_code_in(&cc_set, &backups).unwrap();
+    assert_eq!(std::fs::read_to_string(&cc_set).unwrap(), "{}\n");
+    assert!(!backups.join("claude").exists());
+
+    // 3. Claude Desktop
+    let cd_main = root.join("cd_main");
+    let cd_p3p = root.join("cd_p3p");
+    std::fs::create_dir_all(cd_main.clone()).unwrap();
+    std::fs::create_dir_all(cd_p3p.join("configLibrary")).unwrap();
+    std::fs::write(cd_main.join("claude_desktop_config.json"), r#"{"deploymentMode":"3p"}"#).unwrap();
+    std::fs::write(cd_p3p.join("claude_desktop_config.json"), r#"{"deploymentMode":"3p"}"#).unwrap();
+    std::fs::write(cd_p3p.join("configLibrary/00000000-0000-4000-8000-000000157210.json"), "{}").unwrap();
+    std::fs::write(
+        cd_p3p.join("configLibrary/_meta.json"),
+        r#"{"appliedId":"00000000-0000-4000-8000-000000157210","entries":[{"id":"00000000-0000-4000-8000-000000157210","name":"ProviderDock"},{"id":"user-1","name":"User"}]}"#,
+    ).unwrap();
+    mk_bak("claude-desktop", "profile.orig");
+    mk_bak("claude-desktop_main", "main.orig");
+    agents::claude_desktop::reset_claude_desktop_in(&cd_main, &cd_p3p, &backups).unwrap();
+    assert_eq!(std::fs::read_to_string(cd_main.join("claude_desktop_config.json")).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_to_string(cd_p3p.join("claude_desktop_config.json")).unwrap(), "{}\n");
+    assert!(!cd_p3p.join("configLibrary/00000000-0000-4000-8000-000000157210.json").exists());
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(cd_p3p.join("configLibrary/_meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["appliedId"], "user-1");
+    assert_eq!(meta["entries"].as_array().unwrap().len(), 1);
+    assert!(!backups.join("claude-desktop").exists());
+
+    // 4. Codex (保留 OAuth tokens，移除 OPENAI_API_KEY)
+    let codex = root.join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("config.toml"), "model = \"gpt-5\"\n").unwrap();
+    std::fs::write(codex.join("providerdock-model-catalog.json"), "{}").unwrap();
+    std::fs::write(codex.join("ai-sub-switch-model-catalog.json"), "{}").unwrap();
+    std::fs::write(
+        codex.join("auth.json"),
+        r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-x","tokens":{"access_token":"keep-me"}}"#,
+    ).unwrap();
+    mk_bak("codex", "config.toml.orig");
+    mk_bak("codex_auth", "auth.json.orig");
+    agents::codex::reset_codex_in(&codex, &backups).unwrap();
+    assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), "");
+    assert!(!codex.join("providerdock-model-catalog.json").exists());
+    assert!(!codex.join("ai-sub-switch-model-catalog.json").exists());
+    let codex_auth: Value = serde_json::from_str(&std::fs::read_to_string(codex.join("auth.json")).unwrap()).unwrap();
+    assert!(codex_auth.get("OPENAI_API_KEY").is_none());
+    assert_eq!(codex_auth["tokens"]["access_token"], "keep-me");
+    assert!(!backups.join("codex").exists());
+
+    // 5. omp
+    let omp = root.join("omp");
+    std::fs::create_dir_all(&omp).unwrap();
+    std::fs::write(omp.join("models.yaml"), "providers: {}").unwrap();
+    std::fs::write(omp.join("config.yml"), "modelRoles:\n  default: a/b\n").unwrap();
+    std::fs::write(omp.join("mcp.json"), r#"{"mcpServers":{"x":{}}}"#).unwrap();
+    mk_bak("omp", "models.yml.orig");
+    agents::omp::reset_omp_in(&omp, &backups).unwrap();
+    assert!(!omp.join("models.yaml").exists());
+    assert_eq!(std::fs::read_to_string(omp.join("models.yml")).unwrap(), "providers: {}\n");
+    assert_eq!(std::fs::read_to_string(omp.join("config.yml")).unwrap(), "");
+    let omp_mcp: Value = serde_json::from_str(&std::fs::read_to_string(omp.join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(omp_mcp, json!({ "mcpServers": {} }));
+    assert!(!backups.join("omp").exists());
+
+    // 6. Pi & Pi Desktop
+    let pi_dir = root.join("pi");
+    let pi_desk = root.join("pi_desk");
+    std::fs::create_dir_all(&pi_dir).unwrap();
+    std::fs::create_dir_all(&pi_desk).unwrap();
+    std::fs::write(pi_dir.join("models.json"), r#"{"providers":{"providerdock":{}}}"#).unwrap();
+    std::fs::write(pi_dir.join("settings.json"), r#"{"defaultProvider":"providerdock","theme":"dark"}"#).unwrap();
+    std::fs::write(pi_dir.join("mcp.json"), r#"{"mcpServers":{"s":{}}}"#).unwrap();
+    std::fs::write(pi_dir.join("auth.json"), r#"{"deepseek":{"key":"keep"}}"#).unwrap();
+    std::fs::write(
+        pi_desk.join("settings.json"),
+        r#"{"piEngine":"auto","defaultProvider":"providerdock","defaultModel":"qwen","theme":"dark"}"#,
+    ).unwrap();
+    mk_bak("pi", "models.json.orig");
+    mk_bak("pi_settings", "settings.json.orig");
+    mk_bak("pi_desktop_settings", "settings.json.orig");
+    agents::pi::reset_pi_in(&pi_dir, &pi_desk, &backups).unwrap();
+    let pi_models: Value = serde_json::from_str(&std::fs::read_to_string(pi_dir.join("models.json")).unwrap()).unwrap();
+    assert_eq!(pi_models, json!({ "providers": {} }));
+    assert_eq!(std::fs::read_to_string(pi_dir.join("settings.json")).unwrap(), "{}\n");
+    let pi_mcp: Value = serde_json::from_str(&std::fs::read_to_string(pi_dir.join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(pi_mcp, json!({ "mcpServers": {} }));
+    assert!(pi_dir.join("auth.json").exists(), "auth.json 不得被删除");
+    let desk_after: Value = serde_json::from_str(&std::fs::read_to_string(pi_desk.join("settings.json")).unwrap()).unwrap();
+    assert!(desk_after["defaultProvider"].is_null());
+    assert!(desk_after["defaultModel"].is_null());
+    assert_eq!(desk_after["theme"], "dark");
+    assert!(!backups.join("pi").exists());
+    assert!(!backups.join("pi_settings").exists());
+    assert!(!backups.join("pi_desktop_settings").exists());
+
+    // Pi Desktop 为 omp 引擎时不触碰其 defaultProvider
+    std::fs::write(
+        pi_desk.join("settings.json"),
+        r#"{"piEngine":"omp","defaultProvider":"omp-sub","defaultModel":"m"}"#,
+    ).unwrap();
+    agents::pi::reset_pi_in(&pi_dir, &pi_desk, &backups).unwrap();
+    let desk_omp: Value = serde_json::from_str(&std::fs::read_to_string(pi_desk.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(desk_omp["defaultProvider"], "omp-sub");
+
+    // 7. Antigravity
+    let ag = root.join("ag");
+    std::fs::create_dir_all(&ag).unwrap();
+    std::fs::write(ag.join("config.json"), r#"{"gateway":{},"models":{}}"#).unwrap();
+    std::fs::write(ag.join("mcp_config.json"), r#"{"mcpServers":{"x":{}}}"#).unwrap();
+    mk_bak("antigravity", "config.json.orig");
+    agents::antigravity::reset_antigravity_in(&ag, &backups).unwrap();
+    assert_eq!(std::fs::read_to_string(ag.join("config.json")).unwrap(), "{}\n");
+    let ag_mcp: Value = serde_json::from_str(&std::fs::read_to_string(ag.join("mcp_config.json")).unwrap()).unwrap();
+    assert_eq!(ag_mcp, json!({ "mcpServers": {} }));
+    assert!(!backups.join("antigravity").exists());
+
+    // 8. Grok Build
+    let grok = root.join("grok/config.toml");
+    std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+    std::fs::write(&grok, "[models]\ndefault = \"x\"\n").unwrap();
+    mk_bak("grok-build", "config.toml.orig");
+    agents::grok_build::reset_grok_build_in(&grok, &backups).unwrap();
+    assert_eq!(std::fs::read_to_string(&grok).unwrap(), "");
+    assert!(!backups.join("grok-build").exists());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ops_reset_agent_to_default_disables_plan_and_reads_current_file() {
+    let dir = std::env::temp_dir().join(format!("providerdock-ops-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-secret".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // 未创建文件时读取当前配置应返回 exists=false
+    let before_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(!before_view.exists);
+    assert!(before_view.content.is_empty());
+
+    // 启用后文件落地，read_agent_config_file 读到完整托管内容
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    let enabled_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(enabled_view.exists);
+    assert!(enabled_view.content.contains("providerdock"));
+
+    // 重置为官方默认：文件恢复为官方 schema、自动停用托管、保留预选模型绑定
+    let msg = crate::ops::agents_ops::reset_agent_to_default(&app, "opencode").unwrap();
+    assert!(msg.contains("已重置 OpenCode"), "msg={}", msg);
+    let after_plan = app.find_plan("opencode").unwrap();
+    assert!(!after_plan.enabled);
+    assert_eq!(after_plan.route_mode, "proxy");
+    assert_eq!(after_plan.bindings.len(), 1);
+
+    let reset_view = crate::ops::agents_ops::read_agent_config_file("opencode").unwrap();
+    assert!(reset_view.exists);
+    let reset_val: Value = serde_json::from_str(&reset_view.content).unwrap();
+    assert_eq!(reset_val, json!({ "$schema": "https://opencode.ai/config.json" }));
+
+    let persisted = app.db.lock().unwrap().load_agent_plans().unwrap();
+    assert!(
+        !persisted.iter().find(|p| p.agent_id == "opencode").unwrap().enabled,
+        "数据库中的 enabled 状态也应持久化为 false"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

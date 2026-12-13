@@ -60,6 +60,33 @@ pub fn restore_backup_if_exists(agent_id: &str, path_template: &str) -> Result<(
     restore_backup(agent_id, path_template)
 }
 
+/// 清理指定备份键目录下保存的历史 `.orig` 备份与 `.mcp_owned.json` 清单。
+pub fn clear_agent_backups_in(backup_root: &Path, backup_keys: &[&str]) {
+    for key in backup_keys {
+        let trimmed = key.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+        {
+            continue;
+        }
+        let dir = backup_root.join(trimmed);
+        if dir.is_dir() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// 若文件存在则删除；不存在时忽略 `NotFound`。
+pub fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除文件失败：{} ({})", path.display(), e)),
+    }
+}
+
 pub fn read_jsonc(path: &Path) -> Value {
     read_jsonc_strict(path).unwrap_or(json!({}))
 }

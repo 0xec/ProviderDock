@@ -75,6 +75,12 @@ export type AgentInfo = {
   localUsageNote?: string;
 };
 
+export type CurrentConfigView = {
+  path: string;
+  exists: boolean;
+  content: string;
+};
+
 export type ProviderInfo = {
   id: string;
   name: string;
@@ -290,6 +296,10 @@ export const api = {
     invoke<string>("preview_agent_config", { agentId }),
   syncAgentConfig: (agentId: string) =>
     invoke<string>("sync_agent_config", { agentId }),
+  readAgentConfigFile: (agentId: string) =>
+    invoke<CurrentConfigView>("read_agent_config_file", { agentId }),
+  resetAgentToDefault: (agentId: string) =>
+    invoke<string>("reset_agent_to_default", { agentId }),
   saveAgentEnv: (agentId: string, env: Record<string, string>) =>
     invoke<string>("save_agent_env", { agentId, env }),
 

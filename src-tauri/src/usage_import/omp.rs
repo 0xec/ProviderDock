@@ -30,11 +30,13 @@ impl OmpUsageSource {
         if let Some(roots) = &self.custom_roots {
             return roots.clone();
         }
-        if let Some(omp_home) = env_non_empty("OMP_HOME") {
-            return vec![omp_home.join("agent").join("sessions")];
+        if let Some(omp_dir) = env_non_empty("OMP_CODING_AGENT_DIR") {
+            return vec![expand_home(&omp_dir.to_string_lossy()).join("sessions")];
         }
-        if let Some(pi_dir) = env_non_empty("PI_CODING_AGENT_DIR") {
-            return vec![pi_dir.join("sessions")];
+        if let Some(omp_home) = env_non_empty("OMP_HOME") {
+            return vec![expand_home(&omp_home.to_string_lossy())
+                .join("agent")
+                .join("sessions")];
         }
         vec![expand_home("~/.omp/agent/sessions")]
     }

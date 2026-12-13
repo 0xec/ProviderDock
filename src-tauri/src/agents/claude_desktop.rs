@@ -1,6 +1,10 @@
 use crate::agents::config_io::*;
-use crate::agents::{anthropic_endpoint_for_sub, application_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    anthropic_endpoint_for_sub, application_exists, Agent, AgentDescriptor, CurrentConfigView,
+    PlanCtx,
+};
 use crate::model::WireProtocol;
+use crate::paths::backups_dir;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,6 +126,64 @@ fn write_deployment_mode(backup_key: &str, path: &Path, mode: &str) -> Result<()
     ensure_backup(backup_key, path);
     write_atomic(path, json_pretty(&root).as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
+}
+
+pub(crate) fn reset_claude_desktop_in(
+    main_dir: &Path,
+    p3p_dir: &Path,
+    backup_root: &Path,
+) -> Result<String, String> {
+    let main_cfg = main_dir.join("claude_desktop_config.json");
+    if main_cfg.is_file() {
+        atomic_replace(&main_cfg, "{}\n")?;
+    }
+    let p3p_cfg = p3p_dir.join("claude_desktop_config.json");
+    if p3p_cfg.is_file() {
+        atomic_replace(&p3p_cfg, "{}\n")?;
+    }
+    let p3p_profile = p3p_dir
+        .join("configLibrary")
+        .join(format!("{}.json", profile_id()));
+    remove_file_if_exists(&p3p_profile)?;
+
+    let p3p_meta = p3p_dir.join("configLibrary").join("_meta.json");
+    if p3p_meta.is_file() {
+        if let Ok(mut meta) = read_jsonc_strict(&p3p_meta) {
+            if let Some(entries) = meta.get("entries").and_then(|v| v.as_array()).cloned() {
+                let remaining: Vec<Value> = entries
+                    .iter()
+                    .filter(|e| e.get("id").and_then(|v| v.as_str()) != Some(profile_id()))
+                    .cloned()
+                    .collect();
+                if remaining.len() != entries.len() {
+                    meta["entries"] = Value::Array(remaining.clone());
+                    if meta.get("appliedId").and_then(|v| v.as_str()) == Some(profile_id()) {
+                        if remaining.is_empty() {
+                            if let Some(obj) = meta.as_object_mut() {
+                                obj.remove("appliedId");
+                            }
+                        } else {
+                            meta["appliedId"] =
+                                remaining[0].get("id").cloned().unwrap_or(json!(null));
+                        }
+                    }
+                    atomic_replace(&p3p_meta, &format!("{}\n", json_pretty(&meta)))?;
+                }
+            }
+        }
+    }
+
+    clear_agent_backups_in(
+        backup_root,
+        &[
+            "claude-desktop",
+            "claude-desktop_main",
+            "claude-desktop_main3p",
+            "claude-desktop_meta",
+            "claude-desktop_3p",
+        ],
+    );
+    Ok("已重置 Claude Desktop 为官方默认配置".into())
 }
 
 impl Agent for ClaudeDesktopAgent {
@@ -378,6 +440,37 @@ impl Agent for ClaudeDesktopAgent {
             claude_desktop_dir(false).join("claude_desktop_config.json")
         };
         read_json_mcp(&target.to_string_lossy(), "mcpServers")
+    }
+
+    fn read_current_config(&self) -> Result<CurrentConfigView, String> {
+        let target = if is_third_party_mode() && profile_path().is_file() {
+            profile_path()
+        } else {
+            claude_desktop_dir(false).join("claude_desktop_config.json")
+        };
+        let path_str = target.display().to_string();
+        if !target.is_file() {
+            return Ok(CurrentConfigView {
+                path: path_str,
+                exists: false,
+                content: String::new(),
+            });
+        }
+        let content = fs::read_to_string(&target)
+            .map_err(|e| format!("无法读取配置文件 {}：{}", target.display(), e))?;
+        Ok(CurrentConfigView {
+            path: path_str,
+            exists: true,
+            content,
+        })
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_claude_desktop_in(
+            &claude_desktop_dir(false),
+            &claude_desktop_dir(true),
+            &backups_dir(),
+        )
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
