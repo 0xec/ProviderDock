@@ -1,0 +1,304 @@
+//! Response relay: cross-protocol streaming, same-protocol passthrough, and
+//! buffered (non-streaming) responses.
+
+use crate::gateway::http::{finish_chunked, write_chunk, write_chunked_head, write_simple};
+use crate::gateway::router::RouteResolution;
+use crate::modelsdev::ModelsDev;
+use crate::protocol::ir::CanonicalStreamEvent;
+use crate::protocol::{codec_for, extract_usage_with_vendor, SseParser, Usage};
+use crate::providers::Provider;
+use crate::state::AppState;
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+
+pub(super) struct Relay<'a> {
+    pub app: &'a AppState,
+    pub models_dev: &'a Arc<ModelsDev>,
+    pub route: &'a RouteResolution,
+    pub model_id: &'a str,
+    pub incoming_model: &'a str,
+    pub provider: &'a dyn Provider,
+    pub incoming_protocol: crate::model::WireProtocol,
+    pub upstream_protocol: crate::model::WireProtocol,
+    pub needs_translation: bool,
+    pub status: u16,
+    pub start: Instant,
+}
+
+impl Relay<'_> {
+    /// Cross-protocol streaming: UpstreamCodec::StreamDecoder -> CanonicalStreamEvent
+    /// -> IncomingCodec::StreamEncoder.
+    pub(super) async fn translated_stream(&self, socket: &mut TcpStream, resp: reqwest::Response) {
+        let incoming_codec = codec_for(self.incoming_protocol);
+        let upstream_codec = codec_for(self.upstream_protocol);
+        let status = self.status;
+
+        let mut headers_sent = false;
+        let mut raw_acc = Vec::new();
+        let mut sse_parser = SseParser::default();
+        let mut decoder = upstream_codec.create_stream_decoder(self.model_id);
+        let mut encoder = incoming_codec.create_stream_encoder(self.model_id);
+        let mut stream = resp.bytes_stream();
+        let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
+        let mut captured_usage = Usage::default();
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
+            };
+            if ttft_ms < 0 {
+                ttft_ms = self.start.elapsed().as_millis() as i64;
+            }
+            chunk_count += 1;
+            raw_acc.extend_from_slice(&chunk);
+            if !headers_sent {
+                headers_sent = true;
+                write_chunked_head(socket, status, "text/event-stream").await;
+            }
+            for (ev_name, data) in sse_parser.push_bytes(&chunk) {
+                for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                    capture_stream_usage(&canonical_ev, &mut captured_usage);
+                    for frame in encoder.encode_event(&canonical_ev) {
+                        if !write_chunk(socket, &frame).await {
+                            client_disconnected = true;
+                            break;
+                        }
+                    }
+                    if client_disconnected {
+                        break;
+                    }
+                }
+                if client_disconnected {
+                    break;
+                }
+            }
+            if client_disconnected {
+                break;
+            }
+            if socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
+            }
+        }
+
+        if !client_disconnected {
+            if let Some(ref err_msg) = stream_err {
+                if !headers_sent {
+                    let err_body = incoming_codec.encode_error(502, err_msg);
+                    write_simple(
+                        socket,
+                        502,
+                        &serde_json::to_vec(&err_body).unwrap_or_default(),
+                        "application/json",
+                    )
+                    .await;
+                } else {
+                    for frame in encoder.encode_event(&CanonicalStreamEvent::Error {
+                        message: err_msg.clone(),
+                    }) {
+                        let _ = write_chunk(socket, &frame).await;
+                    }
+                    // Close socket abruptly without clean 0-chunk so client detects truncation.
+                    let _ = socket.shutdown().await;
+                }
+            } else {
+                if !headers_sent {
+                    write_chunked_head(socket, status, "text/event-stream").await;
+                }
+                for (ev_name, data) in sse_parser.flush() {
+                    for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                        capture_stream_usage(&canonical_ev, &mut captured_usage);
+                        for frame in encoder.encode_event(&canonical_ev) {
+                            let _ = write_chunk(socket, &frame).await;
+                        }
+                    }
+                }
+                for canonical_ev in decoder.finish() {
+                    capture_stream_usage(&canonical_ev, &mut captured_usage);
+                    for frame in encoder.encode_event(&canonical_ev) {
+                        let _ = write_chunk(socket, &frame).await;
+                    }
+                }
+                for frame in encoder.finish() {
+                    let _ = write_chunk(socket, &frame).await;
+                }
+                finish_chunked(socket).await;
+            }
+        }
+
+        let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
+        let fallback_usage = extract_usage_with_vendor(&raw_acc, Some(&vendor_extractor));
+        captured_usage.merge_usage(&fallback_usage);
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
+        super::usage::record_usage(
+            self.app,
+            self.models_dev,
+            self.route,
+            self.model_id,
+            self.incoming_model,
+            captured_usage,
+            log_status,
+            log_is_err,
+            self.start,
+            ttft_ms,
+            true,
+            chunk_count,
+            log_err_body,
+        );
+    }
+
+    /// Same-protocol streaming passthrough (zero loss, zero re-encoding).
+    pub(super) async fn passthrough_stream(&self, socket: &mut TcpStream, resp: reqwest::Response) {
+        let status = self.status;
+        let is_sse_content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| {
+                let lower = v.to_lowercase();
+                lower.contains("event-stream") || lower.contains("text/stream")
+            })
+            .unwrap_or(false);
+        let resp_ct = if is_sse_content_type {
+            "text/event-stream"
+        } else {
+            "application/json"
+        };
+        write_chunked_head(socket, status, resp_ct).await;
+        let mut stream = resp.bytes_stream();
+        let mut acc = Vec::new();
+        let mut ttft_ms: i64 = -1;
+        let mut chunk_count: usize = 0;
+        let mut client_disconnected = false;
+        let mut stream_err: Option<String> = None;
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    break;
+                }
+            };
+            if ttft_ms < 0 {
+                ttft_ms = self.start.elapsed().as_millis() as i64;
+            }
+            chunk_count += 1;
+            acc.extend_from_slice(&chunk);
+            if !write_chunk(socket, &chunk).await || socket.flush().await.is_err() {
+                client_disconnected = true;
+                break;
+            }
+        }
+        if !client_disconnected {
+            if stream_err.is_some() {
+                // Close abruptly without terminal 0-chunk so client detects premature EOF.
+                let _ = socket.shutdown().await;
+            } else {
+                finish_chunked(socket).await;
+            }
+        }
+
+        let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
+        let usage = extract_usage_with_vendor(&acc, Some(&vendor_extractor));
+        let (log_status, log_is_err, log_err_body) = match stream_err {
+            Some(msg) => (502u16, true, msg),
+            None => (status, false, String::new()),
+        };
+        super::usage::record_usage(
+            self.app,
+            self.models_dev,
+            self.route,
+            self.model_id,
+            self.incoming_model,
+            usage,
+            log_status,
+            log_is_err,
+            self.start,
+            ttft_ms,
+            true,
+            chunk_count,
+            log_err_body,
+        );
+    }
+
+    /// Non-streaming (and HTTP error) responses.
+    pub(super) async fn buffered(&self, socket: &mut TcpStream, resp: reqwest::Response) {
+        let status = self.status;
+        let is_http_error = status >= 400;
+        let bytes = resp.bytes().await.unwrap_or_default();
+        let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
+        let mut usage = extract_usage_with_vendor(&bytes, Some(&vendor_extractor));
+
+        let final_body = if self.needs_translation && !is_http_error {
+            let incoming_codec = codec_for(self.incoming_protocol);
+            let upstream_codec = codec_for(self.upstream_protocol);
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) => match upstream_codec.decode_response(&v) {
+                    Ok(mut canonical) => {
+                        if !self.model_id.is_empty() {
+                            canonical.model = self.model_id.to_string();
+                        }
+                        usage.merge_usage(&canonical.usage);
+                        match incoming_codec.encode_response(&canonical) {
+                            Ok(encoded) => serde_json::to_vec(&encoded).unwrap_or_default(),
+                            Err(e) => serde_json::to_vec(
+                                &incoming_codec.encode_error(e.status, &e.message),
+                            )
+                            .unwrap_or_default(),
+                        }
+                    }
+                    Err(_) => bytes.to_vec(),
+                },
+                Err(_) => bytes.to_vec(),
+            }
+        } else {
+            bytes.to_vec()
+        };
+
+        write_simple(socket, status, &final_body, "application/json").await;
+
+        let total_ms = self.start.elapsed().as_millis() as i64;
+        let error_body = if is_http_error {
+            super::usage::format_error_body(&bytes)
+        } else {
+            String::new()
+        };
+        super::usage::record_usage(
+            self.app,
+            self.models_dev,
+            self.route,
+            self.model_id,
+            self.incoming_model,
+            usage,
+            status,
+            is_http_error,
+            self.start,
+            total_ms,
+            false,
+            0,
+            error_body,
+        );
+    }
+}
+
+fn capture_stream_usage(ev: &CanonicalStreamEvent, acc: &mut Usage) {
+    match ev {
+        CanonicalStreamEvent::UsageUpdate(u) => acc.merge_usage(u),
+        CanonicalStreamEvent::MessageEnd { usage: Some(u), .. } => acc.merge_usage(u),
+        _ => {}
+    }
+}

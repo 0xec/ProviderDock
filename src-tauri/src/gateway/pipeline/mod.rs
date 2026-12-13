@@ -1,0 +1,288 @@
+//! Gateway request pipeline.
+//!
+//! `handle_request` stays a thin orchestrator: route parsing and resolution
+//! live in `ingress`, upstream body construction in `body`, response relaying
+//! in `relay`, and usage/pricing accounting in `usage`.
+
+mod body;
+mod ingress;
+mod relay;
+mod usage;
+
+use crate::agents;
+use crate::gateway::http::{write_simple, ParsedHttpRequest};
+use crate::gateway::router::RouteResolution;
+use crate::modelsdev::ModelsDev;
+use crate::protocol::{codec_for, ProtocolCodec};
+use crate::providers::UpstreamBuildCtx;
+use crate::state::AppState;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::net::TcpStream;
+
+pub async fn handle_request(
+    mut socket: TcpStream,
+    req: ParsedHttpRequest,
+    app: AppState,
+    models_dev: Arc<ModelsDev>,
+    http_client: reqwest::Client,
+) {
+    if req.path == "/health" {
+        write_simple(
+            &mut socket,
+            200,
+            br#"{"status":"ok","service":"providerdock-gateway"}"#,
+            "application/json",
+        )
+        .await;
+        return;
+    }
+
+    // 1. Route prefix `/route/<agent_id>/<upstream_suffix>` and the Agent handler.
+    let (agent_id, upstream_suffix) = ingress::split_route_path(&req.path);
+    let agent = agents::registry().get_or_default(&agent_id);
+    let (subs, plans) = app.routing_snapshot();
+    let agent_plan = plans.iter().find(|p| p.agent_id == agent_id);
+
+    // 2. Let the Agent intercept local endpoints (`/v1/models`, `/count_tokens`, etc.).
+    if let Some(local) =
+        agent.handle_local_endpoint(&req.method, &upstream_suffix, &req.body, &subs, agent_plan)
+    {
+        write_simple(&mut socket, local.status, &local.body, local.content_type).await;
+        return;
+    }
+
+    // 3. Parse the body and resolve the Subscription + Provider route.
+    let req_json: Value = if req.body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&req.body).unwrap_or(Value::Null)
+    };
+    let incoming_model = req_json
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let session_seed = ingress::session_seed(
+        agent.as_ref(),
+        &agent_id,
+        &req.headers,
+        &req_json,
+        &req.body,
+    );
+    let route = ingress::resolve(
+        &app,
+        agent.as_ref(),
+        &agent_id,
+        &subs,
+        &plans,
+        agent_plan,
+        &incoming_model,
+        &req_json,
+        req.body.len(),
+        &session_seed,
+    );
+
+    let model_id = if route.model_id.is_empty() {
+        incoming_model.clone()
+    } else {
+        route.model_id.clone()
+    };
+
+    let incoming_protocol = agent.detect_ingress_protocol(&upstream_suffix);
+    let incoming_codec = codec_for(incoming_protocol);
+
+    let (sub, provider) = match (&route.sub, &route.provider) {
+        (Some(s), Some(p)) if !s.endpoint.is_empty() && route.found => (s.clone(), p.clone()),
+        _ => {
+            write_protocol_error(
+                &mut socket,
+                incoming_codec,
+                502,
+                "No active subscription route found for model",
+            )
+            .await;
+            return;
+        }
+    };
+
+    // 4/5. Ingress adjustments and upstream body construction.
+    let prepared = match body::prepare(
+        req_json,
+        &req.body,
+        agent.as_ref(),
+        &sub,
+        provider.as_ref(),
+        &route,
+        &model_id,
+        &upstream_suffix,
+        incoming_protocol,
+        &http_client,
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            write_protocol_error(&mut socket, incoming_codec, e.status, &e.message).await;
+            return;
+        }
+    };
+
+    // 7. Build and dispatch the upstream HTTP request via Providers.
+    let upstream_req = provider.build_upstream_request(&UpstreamBuildCtx {
+        sub: &sub,
+        client_headers: &req.headers,
+        session_id: &session_seed,
+        upstream_path: &prepared.upstream_suffix,
+        body: &prepared.out_body_bytes,
+        upstream_protocol: prepared.upstream_protocol,
+    });
+
+    log_forwarding(
+        &req,
+        &route,
+        &agent_id,
+        &sub.name,
+        &incoming_model,
+        &model_id,
+        prepared.incoming_protocol,
+        prepared.upstream_protocol,
+        prepared.needs_translation,
+        prepared.req_is_stream,
+        &upstream_req.url,
+    );
+
+    let start = Instant::now();
+    let resp = match send_upstream(&http_client, &upstream_req).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            crate::logger::warn(
+                "providerdock.gateway",
+                &format!("Upstream request failed: {}", e),
+            );
+            write_protocol_error(
+                &mut socket,
+                incoming_codec,
+                502,
+                &format!("upstream request failed: {}", e),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    let ct_lower = content_type.to_lowercase();
+    let is_sse_content_type = ct_lower.contains("event-stream") || ct_lower.contains("text/stream");
+    let is_json_content_type = ct_lower.contains("application/json");
+    let looks_stream = if is_json_content_type && !is_sse_content_type {
+        false
+    } else {
+        prepared.req_is_stream || is_sse_content_type
+    };
+
+    let relay = relay::Relay {
+        app: &app,
+        models_dev: &models_dev,
+        route: &route,
+        model_id: &model_id,
+        incoming_model: &incoming_model,
+        provider: provider.as_ref(),
+        incoming_protocol: prepared.incoming_protocol,
+        upstream_protocol: prepared.upstream_protocol,
+        needs_translation: prepared.needs_translation,
+        status,
+        start,
+    };
+
+    // 8. Relay the response: translated stream, passthrough stream, or buffered.
+    if prepared.needs_translation && status < 400 && looks_stream {
+        relay.translated_stream(&mut socket, resp).await;
+    } else if looks_stream && status < 400 {
+        relay.passthrough_stream(&mut socket, resp).await;
+    } else {
+        relay.buffered(&mut socket, resp).await;
+    }
+}
+
+async fn write_protocol_error(
+    socket: &mut TcpStream,
+    codec: &dyn ProtocolCodec,
+    status: u16,
+    message: &str,
+) {
+    let err = codec.encode_error(status, message);
+    write_simple(
+        socket,
+        status,
+        &serde_json::to_vec(&err).unwrap_or_default(),
+        "application/json",
+    )
+    .await;
+}
+
+async fn send_upstream(
+    http_client: &reqwest::Client,
+    upstream_req: &crate::providers::UpstreamRequest,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut builder = if upstream_req.post {
+        http_client
+            .post(&upstream_req.url)
+            .body(upstream_req.body.clone())
+    } else {
+        http_client.get(&upstream_req.url)
+    };
+    for (k, v) in &upstream_req.headers {
+        builder = builder.header(k, v);
+    }
+    builder.send().await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_forwarding(
+    req: &ParsedHttpRequest,
+    route: &RouteResolution,
+    agent_id: &str,
+    sub_name: &str,
+    incoming_model: &str,
+    model_id: &str,
+    incoming_protocol: crate::model::WireProtocol,
+    upstream_protocol: crate::model::WireProtocol,
+    needs_translation: bool,
+    req_is_stream: bool,
+    upstream_url: &str,
+) {
+    let redirect_note = if route.session_redirected {
+        format!(" sessionRedirected={}->{}", route.original_model, model_id)
+    } else {
+        String::new()
+    };
+    crate::logger::info(
+        "providerdock.gateway",
+        &format!(
+            "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}{}",
+            req.method,
+            req.path,
+            agent_id,
+            sub_name,
+            incoming_model,
+            model_id,
+            req_is_stream,
+            if needs_translation {
+                format!("{:?}", incoming_protocol)
+            } else {
+                "passthrough".into()
+            },
+            upstream_protocol,
+            upstream_url,
+            redirect_note
+        ),
+    );
+}
