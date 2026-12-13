@@ -35,11 +35,11 @@ pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
     if let Ok(db) = app.db.lock() {
         let _ = db.save_subscription(sub);
     }
-    if let Ok(mut r) = app.router.write() {
-        if let Some(s) = r.subs.iter_mut().find(|s| s.id == sub.id) {
+    let _ = app.with_routing_mut(|subs, _| {
+        if let Some(s) = subs.iter_mut().find(|s| s.id == sub.id) {
             *s = sub.clone();
         }
-    }
+    });
     app.notify_sync_dirty();
 }
 

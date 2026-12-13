@@ -11,6 +11,8 @@ pub mod common;
 pub mod hooks;
 pub mod mcp;
 pub mod mcp_probe;
+pub mod quota;
+pub mod remote_models;
 pub mod settings;
 pub mod skills_ops;
 pub mod subscriptions;

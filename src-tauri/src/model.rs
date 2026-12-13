@@ -1,4 +1,4 @@
-use crate::quota::QuotaSnapshot;
+use crate::quota_types::QuotaSnapshot;
 use serde::{Deserialize, Serialize};
 
 /// Managed-config key written by older builds into tool configs; still used

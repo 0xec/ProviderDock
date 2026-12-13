@@ -1,14 +1,14 @@
 use super::App;
-use crate::{ops, paths, state, updater};
+use crate::{ops, paths, snapshot, updater};
 use serde_json::{json, Value};
 
 #[tauri::command]
 pub(crate) fn get_snapshot(app: tauri::State<'_, App>) -> Value {
     let hub = app.inner().clone();
     json!({
-        "agents": state::agents_model(&hub),
-        "subscriptions": state::subscriptions_model(&hub),
-        "providers": state::provider_catalog_model(),
+        "agents": snapshot::agents_model(&hub),
+        "subscriptions": snapshot::subscriptions_model(&hub),
+        "providers": snapshot::provider_catalog_model(),
         "mcpServers": ops::mcp::mcp_servers(&hub),
         "skills": ops::skills_ops::skills_model(&hub),
         "skillAgents": ops::skills_ops::skill_agents_model(),
