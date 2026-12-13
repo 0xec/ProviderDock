@@ -34,7 +34,6 @@ pub fn logs_page(
     app: &AppState,
     agent_filter: &str,
     range: &str,
-    source_filter: &str,
     page: i64,
     page_size: i64,
 ) -> Value {
@@ -69,7 +68,6 @@ pub fn logs_page(
                 &agent_names,
                 cutoff_str.as_deref(),
                 &today_str,
-                source_filter,
                 safe_size,
                 offset,
             )
@@ -88,7 +86,6 @@ pub fn analytics(
     agent_filter: &str,
     metric_idx: i32,
     range: &str,
-    source_filter: &str,
 ) -> Value {
     let (today_str, cutoff_str) = date_range_bounds(range);
     let rows = app
@@ -96,16 +93,11 @@ pub fn analytics(
         .lock()
         .ok()
         .and_then(|db| {
-            db.load_usage_logs_filtered(cutoff_str.as_deref(), &today_str, source_filter, 100_000)
+            db.load_usage_logs_filtered(cutoff_str.as_deref(), &today_str, 100_000)
                 .ok()
         })
         .unwrap_or_default();
     compute_analytics(&rows, agent_filter, metric_idx, range)
-}
-
-pub fn sync_local(app: &AppState, reset_cursors: bool) -> Value {
-    let report = crate::usage_import::run_all(app, reset_cursors);
-    serde_json::to_value(report).unwrap_or_else(|_| json!({}))
 }
 
 pub fn clear_logs(app: &AppState) -> String {

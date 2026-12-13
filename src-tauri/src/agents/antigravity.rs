@@ -140,8 +140,6 @@ impl Agent for AntigravityAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        // Remove only ProviderDock-owned MCP entries so user-added MCP servers stay intact.
-        remove_owned_mcp_entries("antigravity", "~/.gemini/config/mcp_config.json", "mcpServers")?;
         restore_backup_if_exists("antigravity_prompt", "~/.gemini/GEMINI.md")?;
         let real = expand_home("~/.gemini/config/config.json");
         if backup_file_path("antigravity", &real).exists() {
@@ -177,16 +175,5 @@ impl Agent for AntigravityAgent {
 
     fn reset_to_factory_default(&self) -> Result<String, String> {
         reset_antigravity_in(&expand_home("~/.gemini/config"), &backups_dir())
-    }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "full",
-            note: "只读增量解析 ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(crate::usage_import::antigravity::AntigravityUsageSource::default()))
     }
 }

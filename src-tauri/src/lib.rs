@@ -29,7 +29,6 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod updater;
-mod usage_import;
 mod util;
 mod widget_sync;
 mod window;
@@ -71,21 +70,6 @@ fn spawn_quota_refresh_loop(state: App) {
                 let _ = ops::quota::fetch_quota_for(&state, &sub).await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        }
-    });
-}
-
-/// 后台定时扫描各 Agent 本地用量日志：启动后延迟 5 秒首次执行，之后每 60 秒扫描一次。
-fn spawn_local_usage_import_loop(state: App) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        loop {
-            let hub = state.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                usage_import::run_all(&hub, false);
-            })
-            .await;
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
 }
@@ -162,9 +146,6 @@ pub fn run() {
             // Background quota refresh loop.
             spawn_quota_refresh_loop(state.clone());
 
-            // Background local usage import loop.
-            spawn_local_usage_import_loop(state.clone());
-
             // Background cloud sync periodic pull & debounced auto upload loops.
             cloud_sync::spawn_background_loops(state.clone());
 
@@ -217,7 +198,6 @@ pub fn run() {
             commands::usage::compute_analytics,
             commands::usage::get_usage_logs_page,
             commands::usage::clear_usage_logs,
-            commands::usage::sync_local_usage,
             commands::quota::refresh_all_quotas,
             commands::quota::refresh_quota_for_sub,
             commands::settings::icon_data_uri,

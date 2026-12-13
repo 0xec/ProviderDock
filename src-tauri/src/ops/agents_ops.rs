@@ -31,7 +31,14 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         plan.enabled = false;
         save_plan_local(app, &plan);
         match agents::restore(agent_id) {
-            Ok(_) => Ok(format!("↺ 已停用 {} 并还原原配置", name)),
+            Ok(_) => {
+                // Restoring the proxy config may rewrite the file that also holds
+                // MCP entries, so reapply the independently managed selections.
+                match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
+                    Ok(()) => Ok(format!("↺ 已停用 {} 并还原原配置", name)),
+                    Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
+                }
+            }
             Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
         }
     }

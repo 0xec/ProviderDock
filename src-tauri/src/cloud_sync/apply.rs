@@ -131,18 +131,17 @@ pub(crate) fn apply_remote_payload_with_dirs(
             if !installed {
                 continue;
             }
-            if !plan.enabled {
-                continue;
-            }
-            if plan.agent_id == "claude" {
-                if let Err(e) =
-                    crate::agents::claude_code::write_custom_env(&previous_claude_env, &plan.env)
-                {
-                    warnings.push(format!("刷新 claude ENV 失败: {}", e));
+            if plan.enabled {
+                if plan.agent_id == "claude" {
+                    if let Err(e) =
+                        crate::agents::claude_code::write_custom_env(&previous_claude_env, &plan.env)
+                    {
+                        warnings.push(format!("刷新 claude ENV 失败: {}", e));
+                    }
                 }
-            }
-            if let Err(e) = crate::ops::common::setup_copy(app, &plan.agent_id, &plan) {
-                warnings.push(format!("刷新 {} 配置失败: {}", plan.agent_id, e));
+                if let Err(e) = crate::ops::common::setup_copy(app, &plan.agent_id, &plan) {
+                    warnings.push(format!("刷新 {} 配置失败: {}", plan.agent_id, e));
+                }
             }
             let mcp_res = if prev_agents_with_mcp.contains(&plan.agent_id) {
                 crate::ops::mcp::sync_mcp_to_agent(app, &plan.agent_id)

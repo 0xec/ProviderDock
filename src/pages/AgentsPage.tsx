@@ -571,9 +571,9 @@ export default function AgentsPage({
                             <Space size={6}>
                               <Text strong>{m.name}</Text>
                               {on && (
-                                <Pill tone={enabled ? "success" : "neutral"}>
-                                  {enabled && <CheckOutlined style={{ fontSize: 10 }} />}
-                                  {enabled ? "已同步" : "启用后同步"}
+                                <Pill tone="success">
+                                  <CheckOutlined style={{ fontSize: 10 }} />
+                                  已同步
                                 </Pill>
                               )}
                             </Space>

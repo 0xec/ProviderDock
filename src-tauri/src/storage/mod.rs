@@ -16,23 +16,6 @@ mod usage;
 use crate::paths::db_path;
 use rusqlite::Connection;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportCursorRow {
-    pub agent_id: String,
-    pub source_key: String,
-    pub file_size: i64,
-    pub mtime_ms: i64,
-    pub byte_offset: i64,
-    pub state_json: String,
-    pub updated_at: i64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UpsertUsageResult {
-    pub inserted: usize,
-    pub updated: usize,
-}
-
 pub struct Db {
     conn: Connection,
 }

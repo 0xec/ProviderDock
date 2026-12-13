@@ -131,7 +131,6 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
         };
         let installed = agent.is_installed();
         let ag = agent.descriptor();
-        let local_cap = agent.local_usage_capability();
         let mut bindings = vec![];
         for b in &plan.bindings {
             let sub_name = subs
@@ -167,8 +166,6 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "env": plan.env,
             "bindings": bindings,
             "bindingCount": plan.bindings.len(),
-            "localUsageSupport": local_cap.support,
-            "localUsageNote": local_cap.note,
         }));
     }
     list

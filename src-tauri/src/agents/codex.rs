@@ -480,17 +480,4 @@ impl Agent for CodexAgent {
     fn reset_to_factory_default(&self) -> Result<String, String> {
         reset_codex_in(&expand_home("~/.codex"), &backups_dir())
     }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "full",
-            note: "只读增量解析 ~/.codex/sessions/**/rollout-*.jsonl",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(
-            crate::usage_import::codex::CodexUsageSource::default(),
-        ))
-    }
 }

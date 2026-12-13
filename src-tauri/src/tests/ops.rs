@@ -153,7 +153,7 @@ fn disabled_agent_allows_model_binding_edits_without_writing_config() {
 }
 
 #[test]
-fn disabled_agent_preselected_mcp_syncs_on_enable() {
+fn mcp_selection_syncs_even_when_agent_disabled() {
     let dir = std::env::temp_dir().join(format!("providerdock-disabled-mcp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -199,12 +199,14 @@ fn disabled_agent_preselected_mcp_syncs_on_enable() {
 
     let cfg_path = dir.join(".config/opencode/opencode.json");
 
-    // 1. 未启用态勾选 MCP：只保存目标关系，不写磁盘配置
+    // 1. 未启用态勾选 MCP：MCP 独立于代理开关，应立即写入磁盘配置
     let mcp_msg = crate::ops::mcp::toggle_mcp_target(&app, "mcp-1", "opencode");
-    assert!(mcp_msg.contains("启用 Agent 后写入配置"), "msg={}", mcp_msg);
-    assert!(!cfg_path.exists());
+    assert!(mcp_msg.contains("已启用 MCP"), "msg={}", mcp_msg);
+    let raw = std::fs::read_to_string(&cfg_path).unwrap();
+    let cfg: Value = serde_json::from_str(&raw).unwrap();
+    assert!(cfg["mcp"]["servers"]["context7"].is_object(), "cfg={}", raw);
 
-    // 2. 启用 Agent：同时写入模型配置与预勾选的 MCP
+    // 2. 启用 Agent：写入模型配置，且保留已勾选的 MCP
     let en_msg = crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
     assert!(en_msg.contains("已启用"), "msg={}", en_msg);
     let raw = std::fs::read_to_string(&cfg_path).unwrap();

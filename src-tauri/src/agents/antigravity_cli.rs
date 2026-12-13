@@ -389,11 +389,6 @@ impl Agent for AntigravityCliAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        remove_owned_mcp_entries(
-            "antigravity-cli",
-            &format!("{}/config/mcp_config.json", GEMINI_DIR),
-            "mcpServers",
-        )?;
         uninstall_wrapper()?;
         let real = expand_home(&format!("{}/config/config.json", GEMINI_DIR));
         if backup_file_path("antigravity-cli", &real).exists() {

@@ -58,7 +58,7 @@ export default function McpPage() {
   const { settings, mcpServers, agents, run, reload } = useSnapshot();
   const toast = useToast();
   const { mcpTestStates, testingAllMcp, testMcp, testAllMcp, clearMcpTest } = useMcpTests();
-  const enabledAgents = agents.filter((a) => a.enabled);
+  const installedAgents = agents.filter((a) => a.installed);
   const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [editing, setEditing] = useState<McpServer | null>(null);
   const [open, setOpen] = useState(false);
@@ -345,9 +345,9 @@ export default function McpPage() {
                     </div>
                   </Tooltip>
 
-                  {enabledAgents.length > 0 && (
+                  {installedAgents.length > 0 && (
                     <Flex align="center" gap={6} wrap style={{ marginTop: 4 }}>
-                      {enabledAgents.map((a) => {
+                      {installedAgents.map((a) => {
                         const on = !!m.targets?.[a.id];
                         return (
                           <Tooltip
