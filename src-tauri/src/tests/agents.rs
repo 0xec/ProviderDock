@@ -959,13 +959,27 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
     };
     let omp = agents::registry().get("omp").unwrap();
     let yml = omp.preview_config(&ctx);
-    assert!(yml.contains("input: [text, image]"), "got:\n{}", yml);
+    let parsed: yaml_serde::Value = yaml_serde::from_str(&yml).unwrap();
+    let model = &parsed["providers"]["providerdock"]["models"][0];
+    let modalities: Vec<&str> = model["input"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert_eq!(modalities, vec!["text", "image"], "got:\n{}", yml);
     assert!(!yml.contains("image/png"), "got:\n{}", yml);
     assert!(!yml.contains("image/jpeg"), "got:\n{}", yml);
     assert!(!yml.contains("pdf"), "got:\n{}", yml);
     assert!(!yml.contains("video"), "got:\n{}", yml);
-    assert!(yml.contains("efforts: [low, high, max]"), "got:\n{}", yml);
-    assert!(!yml.contains("efforts: [none"), "got:\n{}", yml);
+    let efforts: Vec<&str> = model["thinking"]["efforts"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert_eq!(efforts, vec!["low", "high", "max"], "got:\n{}", yml);
+    assert!(!efforts.contains(&"none"), "got:\n{}", yml);
 
     // 验证 SQLite 读取历史遗留 MIME 模态时自动自愈
     let db = crate::storage::Db::open_in_memory().unwrap();
@@ -1178,14 +1192,25 @@ fn all_agents_preserve_exact_model_display_name() {
         assert_eq!(v["providers"][prov_key]["models"]["glm-5.4"]["name"], "glm-5.4");
     }
 
-    // 2. omp (proxy + direct): 双引号包裹且保持原样显示名称
+    // 2. omp (proxy + direct): 合法 YAML 且保持原样显示名称
     let omp = agents::registry().get("omp").unwrap();
     for mode in ["proxy", "direct"] {
         let plan = mk_plan("omp", mode);
         let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
         let yml = omp.preview_config(&ctx);
-        assert!(yml.contains("      - id: \"qwen-next\"\n        name: \"qwen4 35b a3b\""), "got:\n{}", yml);
-        assert!(yml.contains("      - id: \"glm-5.4\"\n        name: \"glm-5.4\""), "got:\n{}", yml);
+        let parsed: yaml_serde::Value = yaml_serde::from_str(&yml).unwrap();
+        let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
+        let models = parsed["providers"][prov_key]["models"].as_sequence().unwrap();
+        let pairs: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap(), m["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![("qwen-next", "qwen4 35b a3b"), ("glm-5.4", "glm-5.4")],
+            "got:\n{}",
+            yml
+        );
         assert!(!yml.contains("qwen4 35b a3b (富德数智)"), "got:\n{}", yml);
     }
 

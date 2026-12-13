@@ -5,8 +5,10 @@ use crate::model::{
 };
 use crate::paths::{backups_dir, expand_home};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use yaml_serde::{Mapping, Value as YamlValue};
 
 pub struct OmpAgent;
 
@@ -21,215 +23,125 @@ fn filter_omp_modalities(raw: &[String]) -> Vec<String> {
     out
 }
 
-fn yaml_double_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
+fn yaml_string(s: &str) -> YamlValue {
+    YamlValue::String(s.to_string())
 }
 
-fn append_omp_model(
-    lines: &mut Vec<String>,
+fn omp_model_value(
     model_id: &str,
     label: &str,
     spec: Option<&ModelSpec>,
     per_model_api: &str,
-) {
-    lines.push(format!("      - id: {}", yaml_double_quote(model_id)));
-    lines.push(format!("        name: {}", yaml_double_quote(label)));
+) -> YamlValue {
+    let mut model = Mapping::new();
+    model.insert(yaml_string("id"), yaml_string(model_id));
+    model.insert(yaml_string("name"), yaml_string(label));
     if !per_model_api.is_empty() {
-        lines.push(format!("        api: {}", per_model_api));
+        model.insert(yaml_string("api"), yaml_string(per_model_api));
     }
     if let Some(spec) = spec {
-        lines.push(format!(
-            "        contextWindow: {}",
-            spec.context_limit_k * 1000
-        ));
-        lines.push(format!(
-            "        maxTokens: {}",
-            spec.max_output_tokens_k * 1000
-        ));
-        let mods = filter_omp_modalities(&spec.input_modalities);
-        lines.push(format!("        input: [{}]", mods.join(", ")));
-        let norm_levels = normalize_reasoning_levels(&spec.reasoning_levels);
-        let efforts: Vec<String> = norm_levels
+        model.insert(
+            yaml_string("contextWindow"),
+            YamlValue::Number((i64::from(spec.context_limit_k) * 1000).into()),
+        );
+        model.insert(
+            yaml_string("maxTokens"),
+            YamlValue::Number((i64::from(spec.max_output_tokens_k) * 1000).into()),
+        );
+        let modalities = filter_omp_modalities(&spec.input_modalities);
+        model.insert(
+            yaml_string("input"),
+            YamlValue::Sequence(modalities.iter().map(|m| yaml_string(m)).collect()),
+        );
+        let levels = normalize_reasoning_levels(&spec.reasoning_levels);
+        let efforts: Vec<YamlValue> = levels
             .iter()
-            .filter(|r| r.as_str() != "none")
-            .cloned()
+            .filter(|level| level.as_str() != "none")
+            .map(|level| yaml_string(level))
             .collect();
-        let has_r = !norm_levels.is_empty();
-        lines.push(format!("        reasoning: {}", has_r));
+        model.insert(
+            yaml_string("reasoning"),
+            YamlValue::Bool(!levels.is_empty()),
+        );
         if !efforts.is_empty() {
-            lines.push("        thinking:".into());
-            lines.push("          mode: effort".into());
-            lines.push(format!("          efforts: [{}]", efforts.join(", ")));
-            lines.push("        compat:".into());
-            lines.push("          supportsReasoningEffort: true".into());
+            let mut thinking = Mapping::new();
+            thinking.insert(yaml_string("mode"), yaml_string("effort"));
+            thinking.insert(yaml_string("efforts"), YamlValue::Sequence(efforts));
+            model.insert(yaml_string("thinking"), YamlValue::Mapping(thinking));
+            let mut compat = Mapping::new();
+            compat.insert(yaml_string("supportsReasoningEffort"), YamlValue::Bool(true));
+            model.insert(yaml_string("compat"), YamlValue::Mapping(compat));
         }
+    }
+    YamlValue::Mapping(model)
+}
+
+fn omp_provider_value(
+    api: &str,
+    base_url: &str,
+    api_key: &str,
+    models: Vec<YamlValue>,
+) -> YamlValue {
+    let mut provider = Mapping::new();
+    provider.insert(yaml_string("api"), yaml_string(api));
+    provider.insert(yaml_string("baseUrl"), yaml_string(base_url));
+    provider.insert(yaml_string("apiKey"), yaml_string(api_key));
+    provider.insert(yaml_string("models"), YamlValue::Sequence(models));
+    YamlValue::Mapping(provider)
+}
+
+fn parse_providers(text: &str) -> Option<Mapping> {
+    match yaml_serde::from_str::<YamlValue>(text).ok()? {
+        YamlValue::Mapping(mut root) => match root.remove("providers") {
+            Some(YamlValue::Mapping(providers)) => Some(providers),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
-fn replace_flow_default_in_line(line: &str, new_ref: &str) -> Option<String> {
-    let colon_pos = line.find(':')?;
-    let after_colon = &line[colon_pos + 1..];
-    let brace_rel = after_colon.find('{')?;
-    if !after_colon[..brace_rel].trim().is_empty() {
-        return None;
+fn remove_managed_providers(providers: &mut Mapping, managed_keys: &HashSet<String>) {
+    for key in managed_keys {
+        providers.remove(key.as_str());
     }
-    let open_brace = colon_pos + 1 + brace_rel;
-    let close_brace_rel = line[open_brace + 1..].find('}')?;
-    let close_brace = open_brace + 1 + close_brace_rel;
-    let inner = &line[open_brace + 1..close_brace];
-
-    // 在 `{ ... }` 流式映射中定位独立键 `default:`
-    let bytes = inner.as_bytes();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'\'' {
-            in_single = true;
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_double = true;
-            i += 1;
-            continue;
-        }
-        if inner[i..].starts_with("default:") {
-            let boundary_ok = i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t' | b',' | b'{'
-                );
-            if boundary_ok {
-                let mut val_start = i + "default:".len();
-                while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
-                    val_start += 1;
-                }
-                let mut val_end = val_start;
-                if val_start < bytes.len() && bytes[val_start] == b'"' {
-                    val_end += 1;
-                    let mut esc = false;
-                    while val_end < bytes.len() {
-                        if esc {
-                            esc = false;
-                        } else if bytes[val_end] == b'\\' {
-                            esc = true;
-                        } else if bytes[val_end] == b'"' {
-                            val_end += 1;
-                            break;
-                        }
-                        val_end += 1;
-                    }
-                } else if val_start < bytes.len() && bytes[val_start] == b'\'' {
-                    val_end += 1;
-                    while val_end < bytes.len() {
-                        if bytes[val_end] == b'\'' {
-                            val_end += 1;
-                            break;
-                        }
-                        val_end += 1;
-                    }
-                } else {
-                    while val_end < bytes.len() && bytes[val_end] != b',' {
-                        val_end += 1;
-                    }
-                    while val_end > val_start && matches!(bytes[val_end - 1], b' ' | b'\t') {
-                        val_end -= 1;
-                    }
-                }
-                let abs_start = open_brace + 1 + val_start;
-                let abs_end = open_brace + 1 + val_end;
-                let mut out = String::with_capacity(line.len() + new_ref.len());
-                out.push_str(&line[..abs_start]);
-                out.push_str(new_ref);
-                out.push_str(&line[abs_end..]);
-                return Some(out);
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
-fn yaml_role_scalar(s: &str) -> String {
-    let needs_quote = s.is_empty()
-        || s.chars().any(|c| {
-            c.is_whitespace() || matches!(c, ',' | '{' | '}' | '[' | ']' | ':' | '#' | '"' | '\'' | '\\')
-        });
-    if needs_quote {
-        yaml_double_quote(s)
-    } else {
-        s.to_string()
+fn providers_mapping_from_text(text: &str, managed_keys: &HashSet<String>) -> Mapping {
+    if let Some(mut providers) = parse_providers(text) {
+        remove_managed_providers(&mut providers, managed_keys);
+        return providers;
     }
+    // 旧版本按 2 空格缩进追加托管项，而 omp 自己写 3 空格；同级缩进不一致会让整份文件
+    // 解析失败，此时只抽取外来 provider 片段重新解析，避免丢失用户手工添加的配置。
+    let foreign = preserve_foreign_omp_providers(text, managed_keys);
+    if foreign.is_empty() {
+        return Mapping::new();
+    }
+    let fragment = format!("providers:\n{}\n", foreign.join("\n"));
+    let mut providers = parse_providers(&fragment).unwrap_or_default();
+    remove_managed_providers(&mut providers, managed_keys);
+    providers
 }
 
 fn replace_yaml_default(text: &str, new_ref: &str) -> String {
-    let safe_ref = yaml_role_scalar(new_ref);
-    let mut out = String::new();
+    let Ok(YamlValue::Mapping(mut root)) = yaml_serde::from_str::<YamlValue>(text) else {
+        return text.to_string();
+    };
     let mut replaced = false;
-    let mut in_model_section = false;
-    for line in text.split('\n') {
-        let trimmed = line.trim_start();
-        let indent_len = line.len() - trimmed.len();
-        if indent_len == 0 && !trimmed.is_empty() && !trimmed.starts_with('#') {
-            in_model_section = trimmed.starts_with("modelRoles:")
-                || trimmed.starts_with("defaultModels:")
-                || trimmed.starts_with("models:");
-            if !replaced && in_model_section {
-                if let Some(updated_line) = replace_flow_default_in_line(line, &safe_ref) {
-                    out.push_str(&updated_line);
-                    out.push('\n');
-                    replaced = true;
-                    continue;
-                }
-            }
-        }
-        if !replaced && in_model_section && indent_len > 0 && trimmed.starts_with("default:") {
-            let indent = &line[..indent_len];
-            out.push_str(indent);
-            out.push_str("default: ");
-            out.push_str(&safe_ref);
+    for section in ["modelRoles", "defaultModels", "models"] {
+        let Some(YamlValue::Mapping(entries)) = root.get_mut(section) else {
+            continue;
+        };
+        if entries.contains_key("default") {
+            entries.insert(yaml_string("default"), yaml_string(new_ref));
             replaced = true;
-        } else {
-            out.push_str(line);
+            break;
         }
-        out.push('\n');
     }
-    out.pop();
-    out
+    if !replaced {
+        return text.to_string();
+    }
+    yaml_serde::to_string(&YamlValue::Mapping(root)).unwrap_or_else(|_| text.to_string())
 }
 
 fn preserve_foreign_omp_providers(
@@ -331,49 +243,48 @@ impl Agent for OmpAgent {
                 }
             }
         };
-        let mut managed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut managed_keys: HashSet<String> = HashSet::new();
         managed_keys.insert("providerdock".into());
         managed_keys.insert(LEGACY_PROVIDER_KEY.into());
         for b in &ordered {
             managed_keys.insert(b.sub_id.clone());
         }
         let existing_path = expand_home("~/.omp/agent/models.yml");
-        let foreign_lines = if existing_path.exists() {
+        let mut providers = if existing_path.exists() {
             fs::read_to_string(&existing_path)
-                .map(|t| preserve_foreign_omp_providers(&t, &managed_keys))
+                .map(|t| providers_mapping_from_text(&t, &managed_keys))
                 .unwrap_or_default()
         } else {
-            vec![]
+            Mapping::new()
         };
 
-        let mut lines: Vec<String> = vec!["providers:".into()];
-        if !foreign_lines.is_empty() {
-            lines.extend(foreign_lines);
-        }
         if plan.route_mode == "proxy" {
-            lines.push("  providerdock:".into());
-            lines.push("    api: openai-completions".into());
-            lines.push(format!(
-                "    baseUrl: \"http://127.0.0.1:{}/route/omp/v1\"",
-                plan.gateway_port
-            ));
-            lines.push("    apiKey: \"local-gateway-token\"".into());
-            lines.push("    models:".into());
-            for b in &ordered {
-                let sub = ctx.find_sub(&b.sub_id);
-                let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let label = ctx.model_display_name(&b.sub_id, &b.model_id);
-                let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
-                    "openai-responses"
-                } else {
-                    ""
-                };
-                append_omp_model(&mut lines, &b.model_id, label, spec, api);
-            }
+            let models = ordered
+                .iter()
+                .map(|b| {
+                    let sub = ctx.find_sub(&b.sub_id);
+                    let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+                    let label = ctx.model_display_name(&b.sub_id, &b.model_id);
+                    let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
+                        "openai-responses"
+                    } else {
+                        ""
+                    };
+                    omp_model_value(&b.model_id, label, spec, api)
+                })
+                .collect();
+            providers.insert(
+                yaml_string("providerdock"),
+                omp_provider_value(
+                    "openai-completions",
+                    &format!("http://127.0.0.1:{}/route/omp/v1", plan.gateway_port),
+                    "local-gateway-token",
+                    models,
+                ),
+            );
         } else {
             let mut order: Vec<String> = vec![];
-            let mut grouped: std::collections::HashMap<String, Vec<AgentBinding>> =
-                std::collections::HashMap::new();
+            let mut grouped: HashMap<String, Vec<AgentBinding>> = HashMap::new();
             for b in &ordered {
                 if !grouped.contains_key(&b.sub_id) {
                     order.push(b.sub_id.clone());
@@ -386,29 +297,44 @@ impl Agent for OmpAgent {
                     None => continue,
                 };
                 let sub_proto = resolve_proto(Some(sub));
-                lines.push(format!("  {}:", sub.id));
-                lines.push(format!("    api: {}", sub_proto.config_key()));
-                lines.push(format!(
-                    "    baseUrl: {}",
-                    yaml_double_quote(&crate::agents::endpoint_for_sub(sub, sub_proto))
-                ));
-                lines.push(format!(
-                    "    apiKey: {}",
-                    yaml_double_quote(if sub.api_key.is_empty() {
-                        "sk-••••"
-                    } else {
-                        &sub.api_key
+                let models = grouped
+                    .get(&sid)
+                    .map(|bindings| {
+                        bindings
+                            .iter()
+                            .map(|b| {
+                                let spec = ctx.find_spec(&sid, &b.model_id);
+                                let display_name = ctx.model_display_name(&sid, &b.model_id);
+                                omp_model_value(&b.model_id, display_name, spec, "")
+                            })
+                            .collect()
                     })
-                ));
-                lines.push("    models:".into());
-                for b in grouped.get(&sid).cloned().unwrap_or_default() {
-                    let spec = ctx.find_spec(&sid, &b.model_id);
-                    let display_name = ctx.model_display_name(&sid, &b.model_id);
-                    append_omp_model(&mut lines, &b.model_id, display_name, spec, "");
-                }
+                    .unwrap_or_default();
+                let api_key = if sub.api_key.is_empty() {
+                    "sk-••••"
+                } else {
+                    &sub.api_key
+                };
+                providers.insert(
+                    yaml_string(&sub.id),
+                    omp_provider_value(
+                        sub_proto.config_key(),
+                        &crate::agents::endpoint_for_sub(sub, sub_proto),
+                        api_key,
+                        models,
+                    ),
+                );
             }
         }
-        format!("{}\n", lines.join("\n"))
+
+        let mut root = Mapping::new();
+        root.insert(yaml_string("providers"), YamlValue::Mapping(providers));
+        let mut output = yaml_serde::to_string(&YamlValue::Mapping(root))
+            .unwrap_or_else(|_| "providers: {}\n".to_string());
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -471,29 +397,58 @@ mod tests {
     #[test]
     fn replace_yaml_default_handles_block_and_inline_flow_syntax() {
         let block = "modelRoles:\n  default: fundeai/qwen4-35b-a3b-fp8\n  small: a/b\n";
+        let updated = replace_yaml_default(block, "custom_959e77/Qwen-Next");
+        let parsed: YamlValue = yaml_serde::from_str(&updated).unwrap();
         assert_eq!(
-            replace_yaml_default(block, "custom_959e77/Qwen-Next"),
-            "modelRoles:\n  default: custom_959e77/Qwen-Next\n  small: a/b\n"
+            parsed["modelRoles"]["default"].as_str(),
+            Some("custom_959e77/Qwen-Next")
         );
+        assert_eq!(parsed["modelRoles"]["small"].as_str(), Some("a/b"));
 
         let flow = "modelRoles: { default: fundeai/qwen4-35b-a3b-fp8 }\n";
+        let updated = replace_yaml_default(flow, "custom_959e77/Qwen-Next");
+        let parsed: YamlValue = yaml_serde::from_str(&updated).unwrap();
         assert_eq!(
-            replace_yaml_default(flow, "custom_959e77/Qwen-Next"),
-            "modelRoles: { default: custom_959e77/Qwen-Next }\n"
+            parsed["modelRoles"]["default"].as_str(),
+            Some("custom_959e77/Qwen-Next")
         );
 
-        let flow_multi = "modelRoles: { small: a/b, default: \"old/m\", slow: c/d }\n";
-        assert_eq!(
-            replace_yaml_default(flow_multi, "providerdock/qwen next"),
-            "modelRoles: { small: a/b, default: \"providerdock/qwen next\", slow: c/d }\n"
-        );
+        let untouched = "theme:\n  dark: dark\n";
+        assert_eq!(replace_yaml_default(untouched, "a/b"), untouched);
     }
 
     #[test]
-    fn yaml_double_quote_escapes_quotes_and_backslashes() {
-        assert_eq!(
-            yaml_double_quote(r#"Qwen4 "35B" \ FP8"#),
-            r#""Qwen4 \"35B\" \\ FP8""#
+    fn providers_mapping_salvages_foreign_entries_from_mixed_indentation() {
+        let broken = concat!(
+            "providers:\n",
+            "   fundai:\n",
+            "      baseUrl: https://newapi.fundeai.cn/v1\n",
+            "  providerdock:\n",
+            "    api: openai-completions\n",
+            "    baseUrl: \"http://127.0.0.1:18080/route/omp/v1\"\n",
         );
+        let mut managed = HashSet::new();
+        managed.insert("providerdock".to_string());
+
+        let providers = providers_mapping_from_text(broken, &managed);
+        assert!(providers.contains_key("fundai"));
+        assert!(!providers.contains_key("providerdock"));
+    }
+
+    #[test]
+    fn providers_mapping_keeps_foreign_and_drops_managed_on_valid_yaml() {
+        let existing = concat!(
+            "providers:\n",
+            "  fundai:\n",
+            "    baseUrl: https://newapi.fundeai.cn/v1\n",
+            "  providerdock:\n",
+            "    api: openai-completions\n",
+        );
+        let mut managed = HashSet::new();
+        managed.insert("providerdock".to_string());
+
+        let providers = providers_mapping_from_text(existing, &managed);
+        assert!(providers.contains_key("fundai"));
+        assert!(!providers.contains_key("providerdock"));
     }
 }
