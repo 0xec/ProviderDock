@@ -8,6 +8,7 @@ pub mod grok_build;
 pub mod jsonl;
 pub mod omp;
 pub mod opencode;
+pub mod pi;
 pub mod pricing;
 
 use crate::protocol::ir::Usage;
@@ -492,6 +493,7 @@ mod tests {
         use crate::usage_import::antigravity::AntigravityUsageSource;
         use crate::usage_import::grok_build::GrokBuildUsageSource;
         use crate::usage_import::omp::OmpUsageSource;
+        use crate::usage_import::pi::PiUsageSource;
         use crate::usage_import::pricing::resolve_pricing;
         use std::collections::HashSet;
 
@@ -500,8 +502,9 @@ mod tests {
         let settle_before = now_ms - SETTLE_WINDOW_MS;
         let models_dev = ModelsDev::new();
 
-        let sources: [(&str, Box<dyn UsageSource>); 3] = [
+        let sources: [(&str, Box<dyn UsageSource>); 4] = [
             ("omp", Box::new(OmpUsageSource::default())),
+            ("pi", Box::new(PiUsageSource::default())),
             ("grok-build", Box::new(GrokBuildUsageSource::default())),
             ("antigravity", Box::new(AntigravityUsageSource::default())),
         ];

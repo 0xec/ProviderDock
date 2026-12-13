@@ -1,9 +1,10 @@
 use crate::agents::config_io::*;
 use crate::agents::{anthropic_endpoint_for_sub, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub struct ClaudeCodeAgent;
 
@@ -33,6 +34,17 @@ pub fn write_custom_env(
         root["env"] = Value::Object(env);
     }
     atomic_write("claude", path, &json_pretty(&root))
+}
+
+pub(crate) fn reset_claude_code_in(
+    settings_path: &Path,
+    backup_root: &Path,
+) -> Result<String, String> {
+    if settings_path.is_file() {
+        atomic_replace(settings_path, "{}\n")?;
+    }
+    clear_agent_backups_in(backup_root, &["claude"]);
+    Ok("已重置 Claude Code 为官方默认配置".into())
 }
 
 impl Agent for ClaudeCodeAgent {
@@ -171,6 +183,11 @@ impl Agent for ClaudeCodeAgent {
 
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.claude.json", "mcpServers")
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        remove_owned_mcp_entries("claude", "~/.claude.json", "mcpServers")?;
+        reset_claude_code_in(&expand_home("~/.claude/settings.json"), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {

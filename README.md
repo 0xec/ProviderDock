@@ -2,7 +2,7 @@
 
 **[简体中文](#简体中文) | [English](#english)**
 
-桌面应用的统一配置管理平台——一处管理多个 AI 编程 Agent 的模型来源、MCP 服务器、Skills，以及实时本地路由与配额监控。无需各 Agent 应用单独配置，ProviderDock 集中 OpenCode、Claude Code、Codex、omp、Antigravity 的模型请求，统一管理订阅账号、MCP 工具和技能库。
+桌面应用的统一配置管理平台——一处管理多个 AI 编程 Agent 的模型来源、MCP 服务器、Skills，以及实时本地路由与配额监控。无需各 Agent 应用单独配置，ProviderDock 集中 OpenCode、Claude Code、Codex、omp、Pi (Pi Desktop)、Antigravity 的模型请求，统一管理订阅账号、MCP 工具和技能库。
 
 ProviderDock 基于 Tauri 构建，所有数据保存在 `~/.providerdock` 目录。
 
@@ -44,6 +44,7 @@ ProviderDock 基于 Tauri 构建，所有数据保存在 `~/.providerdock` 目�
 | Claude Desktop | 由应用托管 | — |
 | Codex | `~/.codex/config.toml` | `~/.codex/skills` |
 | omp | `~/.omp/agent/models.yml` | `~/.omp/agent/skills` |
+| Pi (Pi Desktop) | `~/.pi/agent/models.json` | `~/.pi/agent/skills` |
 | Antigravity | `~/.gemini/config/config.json` | `~/.gemini/config/skills` |
 
 ### 内置 Provider
@@ -55,7 +56,7 @@ OpenCode Zen、DeepSeek、阶跃星辰 StepFun、Command Code、Grok (xAI)、智
 ### 工作原理
 
 ```
-   OpenCode / Claude Code / Codex / omp / ...
+   OpenCode / Claude Code / Codex / omp / Pi / ...
                 │  OpenAI 或 Anthropic 协议请求
                 ▼
    ProviderDock 本地网关  127.0.0.1:18080
@@ -188,7 +189,7 @@ src-tauri/              Rust 后端
 
 **[简体中文](#简体中文) | [English](#english)**
 
-Desktop application for unified configuration—manage model sources, MCP servers, and skills for multiple AI coding agents in one place, with real-time local routing and quota monitoring. Instead of configuring each agent individually, ProviderDock centralizes requests from OpenCode, Claude Code, Codex, omp, and Antigravity, while letting you manage subscriptions, MCP tools, and skill libraries together.
+Desktop application for unified configuration—manage model sources, MCP servers, and skills for multiple AI coding agents in one place, with real-time local routing and quota monitoring. Instead of configuring each agent individually, ProviderDock centralizes requests from OpenCode, Claude Code, Codex, omp, Pi (Pi Desktop), and Antigravity, while letting you manage subscriptions, MCP tools, and skill libraries together.
 
 ProviderDock is built with Tauri. All data is stored locally in `~/.providerdock`.
 
@@ -212,6 +213,7 @@ ProviderDock is built with Tauri. All data is stored locally in `~/.providerdock
 | Claude Desktop | Managed by the app | — |
 | Codex | `~/.codex/config.toml` | `~/.codex/skills` |
 | omp | `~/.omp/agent/models.yml` | `~/.omp/agent/skills` |
+| Pi (Pi Desktop) | `~/.pi/agent/models.json` | `~/.pi/agent/skills` |
 | Antigravity | `~/.gemini/config/config.json` | `~/.gemini/config/skills` |
 
 ### Built-in providers
@@ -223,7 +225,7 @@ You can also add your own providers by dropping provider plugin JSON files into 
 ### How it works
 
 ```
-   OpenCode / Claude Code / Codex / omp / ...
+   OpenCode / Claude Code / Codex / omp / Pi / ...
                 │  OpenAI or Anthropic protocol requests
                 ▼
    ProviderDock local gateway  127.0.0.1:18080

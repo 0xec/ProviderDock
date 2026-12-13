@@ -4,9 +4,10 @@ use crate::agents::{
     LEGACY_MCP_MARKER_END, LEGACY_MCP_MARKER_START, LEGACY_PROVIDER_KEY,
 };
 use crate::model::WireProtocol;
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use toml_edit::{DocumentMut, Item, Table};
 
 pub struct CodexAgent;
@@ -205,6 +206,31 @@ pub(crate) fn build_codex_config_from(
     }
 
     Ok(doc.to_string())
+}
+
+pub(crate) fn reset_codex_in(codex_dir: &Path, backup_root: &Path) -> Result<String, String> {
+    let cfg = codex_dir.join("config.toml");
+    if cfg.is_file() {
+        atomic_replace(&cfg, "")?;
+    }
+    remove_file_if_exists(&codex_dir.join("providerdock-model-catalog.json"))?;
+    remove_file_if_exists(&codex_dir.join("ai-sub-switch-model-catalog.json"))?;
+
+    let auth_path = codex_dir.join("auth.json");
+    if auth_path.is_file() {
+        let mut auth = read_jsonc(&auth_path);
+        if let Some(obj) = auth.as_object_mut() {
+            if obj.remove("OPENAI_API_KEY").is_some() {
+                atomic_replace(&auth_path, &format!("{}\n", json_pretty(&auth)))?;
+            }
+        }
+    }
+
+    clear_agent_backups_in(
+        backup_root,
+        &["codex", "codex_catalog", "codex_auth", "codex_prompt"],
+    );
+    Ok("已重置 Codex 为官方默认配置".into())
 }
 
 impl Agent for CodexAgent {
@@ -436,6 +462,10 @@ impl Agent for CodexAgent {
     fn scan_mcp(&self) -> Vec<Value> {
         let text = fs::read_to_string(expand_home("~/.codex/config.toml")).unwrap_or_default();
         crate::agents::config_io::scan_toml_mcp(&text)
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_codex_in(&expand_home("~/.codex"), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {

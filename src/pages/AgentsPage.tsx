@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  App as AntApp,
   Button,
   Checkbox,
   Divider,
@@ -26,11 +27,12 @@ import {
   HolderOutlined,
   DeleteOutlined,
   PlusOutlined,
+  UndoOutlined,
 } from "@ant-design/icons";
 import { useApp } from "../store";
 import { BrandAvatar, Pill, SurfaceCard } from "../ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
-import { api, type AgentInfo, type Subscription } from "../api";
+import { api, type AgentInfo, type CurrentConfigView, type Subscription } from "../api";
 
 const { Text, Title } = Typography;
 
@@ -152,9 +154,13 @@ export default function AgentsPage({
   onOpenMcp: () => void;
 }) {
   const { settings, agents, subscriptions, mcpServers, selectedAgentId, run } = useApp();
+  const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
-  const [preview, setPreview] = useState<string | null>(null);
+  const [previewTab, setPreviewTab] = useState<"current" | "generated">("current");
+  const [currentConfig, setCurrentConfig] = useState<CurrentConfigView | null>(null);
+  const [generatedPreview, setGeneratedPreview] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   // Enabled-model ordering is the gateway's routing priority, so the list is
   // reorderable by drag; indices are tracked here to avoid a DnD dependency.
@@ -197,9 +203,51 @@ export default function AgentsPage({
 
   const openPreview = async () => {
     if (!agent) return;
-    setPreview(await api.previewAgentConfig(agent.id));
+    const targetId = agent.id;
+    setPreviewTab(agent.enabled ? "generated" : "current");
+    setPreviewLoading(true);
     setShowPreview(true);
+    try {
+      const [cur, gen] = await Promise.all([
+        api.readAgentConfigFile(targetId),
+        api.previewAgentConfig(targetId),
+      ]);
+      setCurrentConfig(cur);
+      setGeneratedPreview(gen);
+    } catch (e: unknown) {
+      setCurrentConfig({
+        path: agent.configPath,
+        exists: false,
+        content: "",
+      });
+      setGeneratedPreview(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreviewLoading(false);
+    }
   };
+
+  const confirmResetToDefault = () => {
+    if (!agent) return;
+    const target = agent;
+    modal.confirm({
+      title: `重置 ${target.name} 为官方默认配置？`,
+      content: `将把 ${target.name} 的本地配置文件${target.configPath ? `（${target.configPath} 等）` : ""}恢复为官方出厂默认状态，并清理历史备份${target.enabled ? "及停用当前托管" : ""}。不会删除账号登录态、对话历史与 Skills，此操作不可撤销。`,
+      okText: "确认重置",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: () => run(() => api.resetAgentToDefault(target.id)),
+    });
+  };
+
+  const previewText = previewLoading
+    ? "加载中..."
+    : previewTab === "current"
+    ? currentConfig?.exists
+      ? currentConfig.content.length > 0
+        ? currentConfig.content
+        : "（空文件，使用官方出厂默认配置）"
+      : "（配置文件尚未创建）"
+    : generatedPreview || "（暂无内容）";
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
@@ -261,8 +309,17 @@ export default function AgentsPage({
               <Flex align="center" gap={12} wrap>
                 <BrandAvatar name={agent.id} glyph={agent.glyph} color="currentColor" size={44} />
                 <Flex vertical flex={1} style={{ minWidth: 200 }}>
-                  <Space>
+                  <Space size={6}>
                     <Title level={5} style={{ margin: 0 }}>{agent.name}</Title>
+                    <Tooltip title="重置为默认">
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<UndoOutlined />}
+                        aria-label="重置为默认"
+                        onClick={confirmResetToDefault}
+                      />
+                    </Tooltip>
                     {!agent.installed && <Pill tone="neutral">未安装</Pill>}
                     <Pill tone={enabled ? "success" : "neutral"}>
                       {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
@@ -300,7 +357,7 @@ export default function AgentsPage({
                     ? "本地网关 · 自动分流 + 精确统计"
                     : "直连服务商真实端点"}
                 </Text>
-                <Button disabled={!enabled} onClick={openPreview}>预览文件</Button>
+                <Button onClick={openPreview}>预览文件</Button>
               </Flex>
             </SurfaceCard>
 
@@ -521,11 +578,54 @@ export default function AgentsPage({
         footer={null}
         width={760}
       >
-        <Typography.Paragraph>
-          <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all", fontFamily: "Menlo, monospace" }}>
-            {preview || "（暂无内容）"}
+        <Flex vertical gap={12}>
+          <Flex align="center" justify="space-between" gap={12} wrap>
+            <Segmented
+              value={previewTab}
+              onChange={(v) => setPreviewTab(v as "current" | "generated")}
+              options={[
+                { label: "当前磁盘文件", value: "current" },
+                { label: enabled ? "托管生成预览" : "启用后预览", value: "generated" },
+              ]}
+            />
+            <Tooltip title={currentConfig?.path || agent?.configPath}>
+              <Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 420 }}>
+                {currentConfig?.path || agent?.configPath || "—"}
+              </Text>
+            </Tooltip>
+          </Flex>
+          {!previewLoading && previewTab === "current" && currentConfig && !currentConfig.exists && (
+            <Alert
+              type="info"
+              showIcon
+              message="配置文件尚未创建（当前将使用官方出厂默认配置）"
+            />
+          )}
+          {!previewLoading && previewTab === "generated" && !enabled && (
+            <Alert
+              type="info"
+              showIcon
+              message="预览启用后按当前模式与已选模型将写入的内容，尚未写入磁盘"
+            />
+          )}
+          <pre
+            style={{
+              margin: 0,
+              maxHeight: 460,
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-all",
+              fontFamily: "Menlo, monospace",
+              fontSize: 12,
+              lineHeight: 1.55,
+              padding: 12,
+              borderRadius: 8,
+              background: token.colorFillTertiary,
+            }}
+          >
+            {previewText}
           </pre>
-        </Typography.Paragraph>
+        </Flex>
       </Modal>
     </Flex>
   );

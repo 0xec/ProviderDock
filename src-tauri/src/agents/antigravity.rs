@@ -1,10 +1,24 @@
 use crate::agents::config_io::*;
 use crate::agents::{application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
 use crate::model::WireProtocol;
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
+use std::path::Path;
 
 pub struct AntigravityAgent;
+
+pub(crate) fn reset_antigravity_in(config_dir: &Path, backup_root: &Path) -> Result<String, String> {
+    let cfg = config_dir.join("config.json");
+    if cfg.is_file() {
+        atomic_replace(&cfg, "{}\n")?;
+    }
+    let mcp = config_dir.join("mcp_config.json");
+    if mcp.is_file() {
+        atomic_replace(&mcp, "{\n  \"mcpServers\": {}\n}\n")?;
+    }
+    clear_agent_backups_in(backup_root, &["antigravity", "antigravity_prompt"]);
+    Ok("已重置 Antigravity 为官方默认配置".into())
+}
 
 impl Agent for AntigravityAgent {
     fn id(&self) -> &str {
@@ -164,6 +178,10 @@ impl Agent for AntigravityAgent {
 
     fn scan_mcp(&self) -> Vec<Value> {
         read_json_mcp("~/.gemini/config/mcp_config.json", "mcpServers")
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_antigravity_in(&expand_home("~/.gemini/config"), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {

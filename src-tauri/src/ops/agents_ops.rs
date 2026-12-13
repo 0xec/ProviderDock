@@ -279,3 +279,17 @@ pub fn sync_agent_config(app: &AppState, agent_id: &str) -> Result<String, Strin
         Err(e) => Ok(e),
     }
 }
+
+pub fn read_agent_config_file(agent_id: &str) -> Result<crate::agents::CurrentConfigView, String> {
+    agents::read_current_config(agent_id)
+}
+
+pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, String> {
+    let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    let msg = agents::reset_to_factory_default(agent_id)?;
+    if plan.enabled {
+        plan.enabled = false;
+        save_plan(app, &plan);
+    }
+    Ok(format!("↺ {}", msg))
+}

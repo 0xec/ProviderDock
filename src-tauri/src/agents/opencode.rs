@@ -1,11 +1,12 @@
 use crate::agents::config_io::*;
 use crate::agents::{
-    application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
-    LEGACY_PROVIDER_KEY,
+    application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor,
+    CurrentConfigView, PlanCtx, LEGACY_PROVIDER_KEY,
 };
 use crate::model::WireProtocol;
-use crate::paths::expand_home;
+use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 
 pub struct OpenCodeAgent;
 
@@ -15,6 +16,23 @@ fn primary_path() -> String {
     } else {
         "~/.config/opencode/opencode.json".to_string()
     }
+}
+
+pub(crate) fn reset_opencode_in(dir: &Path, backup_root: &Path) -> Result<String, String> {
+    let jsonc = dir.join("opencode.jsonc");
+    let json_file = dir.join("opencode.json");
+    let had_jsonc = jsonc.is_file();
+    if had_jsonc {
+        remove_file_if_exists(&jsonc)?;
+    }
+    if json_file.is_file() || had_jsonc {
+        atomic_replace(
+            &json_file,
+            "{\n  \"$schema\": \"https://opencode.ai/config.json\"\n}\n",
+        )?;
+    }
+    clear_agent_backups_in(backup_root, &["opencode", "opencode_prompt"]);
+    Ok("已重置 OpenCode 为官方默认配置".into())
 }
 
 impl Agent for OpenCodeAgent {
@@ -230,6 +248,29 @@ impl Agent for OpenCodeAgent {
         }
         // Legacy V1 flat layout, shown for display until the next sync migrates it.
         read_json_mcp(&path, "mcp")
+    }
+
+    fn read_current_config(&self) -> Result<CurrentConfigView, String> {
+        let raw_path = primary_path();
+        let real = expand_home(&raw_path);
+        if !real.is_file() {
+            return Ok(CurrentConfigView {
+                path: raw_path,
+                exists: false,
+                content: String::new(),
+            });
+        }
+        let content = std::fs::read_to_string(&real)
+            .map_err(|e| format!("无法读取配置文件 {}：{}", real.display(), e))?;
+        Ok(CurrentConfigView {
+            path: raw_path,
+            exists: true,
+            content,
+        })
+    }
+
+    fn reset_to_factory_default(&self) -> Result<String, String> {
+        reset_opencode_in(&expand_home("~/.config/opencode"), &backups_dir())
     }
 
     fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
