@@ -324,20 +324,72 @@ fn mimo_token_plan_and_grok_prepaid_balance() {
 #[test]
 fn opencode_vendor_headers_endpoint_and_cost_extraction() {
     let prov = providers::registry().get("opencode").unwrap();
-    let sub = SubscriptionAccount {
+    let desc = prov.descriptor();
+    assert_eq!(
+        desc.default_endpoint,
+        "https://opencode.ai/inference/go/openai/v1"
+    );
+    assert_eq!(
+        prov.default_endpoint_for_mode(QuotaMode::Window),
+        "https://opencode.ai/inference/go/openai/v1"
+    );
+    assert_eq!(
+        prov.default_endpoint_for_mode(QuotaMode::Balance),
+        "https://opencode.ai/inference/openai/v1"
+    );
+    assert!(prov
+        .supported_protocols()
+        .contains(&WireProtocol::OpenAiResponses));
+
+    // 兼容历史 /zen/go 与 V2 /inference/go
+    let go_legacy = SubscriptionAccount {
         id: "oc_1".into(),
         provider_id: "opencode".into(),
         name: "OpenCode Go".into(),
         endpoint: "https://opencode.ai/zen/go/v1".into(),
         api_key: "sk-test-key".into(),
+        quota_mode: QuotaMode::Window,
         ..Default::default()
     };
     assert_eq!(
-        prov.resolve_endpoint(&sub, WireProtocol::Anthropic),
+        prov.resolve_endpoint(&go_legacy, WireProtocol::Anthropic),
         "https://opencode.ai/inference/go/anthropic"
     );
+    assert_eq!(
+        prov.resolve_endpoint(&go_legacy, WireProtocol::OpenAiChat),
+        "https://opencode.ai/inference/go/openai/v1"
+    );
+    assert_eq!(
+        prov.resolve_endpoint(&go_legacy, WireProtocol::OpenAiResponses),
+        "https://opencode.ai/inference/go/openai/v1"
+    );
+    assert_eq!(
+        prov.build_quota_request(&go_legacy).map(|r| r.url),
+        Some("https://opencode.ai/inference/go/v1/usage".to_string())
+    );
+
+    // 按量计费 Console (/inference & /zen)
+    let console_sub = SubscriptionAccount {
+        id: "oc_2".into(),
+        provider_id: "opencode".into(),
+        name: "OpenCode Console".into(),
+        endpoint: "https://opencode.ai/zen/v1".into(),
+        api_key: "sk-test-key".into(),
+        quota_mode: QuotaMode::Balance,
+        ..Default::default()
+    };
+    assert_eq!(
+        prov.resolve_endpoint(&console_sub, WireProtocol::Anthropic),
+        "https://opencode.ai/inference/anthropic"
+    );
+    assert_eq!(
+        prov.resolve_endpoint(&console_sub, WireProtocol::OpenAiChat),
+        "https://opencode.ai/inference/openai/v1"
+    );
+    assert!(prov.build_quota_request(&console_sub).is_none());
+
     let req = prov.build_upstream_request(&UpstreamBuildCtx {
-        sub: &sub,
+        sub: &go_legacy,
         client_headers: &[],
         session_id: "ses_abc123",
         upstream_path: "/v1/chat/completions",
@@ -356,6 +408,7 @@ fn opencode_vendor_headers_endpoint_and_cost_extraction() {
         prov.extract_vendor_cost(&json!({"opencode": {"list_cost": 0.042}})),
         Some(0.042)
     );
+    assert_eq!(prov.extract_vendor_cost(&json!({"cost": 0.015})), Some(0.015));
 }
 
 // =========================================================================
@@ -2846,6 +2899,355 @@ fn ops_reset_agent_to_default_disables_plan_and_reads_current_file() {
     assert!(
         !persisted.iter().find(|p| p.agent_id == "opencode").unwrap().enabled,
         "数据库中的 enabled 状态也应持久化为 false"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preview_agent_config_matches_written_file_with_mcp() {
+    let dir = std::env::temp_dir().join(format!("providerdock-preview-exact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let mut deepseek = ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[]);
+    deepseek.display_name = "DeepSeek Chat".into();
+    let mut gpt5 = ModelSpec::new("gpt-5", 400, 128, &["text", "image"], &["low", "medium", "high"]);
+    gpt5.display_name = "GPT-5".into();
+
+    let sub_chat = SubscriptionAccount {
+        id: "sub-chat".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com/v1".into(),
+        api_key: "sk-chat".into(),
+        models: vec![deepseek],
+        ..Default::default()
+    };
+    let sub_codex = SubscriptionAccount {
+        id: "sub-codex".into(),
+        provider_id: "openai".into(),
+        name: "OpenAI".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        api_key: "sk-codex".into(),
+        models: vec![gpt5],
+        ..Default::default()
+    };
+
+    let oc_plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-chat".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-chat".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let codex_plan = AgentConfigPlan {
+        agent_id: "codex".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-codex".into(),
+            model_id: "gpt-5".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-codex".into(),
+            model_id: "gpt-5".into(),
+        },
+        env: Default::default(),
+    };
+
+    let app = crate::state::AppInner::new_in_memory(
+        vec![sub_chat, sub_codex],
+        vec![oc_plan, codex_plan],
+    );
+    {
+        let db = app.db.lock().unwrap();
+        db.save_mcp_server(&json!({
+            "id": "mcp-1",
+            "name": "context7",
+            "transport": "npx -y @upstash/context7-mcp",
+            "desc": "docs",
+            "targets": { "opencode": true, "codex": true },
+            "headers": {}
+        }))
+        .unwrap();
+    }
+
+    // OpenCode：未启用时预览必须与启用后写入 ~/.config/opencode/opencode.json 完全一致
+    let oc_preview_before = crate::ops::agents_ops::preview_agent_config(&app, "opencode");
+    let oc_preview_json: Value = serde_json::from_str(&oc_preview_before).unwrap();
+    assert!(oc_preview_json["mcp"]["servers"]["context7"].is_object());
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "opencode").unwrap();
+    let oc_disk = std::fs::read_to_string(dir.join(".config/opencode/opencode.json")).unwrap();
+    assert_eq!(oc_preview_before, oc_disk);
+    assert_eq!(
+        crate::ops::agents_ops::preview_agent_config(&app, "opencode"),
+        oc_disk
+    );
+
+    // Codex：未启用时预览必须包含 [mcp_servers.context7] 且与启用后写入 ~/.codex/config.toml 完全一致
+    let codex_preview_before = crate::ops::agents_ops::preview_agent_config(&app, "codex");
+    assert!(
+        codex_preview_before.contains("[mcp_servers.context7]"),
+        "codex preview missing mcp:\n{}",
+        codex_preview_before
+    );
+    crate::ops::agents_ops::toggle_agent_enabled(&app, "codex").unwrap();
+    let codex_disk = std::fs::read_to_string(dir.join(".codex/config.toml")).unwrap();
+    assert_eq!(codex_preview_before, codex_disk);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opencode_model_capabilities_modalities_and_reasoning() {
+    // 1. spec 为空时也必须显式输出 capabilities（避免 OpenCode V2 回退成 ["text", "image"]）
+    let empty_spec = agents::config_io::model_spec_to_opencode(None, "custom-text");
+    assert_eq!(empty_spec["capabilities"]["input"], json!(["text"]));
+    assert_eq!(
+        empty_spec["capabilities"]["reasoning"],
+        json!({ "supported": false })
+    );
+
+    // 2. 纯推理档位：不输出 toggle，effort 按标准顺序规范化去重
+    let mut r_spec = ModelSpec::new(
+        "glm-4.7",
+        200,
+        16,
+        &["pdf", "text", "text"],
+        &["high", "low", "medium"],
+    );
+    r_spec.display_name = "GLM 4.7".into();
+    let r_val = agents::config_io::model_spec_to_opencode(Some(&r_spec), r_spec.display_name_for_user());
+    assert_eq!(r_val["name"], "GLM 4.7");
+    assert_eq!(r_val["capabilities"]["input"], json!(["text", "pdf"]));
+    assert_eq!(
+        r_val["capabilities"]["reasoning"],
+        json!({
+            "supported": true,
+            "effort": ["low", "medium", "high"]
+        })
+    );
+    assert!(r_val["capabilities"]["reasoning"].get("toggle").is_none());
+
+    // 3. 含 "none" 时才输出 toggle = true，并把 "none" 从 effort 中剔除
+    let toggle_spec = ModelSpec::new("qwen3", 128, 8, &["text", "audio"], &["high", "none", "low"]);
+    let t_val = agents::config_io::model_spec_to_opencode(Some(&toggle_spec), "qwen3");
+    assert_eq!(t_val["capabilities"]["input"], json!(["text", "audio"]));
+    assert_eq!(
+        t_val["capabilities"]["reasoning"],
+        json!({
+            "supported": true,
+            "toggle": true,
+            "effort": ["low", "high"]
+        })
+    );
+
+    // 4. 内置预设校验：glm 的 glm-4.7 仅保留 ["text"]，opencode V2 预设全部使用标准模态名（无 MIME '/'）
+    let glm_prov = providers::registry().get("glm").unwrap();
+    let glm47 = glm_prov
+        .descriptor()
+        .default_models
+        .into_iter()
+        .find(|m| m.id == "glm-4.7")
+        .unwrap();
+    assert_eq!(glm47.input_modalities, vec!["text"]);
+
+    let oc_prov = providers::registry().get("opencode").unwrap();
+    let oc_defaults = oc_prov.descriptor().default_models;
+    assert!(!oc_defaults.is_empty());
+    for m in &oc_defaults {
+        assert!(!m.input_modalities.is_empty());
+        for md in &m.input_modalities {
+            assert!(!md.contains('/'), "unexpected MIME modality {} in {}", md, m.id);
+            assert!(
+                matches!(md.as_str(), "text" | "image" | "audio" | "video" | "pdf"),
+                "unexpected modality {} in {}",
+                md,
+                m.id
+            );
+        }
+    }
+
+    // 5. OpenCode 直连模式 provider package 与 endpoint 选择
+    let mut gpt_spec = ModelSpec::new("gpt-5", 400, 128, &["text", "image"], &["low", "high"]);
+    gpt_spec.display_name = "GPT 5".into();
+    let subs = vec![
+        SubscriptionAccount {
+            id: "openai-official".into(),
+            provider_id: "openai".into(),
+            name: "OpenAI".into(),
+            endpoint: "https://api.openai.com/v1".into(),
+            api_key: "sk-1".into(),
+            protocol: "openai-responses".into(),
+            models: vec![gpt_spec.clone()],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "openai-relay".into(),
+            provider_id: "custom".into(),
+            name: "Relay".into(),
+            endpoint: "https://relay.example.com/v1".into(),
+            api_key: "sk-2".into(),
+            protocol: "openai-responses".into(),
+            models: vec![gpt_spec],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "anth".into(),
+            provider_id: "anthropic".into(),
+            name: "Anthropic".into(),
+            endpoint: "https://api.anthropic.com/v1".into(),
+            api_key: "sk-3".into(),
+            protocol: "anthropic".into(),
+            models: vec![ModelSpec::new("claude-sonnet-4-6", 200, 16, &["text", "image", "pdf"], &["low", "high"])],
+            ..Default::default()
+        },
+    ];
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: false,
+        route_mode: "direct".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "openai-official".into(), model_id: "gpt-5".into() },
+            AgentBinding { sub_id: "openai-relay".into(), model_id: "gpt-5".into() },
+            AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
+        ],
+        default_binding: AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
+        env: Default::default(),
+    };
+    let dir = std::env::temp_dir().join(format!("providerdock-oc-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let oc = agents::registry().get("opencode").unwrap();
+    let rendered: Value = serde_json::from_str(&oc.preview_config(&ctx)).unwrap();
+    assert_eq!(
+        rendered["providers"]["openai-official"]["package"],
+        "@opencode/ai/providers/openai/responses"
+    );
+    assert_eq!(
+        rendered["providers"]["openai-relay"]["package"],
+        "@opencode/ai/providers/openai-compatible/responses"
+    );
+    assert_eq!(
+        rendered["providers"]["anth"]["package"],
+        "@opencode/ai/providers/anthropic"
+    );
+    assert_eq!(
+        rendered["providers"]["anth"]["settings"]["baseURL"],
+        "https://api.anthropic.com"
+    );
+    assert_eq!(
+        rendered["providers"]["openai-official"]["models"]["gpt-5"]["name"],
+        "GPT 5"
+    );
+
+    // 6. add_models_to_sub 无缓存时兜底为 ["text"]（不默认带入 image）
+    let mut empty_sub = subs[1].clone();
+    empty_sub.models.clear();
+    let app = crate::state::AppInner::new_in_memory(vec![empty_sub], vec![]);
+    let msg = crate::ops::subscriptions::add_models_to_sub(&app, "openai-relay", &["custom-plain-model".into()]);
+    assert!(msg.contains("添加 1 个模型"));
+    let updated_sub = app.find_sub("openai-relay").unwrap();
+    let added = updated_sub.models.iter().find(|m| m.id == "custom-plain-model").unwrap();
+    assert_eq!(added.input_modalities, vec!["text"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
+    let dir = std::env::temp_dir().join(format!("providerdock-omp-mime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let sub = SubscriptionAccount {
+        id: "oc-go".into(),
+        provider_id: "opencode".into(),
+        name: "OpenCode Go".into(),
+        endpoint: "https://opencode.ai/inference/go/openai/v1".into(),
+        api_key: "sk-go".into(),
+        models: vec![ModelSpec::new(
+            "claude-haiku-5-5",
+            1000,
+            128,
+            &["text", "image/jpeg", "image/png", "application/pdf", "video/mp4"],
+            &["none", "low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "omp".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 19090,
+        bindings: vec![AgentBinding {
+            sub_id: "oc-go".into(),
+            model_id: "claude-haiku-5-5".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "oc-go".into(),
+            model_id: "claude-haiku-5-5".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![sub.clone()];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let omp = agents::registry().get("omp").unwrap();
+    let yml = omp.preview_config(&ctx);
+    assert!(yml.contains("input: [text, image]"), "got:\n{}", yml);
+    assert!(!yml.contains("image/png"), "got:\n{}", yml);
+    assert!(!yml.contains("image/jpeg"), "got:\n{}", yml);
+    assert!(!yml.contains("pdf"), "got:\n{}", yml);
+    assert!(!yml.contains("video"), "got:\n{}", yml);
+    assert!(yml.contains("efforts: [low, high, max]"), "got:\n{}", yml);
+    assert!(!yml.contains("efforts: [none"), "got:\n{}", yml);
+
+    // 验证 SQLite 读取历史遗留 MIME 模态时自动自愈
+    let db = crate::storage::Db::open_in_memory().unwrap();
+    db.save_subscription(&sub).unwrap();
+    db.set_raw_models_json(
+        "oc-go",
+        &serde_json::to_string(&json!([{
+            "id": "claude-haiku-5-5",
+            "contextLimitK": 1000,
+            "maxOutputTokensK": 128,
+            "inputModalities": ["text", "image/jpeg", "image/png", "application/pdf"],
+            "reasoningLevels": ["high", "none", "low"]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let loaded = db.load_subscriptions().unwrap();
+    let healed_sub = loaded.into_iter().find(|s| s.id == "oc-go").unwrap();
+    assert_eq!(
+        healed_sub.models[0].input_modalities,
+        vec!["text", "image", "pdf"]
+    );
+    assert_eq!(
+        healed_sub.models[0].reasoning_levels,
+        vec!["none", "low", "high"]
     );
 
     let _ = std::fs::remove_dir_all(&dir);
