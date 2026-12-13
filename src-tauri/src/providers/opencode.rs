@@ -1,4 +1,4 @@
-use crate::model::{ModelSpec, ProviderDescriptor, SubscriptionAccount, WireProtocol};
+use crate::model::{ModelSpec, ProviderDescriptor, QuotaMode, SubscriptionAccount, WireProtocol};
 use crate::providers::{
     default_build_upstream_request, has_header, Provider, QuotaRequest, UpstreamBuildCtx,
     UpstreamRequest,
@@ -21,26 +21,74 @@ impl Provider for OpenCodeProvider {
             id: "opencode".into(),
             display_name: "OpenCode".into(),
             icon_glyph: "▣".into(),
-            supported_protocols: vec!["OpenAI".into(), "Anthropic".into()],
+            supported_protocols: vec![
+                "OpenAI Chat".into(),
+                "OpenAI Responses".into(),
+                "Anthropic".into(),
+            ],
             quota_mode: "window".into(),
-            default_endpoint: "https://opencode.ai/zen/go/v1".into(),
+            default_endpoint: "https://opencode.ai/inference/go/openai/v1".into(),
             default_models: vec![
-                ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[]),
                 ModelSpec::new(
-                    "glm-4.7",
-                    200,
-                    16,
+                    "glm-5.4",
+                    1000,
+                    131,
                     &["text", "image", "pdf"],
-                    &["low", "medium", "high"],
+                    &["low", "high", "max"],
                 ),
                 ModelSpec::new(
-                    "claude-sonnet-4",
-                    200,
-                    16,
+                    "kimi-k3.1-pro",
+                    1048,
+                    1048,
+                    &["text", "image", "video"],
+                    &["low", "high", "max"],
+                ),
+                ModelSpec::new(
+                    "minimax-m4",
+                    1000,
+                    262,
+                    &["text", "image"],
+                    &["low", "medium", "high", "xhigh", "max"],
+                ),
+                ModelSpec::new(
+                    "deepseek-v4.1-flash",
+                    1000,
+                    384,
+                    &["text", "image"],
+                    &["low", "high", "max"],
+                ),
+                ModelSpec::new(
+                    "gpt-6-luna",
+                    1050,
+                    128,
                     &["text", "image", "pdf"],
-                    &["low", "medium", "high"],
+                    &["none", "low", "medium", "high", "xhigh", "max"],
+                ),
+                ModelSpec::new(
+                    "claude-haiku-5-5",
+                    1000,
+                    128,
+                    &["text", "image", "pdf"],
+                    &["none", "low", "medium", "high", "xhigh", "max"],
                 ),
             ],
+        }
+    }
+
+    fn supported_protocols(&self) -> Vec<WireProtocol> {
+        vec![
+            WireProtocol::OpenAiChat,
+            WireProtocol::OpenAiResponses,
+            WireProtocol::Anthropic,
+        ]
+    }
+
+    fn default_endpoint_for_mode(&self, mode: QuotaMode) -> String {
+        match mode {
+            QuotaMode::Window => "https://opencode.ai/inference/go/openai/v1".to_string(),
+            QuotaMode::Balance | QuotaMode::None => {
+                "https://opencode.ai/inference/openai/v1".to_string()
+            }
         }
     }
 
@@ -53,12 +101,24 @@ impl Provider for OpenCodeProvider {
                 raw.to_string()
             }
         };
-        if protocol == WireProtocol::Anthropic
-            && ep_owned.to_lowercase().contains("opencode.ai/zen/go")
-        {
-            return "https://opencode.ai/inference/go/anthropic".to_string();
-        }
         let ep = ep_owned.trim_end_matches('/').to_string();
+        let lower = ep.to_lowercase();
+        if lower.contains("opencode.ai/inference/go") || lower.contains("opencode.ai/zen/go") {
+            return match protocol {
+                WireProtocol::Anthropic => "https://opencode.ai/inference/go/anthropic".to_string(),
+                WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
+                    "https://opencode.ai/inference/go/openai/v1".to_string()
+                }
+            };
+        }
+        if lower.contains("opencode.ai/inference") || lower.contains("opencode.ai/zen") {
+            return match protocol {
+                WireProtocol::Anthropic => "https://opencode.ai/inference/anthropic".to_string(),
+                WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
+                    "https://opencode.ai/inference/openai/v1".to_string()
+                }
+            };
+        }
         if protocol == WireProtocol::Anthropic {
             return ep.strip_suffix("/v1").unwrap_or(&ep).to_string();
         }
@@ -91,10 +151,10 @@ impl Provider for OpenCodeProvider {
             req.headers
                 .retain(|(k, _)| !k.eq_ignore_ascii_case("User-Agent"));
             req.headers
-                .push(("User-Agent".into(), "opencode/1.2.0".into()));
+                .push(("User-Agent".into(), "opencode/2.0.0".into()));
         } else if !has_header(&req.headers, "User-Agent") {
             req.headers
-                .push(("User-Agent".into(), "opencode/1.2.0".into()));
+                .push(("User-Agent".into(), "opencode/2.0.0".into()));
         }
         req
     }
@@ -105,14 +165,24 @@ impl Provider for OpenCodeProvider {
             .and_then(|o| o.get("list_cost"))
             .and_then(|v| v.as_f64())
             .filter(|v| *v > 0.0)
+            .or_else(|| {
+                usage_json
+                    .get("cost")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| *v > 0.0)
+            })
     }
 
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
-        let url = if sub.quota_endpoint.trim().is_empty() {
-            "https://opencode.ai/zen/go/v1/usage"
-        } else {
-            sub.quota_endpoint.trim()
-        };
-        Some(QuotaRequest::get(url).bearer(&sub.api_key))
+        let custom = sub.quota_endpoint.trim();
+        if !custom.is_empty() {
+            return Some(QuotaRequest::get(custom).bearer(&sub.api_key));
+        }
+        if sub.quota_mode == QuotaMode::Window || sub.endpoint.to_lowercase().contains("/go") {
+            return Some(
+                QuotaRequest::get("https://opencode.ai/inference/go/v1/usage").bearer(&sub.api_key),
+            );
+        }
+        None
     }
 }
