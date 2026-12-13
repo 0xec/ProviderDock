@@ -14,6 +14,13 @@ fn mcp_list(app: &AppState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub(crate) fn agent_installed(agent_id: &str) -> bool {
+    agents::registry()
+        .get(agent_id)
+        .map(|a| a.is_installed())
+        .unwrap_or(false)
+}
+
 pub fn mcp_servers(app: &AppState) -> Vec<Value> {
     mcp_list(app)
 }
@@ -116,12 +123,24 @@ pub fn save_mcp_server(
             }
             app.notify_sync_dirty();
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
+            let mut sync_errs = vec![];
             for plan in app.plans() {
-                if targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
-                    let _ = sync_mcp_to_agent(app, &plan.agent_id);
+                if !agent_installed(&plan.agent_id)
+                    || !targets
+                        .get(&plan.agent_id)
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                if let Err(e) = sync_mcp_to_agent(app, &plan.agent_id) {
+                    sync_errs.push(format!("{}: {}", plan.agent_id, e));
                 }
             }
-            return format!("✓ 已更新 MCP「{}」", name);
+            return match sync_errs.first() {
+                Some(first) => format!("✓ 已更新 MCP「{}」（部分 Agent 同步失败: {}）", name, first),
+                None => format!("✓ 已更新 MCP「{}」", name),
+            };
         }
     }
     String::new()
@@ -146,12 +165,24 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     }
     app.notify_sync_dirty();
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
+    let mut sync_errs = vec![];
     for plan in app.plans() {
-        if targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
-            let _ = sync_mcp_to_agent(app, &plan.agent_id);
+        if !agent_installed(&plan.agent_id)
+            || !targets
+                .get(&plan.agent_id)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if let Err(e) = sync_mcp_to_agent(app, &plan.agent_id) {
+            sync_errs.push(format!("{}: {}", plan.agent_id, e));
         }
     }
-    format!("已删除 MCP「{}」", name)
+    match sync_errs.first() {
+        Some(first) => format!("已删除 MCP「{}」（部分 Agent 同步失败: {}）", name, first),
+        None => format!("已删除 MCP「{}」", name),
+    }
 }
 
 pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String {
@@ -290,11 +321,7 @@ pub fn sync_all_mcp(app: &AppState) -> String {
     let mut synced = 0;
     let mut errs = vec![];
     for plan in app.plans() {
-        let installed = agents::registry()
-            .get(&plan.agent_id)
-            .map(|a| a.is_installed())
-            .unwrap_or(false);
-        if !installed || enabled_mcp_for(app, &plan.agent_id).is_empty() {
+        if !agent_installed(&plan.agent_id) || enabled_mcp_for(app, &plan.agent_id).is_empty() {
             continue;
         }
         match sync_mcp_to_agent(app, &plan.agent_id) {
