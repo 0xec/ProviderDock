@@ -1,0 +1,163 @@
+//! Applying a remote payload: rollback backup, database swap, and skills /
+//! provider-plugin restore.
+
+use super::config::{ensure_device_id, SYNCED_SETTING_KEYS};
+use super::payload::{export_local_payload_with_dirs, CloudSyncPayload};
+use super::plugins::restore_provider_plugins;
+use super::skills_archive;
+use crate::state::AppState;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct ApplyingRemoteGuard<'a>(&'a AtomicBool);
+impl Drop for ApplyingRemoteGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn write_rollback_backup(rollback_path: &Path, payload: &CloudSyncPayload) -> Result<(), String> {
+    if let Some(parent) = rollback_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建本地回滚备份目录失败: {}", e))?;
+    }
+    let bytes =
+        serde_json::to_vec_pretty(payload).map_err(|e| format!("序列化本地回滚备份失败: {}", e))?;
+    let tmp =
+        rollback_path.with_file_name(format!(".rollback-{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, bytes).map_err(|e| format!("写入本地回滚临时文件失败: {}", e))?;
+    #[cfg(windows)]
+    if rollback_path.exists() {
+        let _ = fs::remove_file(rollback_path);
+    }
+    if let Err(e) = fs::rename(&tmp, rollback_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("保存本地回滚备份失败: {}", e));
+    }
+    Ok(())
+}
+
+pub fn apply_remote_payload(
+    app: &AppState,
+    payload: &CloudSyncPayload,
+) -> Result<Vec<String>, String> {
+    apply_remote_payload_with_dirs(
+        app,
+        payload,
+        &crate::paths::central_skills_dir(),
+        &crate::paths::providers_plugin_dir(),
+        &crate::paths::cloud_sync_rollback_path(),
+        true,
+    )
+}
+
+pub(crate) fn apply_remote_payload_with_dirs(
+    app: &AppState,
+    payload: &CloudSyncPayload,
+    central_skills_dir: &Path,
+    provider_plugins_dir: &Path,
+    rollback_path: &Path,
+    sync_external_configs: bool,
+) -> Result<Vec<String>, String> {
+    if payload.format_version != 1 {
+        return Err(format!("不支持的同步包版本: {}", payload.format_version));
+    }
+
+    app.cloud_sync.applying_remote.store(true, Ordering::SeqCst);
+    let _guard = ApplyingRemoteGuard(&app.cloud_sync.applying_remote);
+
+    let device_id = ensure_device_id(app);
+    let (local_snapshot, _) =
+        export_local_payload_with_dirs(app, &device_id, central_skills_dir, provider_plugins_dir)?;
+    write_rollback_backup(rollback_path, &local_snapshot)?;
+
+    let old_port = crate::ops::common::gateway_port(app);
+    let previous_claude_env = local_snapshot
+        .agent_plans
+        .iter()
+        .find(|p| p.agent_id == "claude")
+        .map(|p| p.env.clone())
+        .unwrap_or_default();
+    let mut prev_agents_with_mcp: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for m in &local_snapshot.mcp_servers {
+        if let Some(targets) = m.get("targets").and_then(|t| t.as_object()) {
+            for (ag_id, val) in targets {
+                if val.as_bool().unwrap_or(false) {
+                    prev_agents_with_mcp.insert(ag_id.clone());
+                }
+            }
+        }
+    }
+
+    {
+        let db = app.db.lock().map_err(|_| "内部数据库锁异常".to_string())?;
+        db.apply_cloud_sync_snapshot(
+            &payload.subscriptions,
+            &payload.agent_plans,
+            &payload.mcp_servers,
+            &payload.skills,
+            &payload.settings,
+            SYNCED_SETTING_KEYS,
+        )
+        .map_err(|e| format!("写入本地数据库失败: {}", e))?;
+    }
+
+    let mut warnings = skills_archive::restore_central_skills(
+        central_skills_dir,
+        &payload.skills_archive_gzip_base64,
+        &payload.skills,
+        sync_external_configs,
+    )?;
+    restore_provider_plugins(provider_plugins_dir, &payload.provider_plugins)?;
+
+    app.reload_from_db();
+
+    if sync_external_configs {
+        let new_port = crate::ops::common::gateway_port(app);
+        app.gateway.port.store(new_port, Ordering::SeqCst);
+        if app.gateway.is_running() && new_port != old_port {
+            app.gateway.stop();
+            app.gateway
+                .start(new_port, app.clone(), app.models_dev.clone());
+        }
+
+        let registry = crate::agents::registry();
+        for plan in app.plans() {
+            let installed = registry
+                .get(&plan.agent_id)
+                .map(|a| a.is_installed())
+                .unwrap_or(false);
+            if !installed {
+                continue;
+            }
+            if !plan.enabled {
+                continue;
+            }
+            if plan.agent_id == "claude" {
+                if let Err(e) =
+                    crate::agents::claude_code::write_custom_env(&previous_claude_env, &plan.env)
+                {
+                    warnings.push(format!("刷新 claude ENV 失败: {}", e));
+                }
+            }
+            if let Err(e) = crate::ops::common::setup_copy(app, &plan.agent_id, &plan) {
+                warnings.push(format!("刷新 {} 配置失败: {}", plan.agent_id, e));
+            }
+            let mcp_res = if prev_agents_with_mcp.contains(&plan.agent_id) {
+                crate::ops::mcp::sync_mcp_to_agent(app, &plan.agent_id)
+            } else {
+                crate::ops::mcp::sync_enabled_mcp_if_any(app, &plan.agent_id)
+            };
+            if let Err(e) = mcp_res {
+                warnings.push(format!("刷新 {} MCP 失败: {}", plan.agent_id, e));
+            }
+        }
+    }
+
+    app.emit_subscriptions_updated();
+    app.emit_theme_changed();
+    app.emit_cloud_sync_updated();
+
+    Ok(warnings)
+}
