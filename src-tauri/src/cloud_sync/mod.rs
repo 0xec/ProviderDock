@@ -335,6 +335,12 @@ fn now_display_time() -> String {
     chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string()
 }
 
+fn normalize_agent_plan_for_sync(mut plan: AgentConfigPlan) -> AgentConfigPlan {
+    // 各设备上的 Agent 本地启用开关不同步，导出与哈希计算时统一归零。
+    plan.enabled = false;
+    plan
+}
+
 fn normalize_subscription_for_sync(mut s: SubscriptionAccount) -> SubscriptionAccount {
     s.windows.clear();
     s.balance_text.clear();
@@ -352,10 +358,16 @@ fn normalize_skill_row_for_sync(mut row: Value) -> Value {
 }
 
 pub fn compute_payload_content_sha256(payload: &CloudSyncPayload) -> String {
+    let normalized_plans: Vec<AgentConfigPlan> = payload
+        .agent_plans
+        .iter()
+        .cloned()
+        .map(normalize_agent_plan_for_sync)
+        .collect();
     let canonical = json!({
         "formatVersion": payload.format_version,
         "subscriptions": payload.subscriptions,
-        "agentPlans": payload.agent_plans,
+        "agentPlans": normalized_plans,
         "mcpServers": payload.mcp_servers,
         "skills": payload.skills,
         "settings": payload.settings,
@@ -476,7 +488,7 @@ pub(crate) fn export_local_payload_with_dirs(
     central_skills_dir: &Path,
     provider_plugins_dir: &Path,
 ) -> Result<(CloudSyncPayload, String), String> {
-    let (subs_raw, mut plans, mut mcp_servers, mut skills_raw, all_settings) = {
+    let (subs_raw, plans_raw, mut mcp_servers, mut skills_raw, all_settings) = {
         let db = app
             .db
             .lock()
@@ -502,6 +514,10 @@ pub(crate) fn export_local_payload_with_dirs(
     let subscriptions: Vec<SubscriptionAccount> = subs_raw
         .into_iter()
         .map(normalize_subscription_for_sync)
+        .collect();
+    let mut plans: Vec<AgentConfigPlan> = plans_raw
+        .into_iter()
+        .map(normalize_agent_plan_for_sync)
         .collect();
     plans.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
     mcp_servers.sort_by(|a, b| {
@@ -615,12 +631,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
         .find(|p| p.agent_id == "claude")
         .map(|p| p.env.clone())
         .unwrap_or_default();
-    let prev_enabled_agents: std::collections::HashSet<String> = local_snapshot
-        .agent_plans
-        .iter()
-        .filter(|p| p.enabled)
-        .map(|p| p.agent_id.clone())
-        .collect();
     let mut prev_agents_with_mcp: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     for m in &local_snapshot.mcp_servers {
@@ -678,11 +688,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
                 continue;
             }
             if !plan.enabled {
-                if prev_enabled_agents.contains(&plan.agent_id) {
-                    if let Err(e) = crate::agents::restore(&plan.agent_id) {
-                        warnings.push(format!("还原 {} 配置失败: {}", plan.agent_id, e));
-                    }
-                }
                 continue;
             }
             if plan.agent_id == "claude" {
@@ -1158,6 +1163,19 @@ mod tests {
         let (_, sha2) =
             export_local_payload_with_dirs(&src_app, "dev-a", &src_skills, &src_plugins).unwrap();
         assert_eq!(sha1, sha2, "content hash must be deterministic");
+        assert!(
+            payload.agent_plans.iter().all(|p| !p.enabled),
+            "exported agent plans must not carry local enabled flags"
+        );
+        // 切换本地 Agent 启用开关后，云端导出内容哈希保持不变（不触发重复上传）。
+        {
+            let mut toggled = src_app.find_plan("claude").unwrap();
+            toggled.enabled = false;
+            src_app.db.lock().unwrap().save_agent_plan(&toggled).unwrap();
+        }
+        let (_, sha_after_toggle) =
+            export_local_payload_with_dirs(&src_app, "dev-a", &src_skills, &src_plugins).unwrap();
+        assert_eq!(sha1, sha_after_toggle, "toggling local agent enabled state must not change sync hash");
         assert!(payload.subscriptions[0].windows.is_empty());
         assert!(payload.subscriptions[0].balance_text.is_empty());
         assert_eq!(payload.subscriptions[0].api_key, "sk-secret-value-123");
@@ -1178,13 +1196,27 @@ mod tests {
         let decoded: CloudSyncPayload =
             crypto::decode_envelope(&loaded_bytes, Some("pass-123")).unwrap();
 
-        // Target device has its own cloudSyncConfig, launchAtLogin, and stale plugin
+        // Target device has its own cloudSyncConfig, launchAtLogin, agent enabled states, and stale plugin
         let dst_app = crate::state::AppInner::new_in_memory(vec![], vec![]);
         {
             let db = dst_app.db.lock().unwrap();
             db.set_setting("cloudSyncConfig", "{\"provider\":\"s3\"}").unwrap();
             db.set_setting("launchAtLogin", "false").unwrap();
+            let mut omp_local = AgentConfigPlan {
+                agent_id: "omp".into(),
+                enabled: true,
+                route_mode: "direct".into(),
+                gateway_port: 18080,
+                bindings: vec![],
+                default_binding: AgentBinding::default(),
+                env: BTreeMap::new(),
+            };
+            db.save_agent_plan(&omp_local).unwrap();
+            omp_local.agent_id = "claude".into();
+            omp_local.enabled = false;
+            db.save_agent_plan(&omp_local).unwrap();
         }
+        dst_app.reload_from_db();
         fs::create_dir_all(&dst_plugins).unwrap();
         fs::write(dst_plugins.join("stale.json"), "{}").unwrap();
 
@@ -1221,8 +1253,10 @@ mod tests {
         assert_eq!(subs[0].api_key, "sk-secret-value-123");
         assert_eq!(subs[0].models[0].display_name, "DeepSeek V3");
         let claude_plan = dst_app.find_plan("claude").unwrap();
-        assert!(claude_plan.enabled);
+        assert!(!claude_plan.enabled, "claude local disabled state must be preserved");
         assert_eq!(claude_plan.env.get("FOO").map(String::as_str), Some("bar"));
+        let omp_plan = dst_app.find_plan("omp").unwrap();
+        assert!(omp_plan.enabled, "omp local enabled state must be preserved");
         let db = dst_app.db.lock().unwrap();
         let mcps = db.load_mcp_servers().unwrap();
         assert_eq!(mcps.len(), 1);
@@ -1354,10 +1388,43 @@ mod tests {
 
         let (payload, _) =
             export_local_payload_with_dirs(&src_app, "dev-src", &src_skills, &src_plugins).unwrap();
+        assert!(payload.agent_plans.iter().all(|p| !p.enabled));
         let raw = crypto::encode_envelope(&payload, Some("harness-pass")).unwrap();
-        let decoded: CloudSyncPayload = crypto::decode_envelope(&raw, Some("harness-pass")).unwrap();
+        let mut decoded: CloudSyncPayload = crypto::decode_envelope(&raw, Some("harness-pass")).unwrap();
+        // 即使遇到旧版备份（其中携带 enabled = true），应用到本机时也必须保留本机开关状态。
+        for p in &mut decoded.agent_plans {
+            if p.agent_id == "codex" {
+                p.enabled = true;
+            } else if p.agent_id == "claude" {
+                p.enabled = false;
+            }
+        }
 
         let dst_app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+        {
+            let db = dst_app.db.lock().unwrap();
+            db.save_agent_plan(&AgentConfigPlan {
+                agent_id: "codex".into(),
+                enabled: false,
+                route_mode: "proxy".into(),
+                gateway_port: 18080,
+                bindings: vec![],
+                default_binding: AgentBinding::default(),
+                env: BTreeMap::new(),
+            })
+            .unwrap();
+            db.save_agent_plan(&AgentConfigPlan {
+                agent_id: "claude".into(),
+                enabled: true,
+                route_mode: "proxy".into(),
+                gateway_port: 18080,
+                bindings: vec![],
+                default_binding: AgentBinding::default(),
+                env: BTreeMap::new(),
+            })
+            .unwrap();
+        }
+        dst_app.reload_from_db();
         apply_remote_payload_with_dirs(
             &dst_app,
             &decoded,
@@ -1374,7 +1441,7 @@ mod tests {
             vec!["sub_b", "sub_a"]
         );
         let restored_codex = dst_app.find_plan("codex").unwrap();
-        assert!(restored_codex.enabled);
+        assert!(!restored_codex.enabled, "codex local disabled state must not be overwritten");
         assert_eq!(restored_codex.route_mode, "direct");
         assert_eq!(restored_codex.bindings, codex_bindings);
         assert_eq!(
@@ -1386,7 +1453,7 @@ mod tests {
         );
 
         let restored_claude = dst_app.find_plan("claude").unwrap();
-        assert!(!restored_claude.enabled);
+        assert!(restored_claude.enabled, "claude local enabled state must not be overwritten");
         assert_eq!(restored_claude.route_mode, "proxy");
         assert_eq!(
             restored_claude.env.get("ANTHROPIC_SMALL_FAST_MODEL").map(String::as_str),

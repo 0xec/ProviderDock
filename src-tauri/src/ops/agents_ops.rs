@@ -1,6 +1,6 @@
 //! Agent plan operations: enabling agents, route mode, env, model bindings.
 
-use super::common::{gateway_port, plan_ctx, save_plan, setup_copy};
+use super::common::{gateway_port, plan_ctx, save_plan, save_plan_local, setup_copy};
 use crate::agents;
 use crate::model::AgentBinding;
 use crate::state::AppState;
@@ -16,7 +16,7 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         plan.enabled = true;
         match setup_copy(app, agent_id, &plan) {
             Ok(_) => {
-                save_plan(app, &plan);
+                save_plan_local(app, &plan);
                 match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
                     Ok(()) => Ok(format!("✓ 已启用 {}（已备份原配置）", name)),
                     Err(e) => Ok(format!(
@@ -29,7 +29,7 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         }
     } else {
         plan.enabled = false;
-        save_plan(app, &plan);
+        save_plan_local(app, &plan);
         match agents::restore(agent_id) {
             Ok(_) => Ok(format!("↺ 已停用 {} 并还原原配置", name)),
             Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
@@ -290,7 +290,7 @@ pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, 
     let msg = agents::reset_to_factory_default(agent_id)?;
     if plan.enabled {
         plan.enabled = false;
-        save_plan(app, &plan);
+        save_plan_local(app, &plan);
     }
     Ok(format!("↺ {}", msg))
 }

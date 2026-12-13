@@ -1016,6 +1016,22 @@ impl Db {
             }
         }
 
+        // 保留本机每个 Agent 的启用/停用开关状态，不随云端快照覆盖。
+        let mut local_enabled: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+        {
+            let mut q = tx.prepare("SELECT agent_id, enabled FROM agent_plans")?;
+            let rows = q.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let en: i64 = row.get(1)?;
+                Ok((id, en != 0))
+            })?;
+            for r in rows {
+                let (id, en) = r?;
+                local_enabled.insert(id, en);
+            }
+        }
+
         tx.execute("DELETE FROM agent_plans", [])?;
         {
             let mut stmt = tx.prepare(
@@ -1028,9 +1044,10 @@ impl Db {
                 seen_agents.insert(p.agent_id.clone());
                 let bindings = serde_json::to_string(&p.bindings).unwrap_or_else(|_| "[]".into());
                 let env = serde_json::to_string(&p.env).unwrap_or_else(|_| "{}".into());
+                let keep_enabled = local_enabled.get(&p.agent_id).copied().unwrap_or(false);
                 stmt.execute(params![
                     p.agent_id,
-                    if p.enabled { 1 } else { 0 },
+                    if keep_enabled { 1 } else { 0 },
                     p.route_mode,
                     bindings,
                     p.default_binding.sub_id,
@@ -1041,7 +1058,16 @@ impl Db {
             for ag in crate::agents::registry().all() {
                 let ag_id = ag.id();
                 if !seen_agents.contains(ag_id) {
-                    stmt.execute(params![ag_id, 0i64, "proxy", "[]", "", "", "{}"])?;
+                    let keep_enabled = local_enabled.get(ag_id).copied().unwrap_or(false);
+                    stmt.execute(params![
+                        ag_id,
+                        if keep_enabled { 1i64 } else { 0i64 },
+                        "proxy",
+                        "[]",
+                        "",
+                        "",
+                        "{}"
+                    ])?;
                 }
             }
         }
