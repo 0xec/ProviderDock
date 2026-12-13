@@ -212,9 +212,6 @@ impl Agent for ClaudeCodeAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        // Strip only ProviderDock-owned MCP entries from ~/.claude.json so newer
-        // Claude Code project history and foreign MCP servers are never clobbered.
-        remove_owned_mcp_entries("claude", "~/.claude.json", "mcpServers")?;
         let real = expand_home("~/.claude/settings.json");
         if backup_file_path("claude", &real).exists() {
             restore_backup("claude", "~/.claude/settings.json")
@@ -256,18 +253,5 @@ impl Agent for ClaudeCodeAgent {
     fn reset_to_factory_default(&self) -> Result<String, String> {
         remove_owned_mcp_entries("claude", "~/.claude.json", "mcpServers")?;
         reset_claude_code_in(&expand_home("~/.claude/settings.json"), &backups_dir())
-    }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "full",
-            note: "只读增量解析 ~/.claude/projects/**/*.jsonl（含子代理与流式去重）",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(
-            crate::usage_import::claude_code::ClaudeCodeUsageSource::default(),
-        ))
     }
 }

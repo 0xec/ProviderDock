@@ -591,8 +591,6 @@ impl Agent for PiAgent {
     fn restore(&self) -> Result<(), String> {
         let agent_dir = pi_agent_dir();
         let desktop_dir = pi_desktop_dir();
-        let mcp_path = agent_dir.join("mcp.json");
-        remove_owned_mcp_entries("pi", &mcp_path.to_string_lossy(), "mcpServers")?;
         let backup_root = backups_dir();
         restore_pi_files_at(&agent_dir, &desktop_dir, &backup_root)
     }
@@ -614,17 +612,6 @@ impl Agent for PiAgent {
 
     fn reset_to_factory_default(&self) -> Result<String, String> {
         reset_pi_in(&pi_agent_dir(), &pi_desktop_dir(), &backups_dir())
-    }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "full",
-            note: "只读增量解析 ~/.pi/agent/sessions/**/*.jsonl（含精确成本，Pi 与 Pi Desktop 共用）",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(crate::usage_import::pi::PiUsageSource::default()))
     }
 }
 

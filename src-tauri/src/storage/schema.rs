@@ -36,16 +36,6 @@ impl Db {
                 date TEXT, http_status INTEGER, error_body TEXT,
                 source TEXT NOT NULL DEFAULT 'gateway', ext_id TEXT, ts_ms INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS usage_import_cursors (
-                agent_id TEXT NOT NULL,
-                source_key TEXT NOT NULL,
-                file_size INTEGER NOT NULL DEFAULT 0,
-                mtime_ms INTEGER NOT NULL DEFAULT 0,
-                byte_offset INTEGER NOT NULL DEFAULT 0,
-                state_json TEXT NOT NULL DEFAULT '{}',
-                updated_at INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (agent_id, source_key)
-            );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
         // Best-effort column additions for older DBs.
@@ -103,6 +93,9 @@ impl Db {
              CREATE INDEX IF NOT EXISTS idx_usage_logs_ts ON usage_logs(ts_ms DESC, id DESC);
              CREATE INDEX IF NOT EXISTS idx_usage_logs_dedup ON usage_logs(agent, source, ts_ms);",
         )?;
+        // Drop rows that the removed local-log importer merged in: they duplicate
+        // proxied traffic and must not count toward usage stats.
+        let _ = c.execute("DELETE FROM usage_logs WHERE source = 'local'", []);
         self.backfill_usage_log_ts_ms()?;
         Ok(())
     }

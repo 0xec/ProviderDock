@@ -1,5 +1,5 @@
-//! MCP server management: registry CRUD in the DB plus syncing enabled
-//! servers into each enabled Agent's config.
+//! MCP server management: registry CRUD in the DB plus syncing selected
+//! servers into each Agent's config, independent of traffic proxying.
 
 use crate::agents;
 use crate::state::AppState;
@@ -31,10 +31,6 @@ pub(crate) fn enabled_mcp_for(app: &AppState, agent_id: &str) -> Vec<Value> {
 }
 
 pub(crate) fn sync_mcp_to_agent(app: &AppState, agent_id: &str) -> Result<(), String> {
-    let plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    if !plan.enabled {
-        return Ok(());
-    }
     agents::sync_mcp(agent_id, &enabled_mcp_for(app, agent_id))
 }
 
@@ -121,7 +117,7 @@ pub fn save_mcp_server(
             app.notify_sync_dirty();
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
             for plan in app.plans() {
-                if plan.enabled && targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
+                if targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
                     let _ = sync_mcp_to_agent(app, &plan.agent_id);
                 }
             }
@@ -151,7 +147,7 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     app.notify_sync_dirty();
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
     for plan in app.plans() {
-        if plan.enabled && targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
+        if targets.get(&plan.agent_id).and_then(|v| v.as_bool()).unwrap_or(false) {
             let _ = sync_mcp_to_agent(app, &plan.agent_id);
         }
     }
@@ -183,24 +179,16 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let plan_enabled = app.find_plan(agent_id).map(|p| p.enabled).unwrap_or(false);
-        if plan_enabled {
-            match sync_mcp_to_agent(app, agent_id) {
-                Ok(_) => {
-                    return if next {
-                        format!("✓ 已启用 MCP「{}」并写入配置", name)
-                    } else {
-                        format!("已禁用 MCP「{}」并更新配置", name)
-                    }
-                }
-                Err(e) => return format!("⚠ MCP 同步失败: {}", e),
+        match sync_mcp_to_agent(app, agent_id) {
+            Ok(_) => {
+                return if next {
+                    format!("✓ 已启用 MCP「{}」并写入配置", name)
+                } else {
+                    format!("已禁用 MCP「{}」并更新配置", name)
+                };
             }
+            Err(e) => return format!("⚠ MCP 同步失败: {}", e),
         }
-        return if next {
-            format!("✓ 已勾选 MCP「{}」（启用 Agent 后写入配置）", name)
-        } else {
-            format!("已取消 MCP「{}」", name)
-        };
     }
     String::new()
 }
@@ -302,7 +290,11 @@ pub fn sync_all_mcp(app: &AppState) -> String {
     let mut synced = 0;
     let mut errs = vec![];
     for plan in app.plans() {
-        if !plan.enabled {
+        let installed = agents::registry()
+            .get(&plan.agent_id)
+            .map(|a| a.is_installed())
+            .unwrap_or(false);
+        if !installed || enabled_mcp_for(app, &plan.agent_id).is_empty() {
             continue;
         }
         match sync_mcp_to_agent(app, &plan.agent_id) {
@@ -318,7 +310,7 @@ pub fn sync_all_mcp(app: &AppState) -> String {
     if let Some(first) = errs.first() {
         format!("⚠ MCP 部分同步失败: {}", first)
     } else {
-        format!("✓ 已将 MCP 服务器同步写入 {} 个已启用 Agent", synced)
+        format!("✓ 已将 MCP 服务器同步写入 {} 个 Agent", synced)
     }
 }
 

@@ -351,15 +351,4 @@ impl Agent for GrokBuildAgent {
     fn reset_to_factory_default(&self) -> Result<String, String> {
         reset_grok_build_in(&expand_home(config_path()), &backups_dir())
     }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "full",
-            note: "只读解析 ~/.grok/sessions/**/usage.json（按 Turn 与模型汇总，含精确成本）",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(crate::usage_import::grok_build::GrokBuildUsageSource::default()))
-    }
 }

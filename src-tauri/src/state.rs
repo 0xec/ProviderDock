@@ -6,7 +6,6 @@ use crate::providers::{self, Provider};
 use crate::storage::Db;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::Emitter;
 
@@ -24,7 +23,6 @@ pub struct AppInner {
     pub session_lock: Mutex<SessionModelLock>,
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
-    pub local_usage_syncing: AtomicBool,
     pub cloud_sync: Arc<crate::cloud_sync::CloudSyncRuntime>,
 }
 
@@ -65,7 +63,6 @@ impl AppInner {
             session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
-            local_usage_syncing: AtomicBool::new(false),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
         })
     }
@@ -83,7 +80,6 @@ impl AppInner {
             session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
-            local_usage_syncing: AtomicBool::new(false),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
         })
     }

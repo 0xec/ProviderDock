@@ -435,8 +435,6 @@ fn pi_agent_extension() {
         "pi.svg 图标应已注册加载"
     );
     assert_eq!(pi.default_ingress_protocol(), WireProtocol::OpenAiChat);
-    assert_eq!(pi.local_usage_capability().support, "full");
-    assert!(pi.local_usage_source().is_some());
 
     let desc = pi.descriptor();
     assert_eq!(desc.id, "pi");

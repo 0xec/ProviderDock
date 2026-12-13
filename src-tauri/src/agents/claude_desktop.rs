@@ -364,9 +364,6 @@ impl Agent for ClaudeDesktopAgent {
     fn restore(&self) -> Result<(), String> {
         let p_main = claude_desktop_dir(false).join("claude_desktop_config.json");
         let p_3p = claude_desktop_dir(true).join("claude_desktop_config.json");
-        let _ = remove_owned_mcp_entries("claude-desktop", &p_main.to_string_lossy(), "mcpServers");
-        let _ = remove_owned_mcp_entries("claude-desktop", &p_3p.to_string_lossy(), "mcpServers");
-        let _ = remove_owned_mcp_entries("claude-desktop_3p", &p_3p.to_string_lossy(), "mcpServers");
         for (key, path) in [
             ("claude-desktop_main", p_main),
             ("claude-desktop_main3p", p_3p),
@@ -467,19 +464,6 @@ impl Agent for ClaudeDesktopAgent {
             &claude_desktop_dir(true),
             &backups_dir(),
         )
-    }
-
-    fn local_usage_capability(&self) -> crate::agents::LocalUsageCapability {
-        crate::agents::LocalUsageCapability {
-            support: "partial",
-            note: "仅支持读取 Cowork / Local Agent Mode 本地会话；普通 Chat 对话因客户端不落盘 Token 记录，需开启本地路由模式统计",
-        }
-    }
-
-    fn local_usage_source(&self) -> Option<Box<dyn crate::usage_import::UsageSource>> {
-        Some(Box::new(
-            crate::usage_import::claude_desktop::ClaudeDesktopUsageSource::default(),
-        ))
     }
 }
 
