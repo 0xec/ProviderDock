@@ -75,7 +75,7 @@ impl Agent for AntigravityAgent {
                 .map(|s| {
                     s.input_modalities
                         .iter()
-                        .any(|m| m.eq_ignore_ascii_case("image"))
+                        .any(|m| canonical_input_modality(m) == Some("image"))
                 })
                 .unwrap_or(false);
             let display = match sub {

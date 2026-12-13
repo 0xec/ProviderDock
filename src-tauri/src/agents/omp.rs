@@ -10,6 +10,17 @@ use std::path::Path;
 
 pub struct OmpAgent;
 
+fn filter_omp_modalities(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = normalize_input_modalities(raw)
+        .into_iter()
+        .filter(|m| m == "text" || m == "image")
+        .collect();
+    if out.is_empty() {
+        out.push("text".to_string());
+    }
+    out
+}
+
 fn append_omp_model(
     lines: &mut Vec<String>,
     model_id: &str,
@@ -31,21 +42,20 @@ fn append_omp_model(
             "        maxTokens: {}",
             spec.max_output_tokens_k * 1000
         ));
-        let mods = if spec.input_modalities.is_empty() {
-            vec!["text".to_string()]
-        } else {
-            spec.input_modalities.clone()
-        };
+        let mods = filter_omp_modalities(&spec.input_modalities);
         lines.push(format!("        input: [{}]", mods.join(", ")));
-        let has_r = !spec.reasoning_levels.is_empty();
+        let norm_levels = normalize_reasoning_levels(&spec.reasoning_levels);
+        let efforts: Vec<String> = norm_levels
+            .iter()
+            .filter(|r| r.as_str() != "none")
+            .cloned()
+            .collect();
+        let has_r = !norm_levels.is_empty();
         lines.push(format!("        reasoning: {}", has_r));
-        if has_r {
+        if !efforts.is_empty() {
             lines.push("        thinking:".into());
             lines.push("          mode: effort".into());
-            lines.push(format!(
-                "          efforts: [{}]",
-                spec.reasoning_levels.join(", ")
-            ));
+            lines.push(format!("          efforts: [{}]", efforts.join(", ")));
             lines.push("        compat:".into());
             lines.push("          supportsReasoningEffort: true".into());
         }
@@ -255,7 +265,10 @@ impl Agent for OmpAgent {
                 lines.push("    models:".into());
                 for b in grouped.get(&sid).cloned().unwrap_or_default() {
                     let spec = ctx.find_spec(&sid, &b.model_id);
-                    append_omp_model(&mut lines, &b.model_id, &b.model_id, spec, "");
+                    let display_name = spec
+                        .map(|sp| sp.display_name_for_user())
+                        .unwrap_or(b.model_id.as_str());
+                    append_omp_model(&mut lines, &b.model_id, display_name, spec, "");
                 }
             }
         }

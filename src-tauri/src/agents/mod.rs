@@ -212,6 +212,10 @@ pub trait Agent: Send + Sync {
     // ---- Local config / MCP management ----
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String;
+    /// 生成与最终写入磁盘一致的完整主配置预览（对将 MCP 合并进同一主配置文件的 Agent 额外合并 `mcp_servers`）。
+    fn preview_config_with_mcp(&self, ctx: &PlanCtx<'_>, _mcp_servers: &[Value]) -> String {
+        self.preview_config(ctx)
+    }
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String>;
     fn restore(&self) -> Result<(), String>;
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String>;
@@ -422,10 +426,14 @@ pub fn agent_by_id(id: &str) -> Option<AgentDescriptor> {
     registry().get(id).map(|a| a.descriptor())
 }
 
-pub fn preview_config(agent_id: &str, ctx: &PlanCtx<'_>) -> String {
+pub fn preview_config_with_mcp(
+    agent_id: &str,
+    ctx: &PlanCtx<'_>,
+    mcp_servers: &[Value],
+) -> String {
     registry()
         .get(agent_id)
-        .map(|a| a.preview_config(ctx))
+        .map(|a| a.preview_config_with_mcp(ctx, mcp_servers))
         .unwrap_or_default()
 }
 

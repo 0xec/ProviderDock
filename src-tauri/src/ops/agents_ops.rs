@@ -266,7 +266,8 @@ pub fn preview_agent_config(app: &AppState, agent_id: &str) -> String {
     copy.gateway_port = gateway_port(app);
     let subs = app.subs();
     let ctx = plan_ctx(app, &copy, &subs);
-    agents::preview_config(agent_id, &ctx)
+    let mcp_servers = super::mcp::enabled_mcp_for(app, agent_id);
+    agents::preview_config_with_mcp(agent_id, &ctx, &mcp_servers)
 }
 
 pub fn sync_agent_config(app: &AppState, agent_id: &str) -> Result<String, String> {

@@ -92,9 +92,10 @@ impl Agent for OpenCodeAgent {
             .cloned()
             .unwrap_or_default();
 
+        let ordered = ctx.ordered();
         if plan.route_mode == "proxy" {
             let mut models = Map::new();
-            for b in &plan.bindings {
+            for b in &ordered {
                 let sub = ctx.find_sub(&b.sub_id);
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
                 let label = match sub {
@@ -120,7 +121,7 @@ impl Agent for OpenCodeAgent {
             providers.remove("providerdock");
             providers.remove(LEGACY_PROVIDER_KEY);
             let mut built: Vec<(String, Value)> = vec![];
-            for b in &plan.bindings {
+            for b in &ordered {
                 let sub = match ctx.find_sub(&b.sub_id) {
                     Some(s) => s,
                     None => continue,
@@ -139,13 +140,6 @@ impl Agent for OpenCodeAgent {
                             || (single_proto.is_none()
                                 && sub.protocol.to_lowercase().contains("anthropic")
                                 && !sub.protocol.to_lowercase().contains("openai"));
-                        let package = if is_responses {
-                            "@opencode/ai/providers/openai"
-                        } else if anth_only {
-                            "@opencode/ai/providers/anthropic"
-                        } else {
-                            "@opencode/ai/providers/openai-compatible"
-                        };
                         let sub_proto = if is_responses {
                             WireProtocol::OpenAiResponses
                         } else if anth_only {
@@ -153,7 +147,22 @@ impl Agent for OpenCodeAgent {
                         } else {
                             WireProtocol::OpenAiChat
                         };
-                        let resolved_url = crate::agents::endpoint_for_sub(sub, sub_proto);
+                        let resolved_url = if anth_only {
+                            crate::agents::anthropic_endpoint_for_sub(Some(sub))
+                        } else {
+                            crate::agents::endpoint_for_sub(sub, sub_proto)
+                        };
+                        let package = if is_responses {
+                            if resolved_url.to_ascii_lowercase().contains("api.openai.com") {
+                                "@opencode/ai/providers/openai/responses"
+                            } else {
+                                "@opencode/ai/providers/openai-compatible/responses"
+                            }
+                        } else if anth_only {
+                            "@opencode/ai/providers/anthropic"
+                        } else {
+                            "@opencode/ai/providers/openai-compatible"
+                        };
                         built.push((
                             sub.id.clone(),
                             json!({
@@ -169,7 +178,10 @@ impl Agent for OpenCodeAgent {
                     }
                 };
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, &b.model_id);
+                let display_name = spec
+                    .map(|sp| sp.display_name_for_user())
+                    .unwrap_or(b.model_id.as_str());
+                entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, display_name);
             }
             for (k, v) in built {
                 providers.insert(k, v);
@@ -188,6 +200,23 @@ impl Agent for OpenCodeAgent {
             );
         }
         json_pretty(&root)
+    }
+
+    fn preview_config_with_mcp(&self, ctx: &PlanCtx<'_>, mcp_servers: &[Value]) -> String {
+        let base = self.preview_config(ctx);
+        if mcp_servers.is_empty() {
+            return base;
+        }
+        let root: Value = serde_json::from_str(&base).unwrap_or_else(|_| json!({}));
+        let (merged, _) = merge_json_mcp_into_value_preserving(
+            "opencode",
+            &primary_path(),
+            root,
+            "mcp.servers",
+            mcp_servers,
+            true,
+        );
+        json_pretty(&merged)
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {

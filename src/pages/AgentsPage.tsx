@@ -157,7 +157,7 @@ export default function AgentsPage({
   const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
-  const [previewTab, setPreviewTab] = useState<"current" | "generated">("current");
+  const [previewTab, setPreviewTab] = useState<"current" | "generated">("generated");
   const [currentConfig, setCurrentConfig] = useState<CurrentConfigView | null>(null);
   const [generatedPreview, setGeneratedPreview] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -204,7 +204,7 @@ export default function AgentsPage({
   const openPreview = async () => {
     if (!agent) return;
     const targetId = agent.id;
-    setPreviewTab(agent.enabled ? "generated" : "current");
+    setPreviewTab("generated");
     setPreviewLoading(true);
     setShowPreview(true);
     try {
@@ -584,8 +584,8 @@ export default function AgentsPage({
               value={previewTab}
               onChange={(v) => setPreviewTab(v as "current" | "generated")}
               options={[
+                { label: enabled ? "当前写入配置" : "将写入的最终配置", value: "generated" },
                 { label: "当前磁盘文件", value: "current" },
-                { label: enabled ? "托管生成预览" : "启用后预览", value: "generated" },
               ]}
             />
             <Tooltip title={currentConfig?.path || agent?.configPath}>
