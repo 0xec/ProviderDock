@@ -1,6 +1,6 @@
 use crate::state::{AppInner, AppState};
 #[cfg(target_os = "macos")]
-use crate::state::subscriptions_model;
+use crate::snapshot::subscriptions_model;
 #[cfg(target_os = "macos")]
 use serde_json::{json, Value};
 
@@ -123,7 +123,7 @@ extern "C" fn on_widget_refresh_requested() {
                 {
                     continue;
                 }
-                let _ = crate::state::fetch_quota_for(&hub, &sub).await;
+                let _ = crate::ops::quota::fetch_quota_for(&hub, &sub).await;
             }
         });
     }

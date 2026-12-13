@@ -20,8 +20,10 @@ mod paths;
 mod protocol;
 mod providers;
 mod quota;
+mod quota_types;
 mod settings;
 mod skills;
+mod snapshot;
 mod state;
 mod storage;
 #[cfg(test)]
@@ -66,7 +68,7 @@ fn spawn_quota_refresh_loop(state: App) {
                     continue;
                 }
                 last_refreshed.insert(sub.id.clone(), std::time::Instant::now());
-                let _ = state::fetch_quota_for(&state, &sub).await;
+                let _ = ops::quota::fetch_quota_for(&state, &sub).await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }

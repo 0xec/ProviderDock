@@ -1,10 +1,11 @@
-//! Subscription account operations: CRUD and per-model capability editing,
-//! including the router-state mutations and persistence that used to live in
-//! `state`. `state` now owns only the container, accessors, quota refresh, and
-//! UI snapshots — the `state <-> ops` dependency cycle is gone.
+//! Subscription account operations: CRUD and per-model capability editing.
+//! All routing-state mutation goes through `AppState::with_routing_mut` /
+//! `edit_sub`; snapshot shaping lives in `crate::snapshot` and quota fetching
+//! in `ops::quota`.
 
 use super::common::{refresh_enabled_agent_configs, update_sub};
-use crate::model::{QuotaMode, SubscriptionAccount};
+use crate::model::{QuotaMode, SubscriptionAccount, WireProtocol};
+use crate::providers::Provider;
 use crate::state::AppState;
 
 #[allow(clippy::too_many_arguments)]
@@ -34,17 +35,13 @@ pub fn save_subscription(
     }
     let protocol_trimmed = protocol_str.trim();
     let protocol = if protocol_trimmed == "__default__" {
-        crate::state::resolve_protocol_label("", prov.as_deref())
+        resolve_protocol_label("", prov.as_deref())
     } else {
-        crate::state::resolve_protocol_label(protocol_trimmed, prov.as_deref())
+        resolve_protocol_label(protocol_trimmed, prov.as_deref())
     };
 
-    let (saved_sub, toast) = {
-        let mut r = match app.router.write() {
-            Ok(g) => g,
-            Err(_) => return (None, "⚠ 内部状态锁异常".into()),
-        };
-        match r.subs.iter_mut().find(|s| s.id == sub_id) {
+    let Some((saved_sub, toast)) =
+        app.with_routing_mut(|subs, _| match subs.iter_mut().find(|s| s.id == sub_id) {
             Some(s) => {
                 let prev_mode = s.quota_mode;
                 s.provider_id = provider_id.to_string();
@@ -127,10 +124,12 @@ pub fn save_subscription(
                     ..Default::default()
                 };
                 let toast = format!("✓ 已添加订阅「{}」", acc.name);
-                r.subs.push(acc.clone());
+                subs.push(acc.clone());
                 (acc, toast)
             }
-        }
+        })
+    else {
+        return (None, "⚠ 内部状态锁异常".into());
     };
 
     let mut final_toast = toast;
@@ -153,19 +152,61 @@ pub fn save_subscription(
     (Some(saved_sub.id), final_toast)
 }
 
-pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
-    let (name, ordered_ids) = {
-        let Ok(mut r) = app.router.write() else {
-            return Ok(String::new());
-        };
-        if from >= r.subs.len() || to >= r.subs.len() || from == to {
-            return Ok(String::new());
+/// Save an account, then query its quota immediately when it has a usable key.
+/// Returns the UI envelope (`id` plus toast text).
+#[allow(clippy::too_many_arguments)]
+pub async fn save_subscription_account(
+    app: &AppState,
+    sub_id: &str,
+    provider_id: &str,
+    name: &str,
+    endpoint: &str,
+    quota_endpoint: &str,
+    api_key: &str,
+    team_id: &str,
+    project_id: &str,
+    refresh_minutes: i32,
+    quota_mode: &str,
+    protocol: &str,
+    show_in_floating: bool,
+) -> serde_json::Value {
+    let (id, toast) = save_subscription(
+        app,
+        sub_id,
+        provider_id,
+        name,
+        endpoint,
+        quota_endpoint,
+        api_key,
+        team_id,
+        project_id,
+        refresh_minutes,
+        quota_mode,
+        protocol,
+        show_in_floating,
+    );
+    if let Some(new_id) = id.as_ref() {
+        if let Some(sub) = app.find_sub(new_id) {
+            if !sub.api_key.trim().is_empty() && sub.quota_mode != QuotaMode::None {
+                let _ = crate::ops::quota::fetch_quota_for(app, &sub).await;
+            }
         }
-        let moved = r.subs.remove(from);
+    }
+    serde_json::json!({"id": id, "toast": toast})
+}
+
+pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
+    let Some(Some((name, ordered_ids))) = app.with_routing_mut(|subs, _| {
+        if from >= subs.len() || to >= subs.len() || from == to {
+            return None;
+        }
+        let moved = subs.remove(from);
         let name = moved.name.clone();
-        r.subs.insert(to, moved);
-        let ids: Vec<String> = r.subs.iter().map(|s| s.id.clone()).collect();
-        (name, ids)
+        subs.insert(to, moved);
+        let ids: Vec<String> = subs.iter().map(|s| s.id.clone()).collect();
+        Some((name, ids))
+    }) else {
+        return Ok(String::new());
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription_order(&ordered_ids) {
@@ -179,15 +220,11 @@ pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<Strin
 }
 
 pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
-    let updated = {
-        let Ok(mut r) = app.router.write() else {
-            return String::new();
-        };
-        let Some(s) = r.subs.iter_mut().find(|s| s.id == sub_id) else {
-            return String::new();
-        };
+    let Some(updated) = app.edit_sub(sub_id, |s| {
         s.show_in_floating = !s.show_in_floating;
         s.clone()
+    }) else {
+        return String::new();
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.save_subscription(&updated) {
@@ -205,16 +242,11 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
 }
 
 pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
-    let (name, changed_plans) = {
-        let Ok(mut r) = app.router.write() else {
-            return String::new();
-        };
-        let Some(pos) = r.subs.iter().position(|s| s.id == sub_id) else {
-            return String::new();
-        };
-        let name = r.subs.remove(pos).name;
+    let Some(Some((name, changed_plans))) = app.with_routing_mut(|subs, plans| {
+        let pos = subs.iter().position(|s| s.id == sub_id)?;
+        let name = subs.remove(pos).name;
         let mut changed = vec![];
-        for plan in r.plans.iter_mut() {
+        for plan in plans.iter_mut() {
             let before = plan.bindings.len();
             plan.bindings.retain(|b| b.sub_id != sub_id);
             let mut dirty = plan.bindings.len() != before;
@@ -226,7 +258,9 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
                 changed.push(plan.clone());
             }
         }
-        (name, changed)
+        Some((name, changed))
+    }) else {
+        return String::new();
     };
     if let Ok(db) = app.db.lock() {
         if let Err(e) = db.delete_subscription(sub_id) {
@@ -255,7 +289,7 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
 /// Fetch the subscription's remote `/models` list and cache it for UI use.
 pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String, String> {
     let sub = app.find_sub(sub_id).ok_or("未知订阅")?;
-    let models = crate::state::fetch_remote_models(&sub).await?;
+    let models = super::remote_models::fetch_remote_models(&sub).await?;
     let count = models.len();
     if let Ok(mut cache) = app.fetched_models.lock() {
         cache.insert(sub_id.to_string(), models);
@@ -432,10 +466,10 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
         return String::new();
     }
     update_sub(app, &sub);
-    let changed_plans = {
-        let mut changed_out = vec![];
-        if let Ok(mut r) = app.router.write() {
-            for plan in r.plans.iter_mut() {
+    let changed_plans = app
+        .with_routing_mut(|_, plans| {
+            let mut changed_out = vec![];
+            for plan in plans.iter_mut() {
                 let mut changed = false;
                 plan.bindings.retain(|b| {
                     let hit = b.sub_id == sub_id && model_ids.contains(&b.model_id);
@@ -454,9 +488,9 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
                     changed_out.push(plan.clone());
                 }
             }
-        }
-        changed_out
-    };
+            changed_out
+        })
+        .unwrap_or_default();
     if let Ok(db) = app.db.lock() {
         for plan in &changed_plans {
             if let Err(e) = db.save_agent_plan(plan) {
@@ -485,3 +519,24 @@ pub fn remote_catalog_for_sub(app: &AppState, sub_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// ---------- subscription model/capability helpers ----------
+
+fn resolve_protocol_label(p: &str, prov: Option<&dyn Provider>) -> String {
+    let p = p.trim();
+    if p == "openai-completions" {
+        return WireProtocol::OpenAiChat.display_label().into();
+    }
+    if p == "openai-responses" {
+        return WireProtocol::OpenAiResponses.display_label().into();
+    }
+    if p == "anthropic-messages" {
+        return WireProtocol::Anthropic.display_label().into();
+    }
+    if !p.is_empty() {
+        return p.to_string();
+    }
+    match prov {
+        Some(prov) => prov.descriptor().supported_protocols.join(" / "),
+        None => WireProtocol::OpenAiChat.display_label().into(),
+    }
+}

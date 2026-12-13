@@ -1,5 +1,5 @@
 use super::App;
-use crate::{model, ops, state};
+use crate::ops;
 use serde_json::{json, Value};
 
 #[tauri::command]
@@ -19,9 +19,8 @@ pub(crate) async fn save_subscription_account(
     protocol: String,
     show_in_floating: Option<bool>,
 ) -> Result<Value, String> {
-    let hub = app.inner().clone();
-    let (id, toast) = ops::subscriptions::save_subscription(
-        &hub,
+    Ok(ops::subscriptions::save_subscription_account(
+        &app.inner().clone(),
         &sub_id,
         &provider_id,
         &name,
@@ -34,16 +33,8 @@ pub(crate) async fn save_subscription_account(
         &quota_mode,
         &protocol,
         show_in_floating.unwrap_or(true),
-    );
-    // Save & Query: an account with a key queries its quota immediately.
-    if let Some(new_id) = id.as_ref() {
-        if let Some(sub) = hub.find_sub(new_id) {
-            if !sub.api_key.trim().is_empty() && sub.quota_mode != model::QuotaMode::None {
-                let _ = state::fetch_quota_for(&hub, &sub).await;
-            }
-        }
-    }
-    Ok(json!({"id": id, "toast": toast}))
+    )
+    .await)
 }
 
 #[tauri::command]

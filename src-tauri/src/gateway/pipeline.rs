@@ -45,10 +45,7 @@ pub async fn handle_request(
     }
 
     let agent = agents::registry().get_or_default(&agent_id);
-    let (subs, plans) = match app.router.read() {
-        Ok(r) => (r.subs.clone(), r.plans.clone()),
-        Err(_) => (vec![], vec![]),
-    };
+    let (subs, plans) = app.routing_snapshot();
     let agent_plan = plans.iter().find(|p| p.agent_id == agent_id);
 
     // 2. Let the Agent intercept local endpoints (`/v1/models`, `/count_tokens`, etc.).
