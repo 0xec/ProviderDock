@@ -13,8 +13,15 @@ import {
   Typography,
   theme,
 } from "antd";
-import { DeleteOutlined, EditOutlined, PlusOutlined, MinusCircleOutlined } from "@ant-design/icons";
-import { useApp } from "../store";
+import {
+  CheckCircleOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  LoadingOutlined,
+  MinusCircleOutlined,
+  PlusOutlined,
+} from "@ant-design/icons";
+import { useApp, type McpTestState } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../Icon";
 import { toHex } from "../ui";
@@ -27,10 +34,40 @@ function isRemoteTransport(t: string) {
   return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("sse ") || s.startsWith("sse:");
 }
 
+function formatTestTooltip(state: McpTestState): string {
+  if (state.status === "testing") {
+    return "正在验证 MCP 服务…";
+  }
+  const serverInfo = [
+    state.serverName?.trim() || "",
+    state.serverVersion?.trim() ? `v${state.serverVersion.trim()}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (state.status === "ok") {
+    const ms = state.latencyMs != null ? `（${state.latencyMs}ms）` : "";
+    return `验证成功${ms}${serverInfo ? ` · ${serverInfo}` : ""}`;
+  }
+  const ms = state.latencyMs != null ? `（${state.latencyMs}ms）` : "";
+  return `验证失败${ms}：${state.message || "无法连接"}`;
+}
+
 export default function McpPage() {
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
-  const { settings, mcpServers, agents, run, reload, toast } = useApp();
+  const {
+    settings,
+    mcpServers,
+    agents,
+    run,
+    reload,
+    toast,
+    mcpTestStates,
+    testingAllMcp,
+    testMcp,
+    testAllMcp,
+    clearMcpTest,
+  } = useApp();
   const enabledAgents = agents.filter((a) => a.enabled);
   const surface = cardSurface(isDarkMode(settings), !!settings.highContrast, token);
   const [editing, setEditing] = useState<McpServer | null>(null);
@@ -119,6 +156,7 @@ export default function McpPage() {
         env = parsed;
       }
       const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "", headers, env);
+      if (editing?.id) clearMcpTest(editing.id);
       setOpen(false);
       toast(msg);
       await reload();
@@ -140,6 +178,15 @@ export default function McpPage() {
             集中维护本地命令或远程 MCP 服务器，可编辑、删除并同步至对应 Agent
           </Text>
         </Flex>
+        {mcpServers.length >= 2 && (
+          <Button
+            icon={<CheckCircleOutlined />}
+            loading={testingAllMcp}
+            onClick={() => void testAllMcp()}
+          >
+            验证所有MCP是否可用
+          </Button>
+        )}
         <Button onClick={() => run(() => api.scanMcp())}>扫描本地</Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openNew}>添加 MCP</Button>
       </Flex>
@@ -170,6 +217,7 @@ export default function McpPage() {
         >
           {mcpServers.map((m, idx) => {
             const remote = isRemoteTransport(m.transport);
+            const testState = mcpTestStates[m.id];
             return (
               <div
                 key={m.id}
@@ -181,6 +229,44 @@ export default function McpPage() {
                 <Flex vertical gap={6}>
                   <Flex align="center" justify="space-between" gap={12}>
                     <Flex align="center" gap={8} style={{ minWidth: 0, flex: 1 }}>
+                      {testState && (
+                        <Tooltip title={formatTestTooltip(testState)} mouseEnterDelay={0.15}>
+                          <span
+                            aria-label={formatTestTooltip(testState)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                              cursor: "default",
+                            }}
+                          >
+                            {testState.status === "testing" ? (
+                              <LoadingOutlined
+                                spin
+                                style={{ fontSize: 13, color: token.colorPrimary }}
+                              />
+                            ) : (
+                              <span
+                                style={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: "50%",
+                                  background:
+                                    testState.status === "ok"
+                                      ? token.colorSuccess
+                                      : token.colorError,
+                                  boxShadow: `0 0 0 3px ${
+                                    testState.status === "ok"
+                                      ? token.colorSuccessBg
+                                      : token.colorErrorBg
+                                  }`,
+                                }}
+                              />
+                            )}
+                          </span>
+                        </Tooltip>
+                      )}
                       <Text strong ellipsis style={{ fontSize: 14, lineHeight: "20px" }}>{m.name}</Text>
                       <span
                         style={{
@@ -207,6 +293,15 @@ export default function McpPage() {
                     </Flex>
 
                     <Space size={2} style={{ flexShrink: 0 }}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<CheckCircleOutlined />}
+                        loading={testState?.status === "testing"}
+                        onClick={() => void testMcp(m.id)}
+                      >
+                        测试
+                      </Button>
                       <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(m)}>
                         编辑
                       </Button>
@@ -215,7 +310,10 @@ export default function McpPage() {
                         okText="删除"
                         cancelText="取消"
                         okButtonProps={{ danger: true }}
-                        onConfirm={() => run(() => api.deleteMcp(m.id))}
+                        onConfirm={() => {
+                          clearMcpTest(m.id);
+                          return run(() => api.deleteMcp(m.id));
+                        }}
                       >
                         <Button type="text" size="small" danger icon={<DeleteOutlined />}>
                           删除

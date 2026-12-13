@@ -321,3 +321,20 @@ pub fn sync_all_mcp(app: &AppState) -> String {
         format!("✓ 已将 MCP 服务器同步写入 {} 个已启用 Agent", synced)
     }
 }
+
+pub async fn test_mcp_server(app: &AppState, mcp_id: &str) -> super::mcp_probe::McpTestResult {
+    // Copy entry synchronously before `.await` so DB lock is never held across async probes.
+    let entry = mcp_list(app)
+        .into_iter()
+        .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(mcp_id));
+    match entry {
+        Some(item) => super::mcp_probe::probe_mcp_server(&item).await,
+        None => super::mcp_probe::McpTestResult {
+            ok: false,
+            message: "未找到该 MCP 服务器".into(),
+            server_name: None,
+            server_version: None,
+            latency_ms: 0,
+        },
+    }
+}

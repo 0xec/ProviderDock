@@ -10,6 +10,7 @@ pub mod cloud_sync;
 pub mod common;
 pub mod hooks;
 pub mod mcp;
+pub mod mcp_probe;
 pub mod settings;
 pub mod skills_ops;
 pub mod subscriptions;
