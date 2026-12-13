@@ -34,6 +34,7 @@ dirs = "5"
 
 raw-window-handle = "0.6"
 toml_edit = "0.25.21"
+yaml_serde = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"
