@@ -1,0 +1,440 @@
+//! Streaming decoder and encoder for this wire protocol.
+
+use crate::protocol::ir::*;
+use crate::protocol::{StreamDecoder, StreamEncoder};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+pub(super) struct OpenAiChatStreamDecoder {
+    fallback_model: String,
+    started: bool,
+    finished: bool,
+    next_index: usize,
+    active_thinking: Option<usize>,
+    active_text: Option<usize>,
+    active_tool: Option<usize>,
+    tool_indices: HashMap<i64, usize>,
+    closed_tools: std::collections::HashSet<usize>,
+    next_synthetic_tool_raw: i64,
+    stop_reason: StopReason,
+    usage: Usage,
+}
+
+impl OpenAiChatStreamDecoder {
+    pub(super) fn new(fallback_model: &str) -> Self {
+        Self {
+            fallback_model: fallback_model.to_string(),
+            started: false,
+            finished: false,
+            next_index: 0,
+            active_thinking: None,
+            active_text: None,
+            active_tool: None,
+            tool_indices: HashMap::new(),
+            closed_tools: std::collections::HashSet::new(),
+            next_synthetic_tool_raw: -1,
+            stop_reason: StopReason::EndTurn,
+            usage: Usage::default(),
+        }
+    }
+
+    fn close_thinking(&mut self, out: &mut Vec<CanonicalStreamEvent>) {
+        if let Some(idx) = self.active_thinking.take() {
+            out.push(CanonicalStreamEvent::ThinkingEnd { index: idx });
+        }
+    }
+
+    fn close_text(&mut self, out: &mut Vec<CanonicalStreamEvent>) {
+        if let Some(idx) = self.active_text.take() {
+            out.push(CanonicalStreamEvent::TextEnd { index: idx });
+        }
+    }
+}
+
+impl StreamDecoder for OpenAiChatStreamDecoder {
+    fn push_sse_event(
+        &mut self,
+        _event_name: Option<&str>,
+        data: &str,
+    ) -> Vec<CanonicalStreamEvent> {
+        let mut out = vec![];
+        let trimmed = data.trim();
+        if trimmed.is_empty() || trimmed == "[DONE]" {
+            return out;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            return out;
+        };
+
+        if !self.started {
+            self.started = true;
+            let id = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("msg_proxy")
+                .to_string();
+            let model = obj
+                .get("model")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&self.fallback_model)
+                .to_string();
+            out.push(CanonicalStreamEvent::MessageStart { id, model });
+        }
+
+        if let Some(u) = obj.get("usage") {
+            if u.is_object() {
+                self.usage.merge_json(u, None);
+                out.push(CanonicalStreamEvent::UsageUpdate(self.usage.clone()));
+            }
+        }
+
+        let Some(ch) = obj
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+        else {
+            return out;
+        };
+
+        let delta = ch.get("delta").unwrap_or(&Value::Null);
+        let reasoning = delta
+            .get("reasoning_content")
+            .and_then(|v| v.as_str())
+            .or_else(|| delta.get("reasoning").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if !reasoning.is_empty() {
+            let idx = match self.active_thinking {
+                Some(i) => i,
+                None => {
+                    let i = self.next_index;
+                    self.next_index += 1;
+                    self.active_thinking = Some(i);
+                    out.push(CanonicalStreamEvent::ThinkingStart { index: i });
+                    i
+                }
+            };
+            out.push(CanonicalStreamEvent::ThinkingDelta {
+                index: idx,
+                text: reasoning.to_string(),
+            });
+        }
+
+        let text = delta.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        if !text.is_empty() {
+            self.close_thinking(&mut out);
+            let idx = match self.active_text {
+                Some(i) => i,
+                None => {
+                    let i = self.next_index;
+                    self.next_index += 1;
+                    self.active_text = Some(i);
+                    out.push(CanonicalStreamEvent::TextStart { index: i });
+                    i
+                }
+            };
+            out.push(CanonicalStreamEvent::TextDelta {
+                index: idx,
+                text: text.to_string(),
+            });
+        }
+
+        if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            self.close_thinking(&mut out);
+            self.close_text(&mut out);
+            for tc in tcs {
+                let raw_idx = match tc.get("index").and_then(|v| v.as_i64()) {
+                    Some(idx) => idx,
+                    None => {
+                        // Some OpenAI-compatible streams omit `index` on subsequent tool calls.
+                        let has_new_id = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        if has_new_id || self.tool_indices.is_empty() {
+                            let syn = self.next_synthetic_tool_raw;
+                            self.next_synthetic_tool_raw -= 1;
+                            syn
+                        } else {
+                            self.next_synthetic_tool_raw + 1
+                        }
+                    }
+                };
+                let f = tc.get("function").unwrap_or(&Value::Null);
+                let blk = match self.tool_indices.get(&raw_idx) {
+                    Some(&i) => i,
+                    None => {
+                        if let Some(prev) = self.active_tool.take() {
+                            if self.closed_tools.insert(prev) {
+                                out.push(CanonicalStreamEvent::ToolCallEnd { index: prev });
+                            }
+                        }
+                        let i = self.next_index;
+                        self.next_index += 1;
+                        self.tool_indices.insert(raw_idx, i);
+                        self.active_tool = Some(i);
+                        let id = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("call_{}", i));
+                        let name = f
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        out.push(CanonicalStreamEvent::ToolCallStart { index: i, id, name });
+                        i
+                    }
+                };
+                if let Some(args) = f.get("arguments").and_then(|v| v.as_str()) {
+                    if !args.is_empty() {
+                        out.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                            index: blk,
+                            partial_json: args.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(fr) = ch.get("finish_reason").and_then(|v| v.as_str()) {
+            self.stop_reason = match fr {
+                "tool_calls" | "function_call" => StopReason::ToolUse,
+                "length" => StopReason::MaxTokens,
+                "content_filter" => StopReason::ContentFilter,
+                "stop" => StopReason::EndTurn,
+                other => StopReason::Other(other.to_string()),
+            };
+        }
+
+        out
+    }
+
+    fn finish(&mut self) -> Vec<CanonicalStreamEvent> {
+        if self.finished || !self.started {
+            return vec![];
+        }
+        self.finished = true;
+        let mut out = vec![];
+        self.close_thinking(&mut out);
+        self.close_text(&mut out);
+        let mut tool_idxs: Vec<usize> = self.tool_indices.values().copied().collect();
+        tool_idxs.sort();
+        let has_tools = !tool_idxs.is_empty();
+        for idx in tool_idxs {
+            if self.closed_tools.insert(idx) {
+                out.push(CanonicalStreamEvent::ToolCallEnd { index: idx });
+            }
+        }
+        let stop_reason = match &self.stop_reason {
+            StopReason::EndTurn if has_tools => StopReason::ToolUse,
+            other => other.clone(),
+        };
+        out.push(CanonicalStreamEvent::MessageEnd {
+            stop_reason,
+            usage: Some(self.usage.clone()),
+        });
+        out
+    }
+}
+
+// ---------- Stream Encoder (CanonicalStreamEvent -> OpenAI Chat SSE) ----------
+
+pub(super) struct OpenAiChatStreamEncoder {
+    id: String,
+    model: String,
+    sent_role: bool,
+    finished: bool,
+    tool_slot_map: HashMap<usize, usize>,
+    tool_has_args: std::collections::HashSet<usize>,
+    next_tool_slot: usize,
+    last_usage: Option<Usage>,
+}
+
+impl OpenAiChatStreamEncoder {
+    pub(super) fn new(model: &str) -> Self {
+        Self {
+            id: format!(
+                "chatcmpl_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..16]
+            ),
+            model: model.to_string(),
+            sent_role: false,
+            finished: false,
+            tool_slot_map: HashMap::new(),
+            tool_has_args: std::collections::HashSet::new(),
+            next_tool_slot: 0,
+            last_usage: None,
+        }
+    }
+
+    fn sse_data(payload: Value) -> Vec<u8> {
+        format!("data: {}\n\n", payload).into_bytes()
+    }
+
+    fn chunk_with_delta(&mut self, delta: Value, finish_reason: Value) -> Vec<u8> {
+        let mut d = delta;
+        if !self.sent_role {
+            self.sent_role = true;
+            if let Some(obj) = d.as_object_mut() {
+                obj.insert("role".into(), json!("assistant"));
+            }
+        }
+        Self::sse_data(json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "model": self.model,
+            "choices": [{
+                "index": 0,
+                "delta": d,
+                "finish_reason": finish_reason,
+            }]
+        }))
+    }
+}
+
+impl StreamEncoder for OpenAiChatStreamEncoder {
+    fn encode_event(&mut self, event: &CanonicalStreamEvent) -> Vec<Vec<u8>> {
+        let mut out = vec![];
+        match event {
+            CanonicalStreamEvent::MessageStart { id, model } => {
+                if !id.is_empty() {
+                    self.id = id.clone();
+                }
+                if !model.is_empty() {
+                    self.model = model.clone();
+                }
+            }
+            CanonicalStreamEvent::ThinkingDelta { text, .. } => {
+                if !text.is_empty() {
+                    out.push(
+                        self.chunk_with_delta(json!({"reasoning_content": text}), Value::Null),
+                    );
+                }
+            }
+            CanonicalStreamEvent::TextDelta { text, .. } => {
+                if !text.is_empty() {
+                    out.push(self.chunk_with_delta(json!({"content": text}), Value::Null));
+                }
+            }
+            CanonicalStreamEvent::ToolCallStart { index, id, name } => {
+                let slot = *self.tool_slot_map.entry(*index).or_insert_with(|| {
+                    let s = self.next_tool_slot;
+                    self.next_tool_slot += 1;
+                    s
+                });
+                out.push(self.chunk_with_delta(
+                    json!({
+                        "tool_calls": [{
+                            "index": slot,
+                            "id": id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": ""
+                            }
+                        }]
+                    }),
+                    Value::Null,
+                ));
+            }
+            CanonicalStreamEvent::ToolCallArgsDelta {
+                index,
+                partial_json,
+            } => {
+                let slot = *self.tool_slot_map.entry(*index).or_insert_with(|| {
+                    let s = self.next_tool_slot;
+                    self.next_tool_slot += 1;
+                    s
+                });
+                if !partial_json.is_empty() {
+                    self.tool_has_args.insert(*index);
+                }
+                out.push(self.chunk_with_delta(
+                    json!({
+                        "tool_calls": [{
+                            "index": slot,
+                            "function": {
+                                "arguments": partial_json
+                            }
+                        }]
+                    }),
+                    Value::Null,
+                ));
+            }
+            CanonicalStreamEvent::ToolCallEnd { index } => {
+                if let Some(&slot) = self.tool_slot_map.get(index) {
+                    if !self.tool_has_args.contains(index) {
+                        self.tool_has_args.insert(*index);
+                        out.push(self.chunk_with_delta(
+                            json!({
+                                "tool_calls": [{
+                                    "index": slot,
+                                    "function": {
+                                        "arguments": "{}"
+                                    }
+                                }]
+                            }),
+                            Value::Null,
+                        ));
+                    }
+                }
+            }
+            CanonicalStreamEvent::UsageUpdate(u) => {
+                self.last_usage = Some(u.clone());
+            }
+            CanonicalStreamEvent::MessageEnd { stop_reason, usage } => {
+                if let Some(u) = usage {
+                    self.last_usage = Some(u.clone());
+                }
+                if !self.finished {
+                    self.finished = true;
+                    let fr = match stop_reason {
+                        StopReason::ToolUse => "tool_calls",
+                        StopReason::MaxTokens => "length",
+                        StopReason::ContentFilter => "content_filter",
+                        _ => "stop",
+                    };
+                    out.push(self.chunk_with_delta(json!({}), json!(fr)));
+                    if let Some(u) = &self.last_usage {
+                        let prompt = total_input_tokens(u);
+                        let mut u_json = json!({
+                            "prompt_tokens": prompt,
+                            "completion_tokens": u.output_tokens,
+                            "total_tokens": prompt + u.output_tokens,
+                        });
+                        if u.cache_read_tokens > 0 {
+                            u_json["prompt_tokens_details"] =
+                                json!({"cached_tokens": u.cache_read_tokens});
+                        }
+                        out.push(Self::sse_data(json!({
+                            "id": self.id,
+                            "object": "chat.completion.chunk",
+                            "model": self.model,
+                            "choices": [],
+                            "usage": u_json,
+                        })));
+                    }
+                    out.push(b"data: [DONE]\n\n".to_vec());
+                }
+            }
+            CanonicalStreamEvent::Error { message } => {
+                out.push(Self::sse_data(json!({"error": {"message": message}})));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn finish(&mut self) -> Vec<Vec<u8>> {
+        if self.finished {
+            return vec![];
+        }
+        self.encode_event(&CanonicalStreamEvent::MessageEnd {
+            stop_reason: StopReason::EndTurn,
+            usage: self.last_usage.clone(),
+        })
+    }
+}
