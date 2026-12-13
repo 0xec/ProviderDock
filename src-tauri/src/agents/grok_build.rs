@@ -271,6 +271,25 @@ impl Agent for GrokBuildAgent {
         build_grok_config(ctx).unwrap_or_default()
     }
 
+    fn preview_config_with_mcp(&self, ctx: &PlanCtx<'_>, mcp_servers: &[Value]) -> String {
+        let base = self.preview_config(ctx);
+        if mcp_servers.is_empty() {
+            return base;
+        }
+        crate::agents::config_io::merge_mcp_servers_into_toml(
+            "grok-build",
+            config_path(),
+            &base,
+            mcp_servers,
+            &[
+                (GROK_OLD_MCP_START, GROK_OLD_MCP_END),
+                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
+            ],
+        )
+        .map(|m| m.text)
+        .unwrap_or(base)
+    }
+
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let content = build_grok_config(ctx)?;
         atomic_write("grok-build", config_path(), &content)?;

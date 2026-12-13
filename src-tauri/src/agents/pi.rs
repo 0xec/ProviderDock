@@ -92,13 +92,10 @@ fn resolve_sub_protocol(sub: Option<&SubscriptionAccount>) -> WireProtocol {
 }
 
 fn filter_pi_modalities(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in raw {
-        let lower = item.trim().to_ascii_lowercase();
-        if (lower == "text" || lower == "image") && !out.contains(&lower) {
-            out.push(lower);
-        }
-    }
+    let mut out: Vec<String> = normalize_input_modalities(raw)
+        .into_iter()
+        .filter(|m| m == "text" || m == "image")
+        .collect();
     if out.is_empty() {
         out.push("text".to_string());
     }

@@ -18,7 +18,7 @@ pub fn mcp_servers(app: &AppState) -> Vec<Value> {
     mcp_list(app)
 }
 
-fn enabled_mcp_for(app: &AppState, agent_id: &str) -> Vec<Value> {
+pub(crate) fn enabled_mcp_for(app: &AppState, agent_id: &str) -> Vec<Value> {
     mcp_list(app)
         .into_iter()
         .filter(|m| {

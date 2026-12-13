@@ -267,6 +267,25 @@ impl Agent for CodexAgent {
         build_codex_config(ctx).unwrap_or_default()
     }
 
+    fn preview_config_with_mcp(&self, ctx: &PlanCtx<'_>, mcp_servers: &[Value]) -> String {
+        let base = self.preview_config(ctx);
+        if mcp_servers.is_empty() {
+            return base;
+        }
+        crate::agents::config_io::merge_mcp_servers_into_toml(
+            "codex",
+            "~/.codex/config.toml",
+            &base,
+            mcp_servers,
+            &[
+                (CODEX_OLD_MCP_START, CODEX_OLD_MCP_END),
+                (LEGACY_MCP_MARKER_START, LEGACY_MCP_MARKER_END),
+            ],
+        )
+        .map(|m| m.text)
+        .unwrap_or(base)
+    }
+
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let plan = ctx.plan;
         let tmpl = json!({
@@ -311,12 +330,9 @@ impl Agent for CodexAgent {
             m["base_instructions"] = json!(CODEX_DEFAULT_BASE_INSTRUCTIONS);
             let mut mods = vec![];
             if let Some(spec) = spec {
-                for md in &spec.input_modalities {
-                    let lower = md.trim().to_lowercase();
-                    if (lower == "text" || lower == "image" || lower == "audio")
-                        && !mods.contains(&lower)
-                    {
-                        mods.push(lower);
+                for md in normalize_input_modalities(&spec.input_modalities) {
+                    if md == "text" || md == "image" || md == "audio" {
+                        mods.push(md);
                     }
                 }
             }
