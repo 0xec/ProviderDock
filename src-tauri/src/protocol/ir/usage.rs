@@ -10,6 +10,7 @@ pub type VendorCostFn<'a> = &'a dyn Fn(&Value) -> Option<f64>;
 pub struct Usage {
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub reasoning_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_creation_tokens: i64,
     pub input_includes_cache: bool,
@@ -36,6 +37,18 @@ impl Usage {
             if o > 0 || self.output_tokens == 0 {
                 self.output_tokens = o;
             }
+        }
+        for key in ["completion_tokens_details", "output_tokens_details"] {
+            if let Some(v) = u
+                .get(key)
+                .and_then(|d| d.get("reasoning_tokens"))
+                .and_then(|v| v.as_i64())
+            {
+                self.reasoning_tokens = self.reasoning_tokens.max(v);
+            }
+        }
+        if let Some(v) = get_i("reasoning_tokens") {
+            self.reasoning_tokens = self.reasoning_tokens.max(v);
         }
 
         if has_prompt
@@ -93,6 +106,7 @@ impl Usage {
         if other.output_tokens > 0 {
             self.output_tokens = other.output_tokens;
         }
+        self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
         self.cache_read_tokens = self.cache_read_tokens.max(other.cache_read_tokens);
         self.cache_creation_tokens = self.cache_creation_tokens.max(other.cache_creation_tokens);
         if other.upstream_cost > 0.0 {
