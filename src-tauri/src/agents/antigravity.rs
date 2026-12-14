@@ -50,6 +50,10 @@ impl Agent for AntigravityAgent {
         WireProtocol::OpenAiChat
     }
 
+    fn intercept_background_probes(&self) -> bool {
+        true
+    }
+
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
         let plan = ctx.plan;
         let real = expand_home("~/.gemini/config/config.json");

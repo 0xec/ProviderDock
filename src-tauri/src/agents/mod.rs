@@ -277,6 +277,15 @@ pub trait Agent: Send + Sync {
             .filter(|v| !v.is_empty())
     }
 
+    /// 是否由网关把“无 tools/functions 的单轮小请求”判定为客户端后台探针，
+    /// 并改道到该 Agent 的默认绑定。
+    ///
+    /// 默认关闭；仅对已知会用列表内其他模型发起后台功能调用（标题生成、内部评审等）
+    /// 的 harness 开启。
+    fn intercept_background_probes(&self) -> bool {
+        false
+    }
+
     /// Handle agent-local gateway endpoints (like `/v1/models` or `/v1/messages/count_tokens`).
     fn handle_local_endpoint(
         &self,

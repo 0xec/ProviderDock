@@ -1597,3 +1597,17 @@ fn claude_desktop_restore_preserves_user_modified_same_name_entry() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn background_probe_interception_is_opt_in_for_claude_desktop_and_antigravity() {
+    let reg = agents::registry();
+    let enabled_ids: Vec<&str> = reg
+        .all()
+        .iter()
+        .filter(|a| a.intercept_background_probes())
+        .map(|a| a.id())
+        .collect();
+    assert_eq!(enabled_ids.len(), 2);
+    assert!(enabled_ids.contains(&"claude-desktop"));
+    assert!(enabled_ids.contains(&"antigravity"));
+}
