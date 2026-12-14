@@ -1,5 +1,4 @@
 use crate::gateway::Gateway;
-use crate::gateway::session_lock::SessionModelLock;
 use crate::model::*;
 use crate::modelsdev::ModelsDev;
 use crate::providers::{self, Provider};
@@ -19,8 +18,6 @@ pub struct AppInner {
     pub gateway: Arc<Gateway>,
     pub models_dev: Arc<ModelsDev>,
     router: RwLock<RouterState>,
-    /// 会话级模型锁定表（首见即锁定；同会话模型不符判定为后台征用，改道默认绑定）。
-    pub session_lock: Mutex<SessionModelLock>,
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub cloud_sync: Arc<crate::cloud_sync::CloudSyncRuntime>,
@@ -60,7 +57,6 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
-            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
@@ -77,7 +73,6 @@ impl AppInner {
             gateway,
             models_dev,
             router: RwLock::new(RouterState { subs, plans }),
-            session_lock: Mutex::new(SessionModelLock::default()),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
@@ -188,7 +183,7 @@ impl AppInner {
         self.cloud_sync.notify_dirty();
     }
 
-    /// 从数据库重新加载订阅与 Agent 方案到内存路由状态，并清空会话模型锁定缓存。
+    /// 从数据库重新加载订阅与 Agent 方案到内存路由状态。
     pub fn reload_from_db(&self) {
         let (subs, mut plans) = match self.db.lock() {
             Ok(db) => (
@@ -214,9 +209,6 @@ impl AppInner {
         if let Ok(mut r) = self.router.write() {
             r.subs = subs;
             r.plans = plans;
-        }
-        if let Ok(mut lock) = self.session_lock.lock() {
-            *lock = SessionModelLock::default();
         }
     }
 

@@ -33,94 +33,11 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
         cd.as_ref(),
         "claude-desktop",
         "claude-sonnet-4-5[1m]",
-        None,
-        None,
-        0,
     );
     assert!(route.found);
     assert_eq!(route.model_id, "deepseek-chat");
     assert_eq!(route.provider.unwrap().id(), "deepseek");
-    assert!(!route.session_redirected);
-}
-
-#[test]
-fn session_lock_redirects_background_model_to_locked_binding() {
-    use crate::gateway::session_lock::SessionModelLock;
-    let sub_a = SubscriptionAccount {
-        id: "sub_a".into(),
-        provider_id: "deepseek".into(),
-        name: "A".into(),
-        endpoint: "https://api.deepseek.com/v1".into(),
-        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
-        ..Default::default()
-    };
-    let sub_b = SubscriptionAccount {
-        id: "sub_b".into(),
-        provider_id: "glm".into(),
-        name: "B".into(),
-        endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
-        models: vec![ModelSpec::new("hy4-flash", 128, 8, &["text"], &[])],
-        ..Default::default()
-    };
-    let plan = AgentConfigPlan {
-        agent_id: "antigravity".into(),
-        enabled: true,
-        route_mode: "proxy".into(),
-        gateway_port: 18080,
-        bindings: vec![
-            AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
-            AgentBinding { sub_id: "sub_b".into(), model_id: "hy4-flash".into() },
-        ],
-        default_binding: AgentBinding { sub_id: "sub_a".into(), model_id: "model-a".into() },
-        env: Default::default(),
-    };
-    let ag = agents::registry().get("antigravity").unwrap();
-    let mut lock = SessionModelLock::default();
-
-    // 会话首条请求（主对话，model-a）：锁定 model-a。
-    let r1 = resolve_route(
-        &[sub_a.clone(), sub_b.clone()],
-        std::slice::from_ref(&plan),
-        ag.as_ref(),
-        "antigravity",
-        "model-a",
-        Some(&mut lock),
-        Some("ses_x"),
-        1000,
-    );
-    assert!(r1.found && !r1.session_redirected);
-    assert_eq!(r1.model_id, "model-a");
-
-    // 同会话第二条请求携带 hy4-flash（后台征用）：改道回锁定的 model-a。
-    let r2 = resolve_route(
-        &[sub_a.clone(), sub_b.clone()],
-        std::slice::from_ref(&plan),
-        ag.as_ref(),
-        "antigravity",
-        "hy4-flash",
-        Some(&mut lock),
-        Some("ses_x"),
-        1001,
-    );
-    assert!(r2.found && r2.session_redirected);
-    assert_eq!(r2.model_id, "model-a");
-    assert_eq!(r2.original_model, "hy4-flash");
-    assert_eq!(r2.sub.unwrap().id, "sub_a");
-
-    // 新会话（后台通道独立会话）首条 hy4-flash：正常按绑定解析，不改道。
-    let r3 = resolve_route(
-        &[sub_a, sub_b],
-        &[plan],
-        ag.as_ref(),
-        "antigravity",
-        "hy4-flash",
-        Some(&mut lock),
-        Some("ses_y"),
-        1002,
-    );
-    assert!(r3.found && !r3.session_redirected);
-    assert_eq!(r3.model_id, "hy4-flash");
-    assert_eq!(r3.sub.unwrap().id, "sub_b");
+    assert!(!route.probe_redirected);
 }
 
 
@@ -139,59 +56,90 @@ fn http_chunked_request_body_decoder_handles_multi_chunk() {
 // 4. End-to-End Local HTTP Gateway Integration Tests
 // =========================================================================
 
+async fn serve_single_mock_request(
+    mut sock: tokio::net::TcpStream,
+    response_status: &str,
+    content_type: &str,
+    response_body: &str,
+) -> (String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    let mut header_end = None;
+    let mut cl = 0usize;
+    loop {
+        let mut tmp = [0u8; 4096];
+        let n = sock.read(&mut tmp).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos);
+                let head = String::from_utf8_lossy(&buf[..pos]);
+                for l in head.split('\n') {
+                    if let Some(rest) = l.trim().to_lowercase().strip_prefix("content-length:") {
+                        cl = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        if let Some(pos) = header_end {
+            if buf.len() >= pos + 4 + cl {
+                break;
+            }
+        }
+    }
+    let pos = header_end.unwrap_or(0);
+    let req_head = String::from_utf8_lossy(&buf[..pos]).to_string();
+    let req_body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
+
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        response_status,
+        content_type,
+        response_body.len(),
+        response_body
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.shutdown().await;
+    (req_head, req_body)
+}
+
 async fn start_mock_upstream(
     response_status: &'static str,
     content_type: &'static str,
     response_body: String,
 ) -> (u16, tokio::sync::oneshot::Receiver<(String, String)>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = Vec::new();
-        let mut header_end = None;
-        let mut cl = 0usize;
-        loop {
-            let mut tmp = [0u8; 4096];
-            let n = sock.read(&mut tmp).await.unwrap();
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos);
-                    let head = String::from_utf8_lossy(&buf[..pos]);
-                    for l in head.split('\n') {
-                        if let Some(rest) = l.trim().to_lowercase().strip_prefix("content-length:")
-                        {
-                            cl = rest.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            if let Some(pos) = header_end {
-                if buf.len() >= pos + 4 + cl {
-                    break;
-                }
-            }
-        }
-        let pos = header_end.unwrap_or(0);
-        let req_head = String::from_utf8_lossy(&buf[..pos]).to_string();
-        let req_body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
-        let _ = tx.send((req_head, req_body));
+        let (sock, _) = listener.accept().await.unwrap();
+        let captured =
+            serve_single_mock_request(sock, response_status, content_type, &response_body).await;
+        let _ = tx.send(captured);
+    });
+    (port, rx)
+}
 
-        let resp = format!(
-            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response_status,
-            content_type,
-            response_body.len(),
-            response_body
-        );
-        let _ = sock.write_all(resp.as_bytes()).await;
-        let _ = sock.shutdown().await;
+async fn start_mock_upstream_multi(
+    expected_requests: usize,
+    response_status: &'static str,
+    content_type: &'static str,
+    response_body: String,
+) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(String, String)>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        for _ in 0..expected_requests {
+            let (sock, _) = listener.accept().await.unwrap();
+            let captured =
+                serve_single_mock_request(sock, response_status, content_type, &response_body)
+                    .await;
+            let _ = tx.send(captured);
+        }
     });
     (port, rx)
 }
@@ -717,5 +665,472 @@ async fn gateway_pi_route_chat_and_responses() {
         .filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("pi"))
         .collect();
     assert_eq!(pi_logs.len(), 2, "两条 /route/pi 请求都应落库: {:?}", logs);
+}
+
+#[tokio::test]
+async fn e2e_claude_desktop_same_session_model_switch_routes_and_records_new_model() {
+    let reply_a = json!({
+        "id": "msg_a",
+        "type": "message",
+        "role": "assistant",
+        "model": "qwen4-35b-a3b-fp8",
+        "content": [{"type": "text", "text": "from model A"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 10, "output_tokens": 4}
+    })
+    .to_string();
+    let reply_b = json!({
+        "id": "msg_b",
+        "type": "message",
+        "role": "assistant",
+        "model": "step-5",
+        "content": [{"type": "text", "text": "from model B"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 14, "output_tokens": 6}
+    })
+    .to_string();
+    let (port_a, rx_a) = start_mock_upstream("200 OK", "application/json", reply_a).await;
+    let (port_b, rx_b) = start_mock_upstream("200 OK", "application/json", reply_b).await;
+
+    let sub_a = SubscriptionAccount {
+        id: "sub_a".into(),
+        provider_id: "custom".into(),
+        name: "Sub A".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", port_a),
+        api_key: "sk-a".into(),
+        models: vec![ModelSpec::new("qwen4-35b-a3b-fp8", 200, 16, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_b".into(),
+        provider_id: "custom".into(),
+        name: "Sub B".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", port_b),
+        api_key: "sk-b".into(),
+        models: vec![ModelSpec::new("step-5", 200, 16, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_a".into(),
+                model_id: "qwen4-35b-a3b-fp8".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_b".into(),
+                model_id: "step-5".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_a".into(),
+            model_id: "qwen4-35b-a3b-fp8".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
+
+    // 第 1 轮：选择 index 0 (claude-sonnet-4-5 -> qwen4-35b-a3b-fp8)
+    let body1 = json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 128,
+        "messages": [{"role": "user", "content": "same first user prompt"}]
+    })
+    .to_string();
+    let req1 = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body1.len(),
+        body1
+    );
+    let resp1 = send_to_gateway_pipeline(app.clone(), req1.as_bytes()).await;
+    assert!(resp1.contains("from model A"));
+    let (_, up1) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_a)
+        .await
+        .expect("turn 1 should reach upstream A")
+        .unwrap();
+    let up1_json: Value = serde_json::from_str(&up1).unwrap();
+    assert_eq!(up1_json["model"], "qwen4-35b-a3b-fp8");
+
+    // 第 2 轮：同一会话（相同首条 user 消息，messages.len() == 3，无 tools 且 < 4KB），切到 index 1 (claude-opus-4-5 -> step-5)
+    let body2 = json!({
+        "model": "claude-opus-4-5",
+        "max_tokens": 128,
+        "messages": [
+            {"role": "user", "content": "same first user prompt"},
+            {"role": "assistant", "content": "from model A"},
+            {"role": "user", "content": "switch to model B"}
+        ]
+    })
+    .to_string();
+    let req2 = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body2.len(),
+        body2
+    );
+    let resp2 = send_to_gateway_pipeline(app.clone(), req2.as_bytes()).await;
+    assert!(resp2.contains("from model B"));
+    let (_, up2) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b)
+        .await
+        .expect("turn 2 should reach upstream B")
+        .unwrap();
+    let up2_json: Value = serde_json::from_str(&up2).unwrap();
+    assert_eq!(up2_json["model"], "step-5");
+
+    let logs = app.db.lock().unwrap().load_usage_logs(50).unwrap();
+    let models: Vec<&str> = logs
+        .iter()
+        .filter(|r| r.get("agent").and_then(|v| v.as_str()) == Some("claude-desktop"))
+        .filter_map(|r| r.get("model").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(models.len(), 2, "unexpected usage logs: {:?}", logs);
+    assert!(models.contains(&"qwen4-35b-a3b-fp8"));
+    assert!(models.contains(&"step-5"));
+}
+
+#[tokio::test]
+async fn e2e_claude_desktop_single_turn_toolless_probe_redirects_to_default() {
+    let default_reply = json!({
+        "id": "msg_def",
+        "type": "message",
+        "role": "assistant",
+        "model": "model-default",
+        "content": [{"type": "text", "text": "Title: Test"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 8, "output_tokens": 3}
+    })
+    .to_string();
+    let (up_port, up_rx) = start_mock_upstream("200 OK", "application/json", default_reply).await;
+
+    // index 2 (claude-haiku-4-5) 指向已关闭端口，若未改道至 default_binding 则请求失败。
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    let default_sub = SubscriptionAccount {
+        id: "sub_default".into(),
+        provider_id: "custom".into(),
+        name: "Default".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", up_port),
+        api_key: "sk-default".into(),
+        models: vec![ModelSpec::new("model-default", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let haiku_sub = SubscriptionAccount {
+        id: "sub_haiku".into(),
+        provider_id: "custom".into(),
+        name: "Haiku".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", closed_port),
+        api_key: "sk-haiku".into(),
+        models: vec![ModelSpec::new("model-haiku", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_default".into(),
+                model_id: "model-default".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_default".into(),
+                model_id: "model-default".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_haiku".into(),
+                model_id: "model-haiku".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_default".into(),
+            model_id: "model-default".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![default_sub, haiku_sub], vec![plan]);
+
+    let body = json!({
+        "model": "claude-haiku-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "Generate a concise title for this conversation."}]
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let resp_text = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp_text.starts_with("HTTP/1.1 200"));
+    let (_, up_body) = tokio::time::timeout(std::time::Duration::from_secs(5), up_rx)
+        .await
+        .expect("single-turn toolless probe should redirect to default_binding")
+        .unwrap();
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up_json["model"], "model-default");
+}
+
+#[tokio::test]
+async fn e2e_opencode_same_session_header_model_switch_is_not_locked() {
+    let reply_a = json!({
+        "id": "chat_oc_a",
+        "object": "chat.completion",
+        "model": "model-a",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "oc-A"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2}
+    })
+    .to_string();
+    let reply_b = json!({
+        "id": "chat_oc_b",
+        "object": "chat.completion",
+        "model": "model-b",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "oc-B"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 3}
+    })
+    .to_string();
+    let (port_a, rx_a) = start_mock_upstream("200 OK", "application/json", reply_a).await;
+    let (port_b, rx_b) = start_mock_upstream("200 OK", "application/json", reply_b).await;
+
+    let sub_a = SubscriptionAccount {
+        id: "sub_oc_a".into(),
+        provider_id: "custom".into(),
+        name: "OC A".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_a),
+        api_key: "sk-oc-a".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_oc_b".into(),
+        provider_id: "custom".into(),
+        name: "OC B".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_b),
+        api_key: "sk-oc-b".into(),
+        models: vec![ModelSpec::new("model-b", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_oc_a".into(),
+                model_id: "model-a".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_oc_b".into(),
+                model_id: "model-b".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_oc_a".into(),
+            model_id: "model-a".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
+
+    let tools = json!([{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]);
+    let body1 = json!({
+        "model": "model-a",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": tools
+    })
+    .to_string();
+    let req1 = format!(
+        "POST /route/opencode/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nX-OpenCode-Session: oc-ses-switch-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body1.len(),
+        body1
+    );
+    let resp1 = send_to_gateway_pipeline(app.clone(), req1.as_bytes()).await;
+    assert!(resp1.contains("oc-A"));
+    let (_, up1) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&up1).unwrap()["model"],
+        "model-a"
+    );
+
+    let body2 = json!({
+        "model": "model-b",
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "oc-A"},
+            {"role": "user", "content": "now use model-b"}
+        ],
+        "tools": tools
+    })
+    .to_string();
+    let req2 = format!(
+        "POST /route/opencode/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nX-OpenCode-Session: oc-ses-switch-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body2.len(),
+        body2
+    );
+    let resp2 = send_to_gateway_pipeline(app, req2.as_bytes()).await;
+    assert!(resp2.contains("oc-B"));
+    let (_, up2) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b)
+        .await
+        .expect("OpenCode same-session model switch must not be locked")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&up2).unwrap()["model"],
+        "model-b"
+    );
+}
+
+#[tokio::test]
+async fn e2e_antigravity_toolless_small_probe_redirects_to_default_while_model_switch_passes() {
+    let reply_a = json!({
+        "id": "chat_ag_a",
+        "object": "chat.completion",
+        "model": "model-a",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ag-A"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2}
+    })
+    .to_string();
+    let reply_b = json!({
+        "id": "chat_ag_b",
+        "object": "chat.completion",
+        "model": "model-b",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ag-B"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 3}
+    })
+    .to_string();
+    let (port_a, mut rx_a) =
+        start_mock_upstream_multi(2, "200 OK", "application/json", reply_a).await;
+    let (port_b, rx_b) = start_mock_upstream("200 OK", "application/json", reply_b).await;
+
+    let sub_a = SubscriptionAccount {
+        id: "sub_ag_a".into(),
+        provider_id: "custom".into(),
+        name: "AG A".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_a),
+        api_key: "sk-ag-a".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_ag_b".into(),
+        provider_id: "custom".into(),
+        name: "AG B".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_b),
+        api_key: "sk-ag-b".into(),
+        models: vec![ModelSpec::new("model-b", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_ag_a".into(),
+                model_id: "model-a".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_ag_b".into(),
+                model_id: "model-b".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_ag_a".into(),
+            model_id: "model-a".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
+
+    let tools = json!([{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]);
+
+    // 第 1 轮：主对话使用 model-a（带 tools）
+    let body1 = json!({
+        "model": "model-a",
+        "messages": [{"role": "user", "content": "same first message"}],
+        "tools": tools
+    })
+    .to_string();
+    let req1 = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body1.len(),
+        body1
+    );
+    let resp1 = send_to_gateway_pipeline(app.clone(), req1.as_bytes()).await;
+    assert!(resp1.contains("ag-A"));
+    let (_, up1) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_a.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&up1).unwrap()["model"],
+        "model-a"
+    );
+
+    // 第 2 轮：同会话切到 model-b（带 tools）-> 正常切换到 model-b
+    let body2 = json!({
+        "model": "model-b",
+        "messages": [
+            {"role": "user", "content": "same first message"},
+            {"role": "assistant", "content": "ag-A"},
+            {"role": "user", "content": "switch to model-b"}
+        ],
+        "tools": tools
+    })
+    .to_string();
+    let req2 = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body2.len(),
+        body2
+    );
+    let resp2 = send_to_gateway_pipeline(app.clone(), req2.as_bytes()).await;
+    assert!(resp2.contains("ag-B"));
+    let (_, up2) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b)
+        .await
+        .expect("Antigravity same-session model switch must pass")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&up2).unwrap()["model"],
+        "model-b"
+    );
+
+    // 第 3 轮：单轮无 tools、小请求、指定 model-b 的后台探针 -> 改道至 default_binding (model-a)
+    let body3 = json!({
+        "model": "model-b",
+        "messages": [{"role": "user", "content": "generate a title"}]
+    })
+    .to_string();
+    let req3 = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body3.len(),
+        body3
+    );
+    let resp3 = send_to_gateway_pipeline(app, req3.as_bytes()).await;
+    assert!(resp3.contains("ag-A"));
+    let (_, up3) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_a.recv())
+        .await
+        .expect("Antigravity toolless small probe should redirect to default_binding")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&up3).unwrap()["model"],
+        "model-a"
+    );
 }
 
