@@ -224,6 +224,10 @@ impl Agent for ClaudeDesktopAgent {
         WireProtocol::Anthropic
     }
 
+    fn intercept_background_probes(&self) -> bool {
+        true
+    }
+
     fn public_model_id(&self, index: usize, model_id: &str) -> String {
         if model_id.to_lowercase().starts_with("claude-") {
             return model_id.to_string();
