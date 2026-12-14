@@ -184,7 +184,8 @@ fn claude_desktop_config_backup_omits_owned_mcp_entries() {
         &cfg.to_string_lossy(),
         "mcpServers",
         &[json!({"name": "context7", "transport": "npx -y @upstash/context7-mcp", "env": {}})],
-        false,
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        None,
     )
     .unwrap();
 
@@ -381,9 +382,19 @@ fn mcp_env_is_written_and_scanned() {
         "transport": "cmd --flag",
         "env": {"A": "1"}
     })];
-    let claude = crate::agents::config_io::mcp_json_map(&servers, false);
+    let claude = crate::agents::config_io::render_json_mcp_map(
+        &servers,
+        crate::agents::config_io::JsonMcpFormat::Standard,
+        None,
+    )
+    .unwrap();
     assert_eq!(claude["local"]["env"]["A"], json!("1"));
-    let opencode = crate::agents::config_io::mcp_json_map(&servers, true);
+    let opencode = crate::agents::config_io::render_json_mcp_map(
+        &servers,
+        crate::agents::config_io::JsonMcpFormat::OpenCode,
+        None,
+    )
+    .unwrap();
     assert_eq!(opencode["local"]["environment"]["A"], json!("1"));
 
     let toml = "[mcp_servers.node_repl]\ncommand = \"node.exe\"\nargs = []\n\n[mcp_servers.node_repl.env]\nFOO = \"bar\"\n";
@@ -1257,6 +1268,332 @@ fn all_agents_preserve_exact_model_display_name() {
     let local_json: Value = serde_json::from_slice(&local_resp.body).unwrap();
     assert_eq!(local_json["data"][0]["display_name"], "qwen4 35b a3b");
     assert_eq!(local_json["data"][1]["display_name"], "glm-5.4");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn test_bridge_exe() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        std::path::PathBuf::from(r"C:\Program Files\ProviderDock\ProviderDock.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::PathBuf::from("/Applications/ProviderDock.app/Contents/MacOS/ProviderDock")
+    }
+}
+
+#[test]
+fn claude_desktop_mcp_bridges_remote_and_keeps_local_stdio() {
+    let exe = test_bridge_exe();
+    let servers = vec![
+        json!({
+            "name": "local-fs",
+            "transport": "npx -y @modelcontextprotocol/server-filesystem /tmp",
+            "env": { "FS_ROOT": "/tmp" }
+        }),
+        json!({
+            "name": "tavily",
+            "transport": "https://mcp.tavily.com/mcp/",
+            "headers": { "Authorization": "Bearer tvly-secret" }
+        }),
+    ];
+
+    let cd_map = agents::config_io::render_json_mcp_map(
+        &servers,
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&exe),
+    )
+    .unwrap();
+    // Local stdio: no redundant type/enabled, keeps command/args/env
+    assert_eq!(cd_map["local-fs"]["command"], json!("npx"));
+    assert_eq!(
+        cd_map["local-fs"]["args"],
+        json!(["-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+    );
+    assert_eq!(cd_map["local-fs"]["env"]["FS_ROOT"], json!("/tmp"));
+    assert!(cd_map["local-fs"].get("type").is_none());
+    assert!(cd_map["local-fs"].get("enabled").is_none());
+
+    // Remote URL: bridged to ProviderDock mcp-bridge with version marker and env-backed header
+    assert_eq!(
+        cd_map["tavily"]["command"],
+        json!(exe.to_string_lossy().to_string())
+    );
+    let args = cd_map["tavily"]["args"].as_array().unwrap();
+    assert_eq!(args[0], json!("mcp-bridge"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--providerdock-bridge-version" && w[1] == "1"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--url" && w[1] == "https://mcp.tavily.com/mcp/"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--header-env" && w[1] == "Authorization=MCP_HEADER_AUTHORIZATION"));
+    assert_eq!(
+        cd_map["tavily"]["env"]["MCP_HEADER_AUTHORIZATION"],
+        json!("Bearer tvly-secret")
+    );
+    assert!(cd_map["tavily"].get("type").is_none());
+    assert!(cd_map["tavily"].get("enabled").is_none());
+
+    // Standard & OpenCode keep native remote URL formats
+    let std_map = agents::config_io::render_json_mcp_map(
+        &servers,
+        agents::config_io::JsonMcpFormat::Standard,
+        None,
+    )
+    .unwrap();
+    assert_eq!(std_map["tavily"]["type"], json!("http"));
+    assert_eq!(std_map["tavily"]["url"], json!("https://mcp.tavily.com/mcp/"));
+    assert_eq!(
+        std_map["tavily"]["headers"]["Authorization"],
+        json!("Bearer tvly-secret")
+    );
+
+    let oc_map = agents::config_io::render_json_mcp_map(
+        &servers,
+        agents::config_io::JsonMcpFormat::OpenCode,
+        None,
+    )
+    .unwrap();
+    assert_eq!(oc_map["tavily"]["type"], json!("remote"));
+    assert_eq!(oc_map["tavily"]["url"], json!("https://mcp.tavily.com/mcp/"));
+}
+
+#[test]
+fn claude_desktop_bridge_scan_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("providerdock-cd-scan-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let cfg = dir.join("claude_desktop_config.json");
+    let exe = test_bridge_exe();
+    let servers = vec![
+        json!({
+            "name": "tavily",
+            "transport": "https://mcp.tavily.com/mcp/",
+            "headers": {
+                "Authorization": "Bearer tvly-123",
+                "X-Tenant": "acme"
+            }
+        }),
+        json!({
+            "name": "legacy-remote",
+            "transport": "sse https://mcp.legacy.dev/events",
+            "headers": { "X-Api-Key": "k-999" }
+        }),
+        json!({
+            "name": "local-tool",
+            "transport": "uvx mcp-server-git",
+            "env": { "GIT_DIR": "/repo" }
+        }),
+    ];
+
+    agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg.to_string_lossy(),
+        "mcpServers",
+        &servers,
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&exe),
+    )
+    .unwrap();
+
+    let scanned = agents::config_io::read_json_mcp(&cfg.to_string_lossy(), "mcpServers");
+    assert_eq!(scanned.len(), 3, "scanned={:?}", scanned);
+
+    let tavily = scanned.iter().find(|s| s["name"] == "tavily").unwrap();
+    assert_eq!(tavily["transport"], json!("https://mcp.tavily.com/mcp/"));
+    assert_eq!(tavily["headers"]["Authorization"], json!("Bearer tvly-123"));
+    assert_eq!(tavily["headers"]["X-Tenant"], json!("acme"));
+    assert_eq!(tavily["env"], json!({}));
+
+    let legacy = scanned
+        .iter()
+        .find(|s| s["name"] == "legacy-remote")
+        .unwrap();
+    assert_eq!(
+        legacy["transport"],
+        json!("sse https://mcp.legacy.dev/events")
+    );
+    assert_eq!(legacy["headers"]["X-Api-Key"], json!("k-999"));
+    assert_eq!(legacy["env"], json!({}));
+
+    let local = scanned.iter().find(|s| s["name"] == "local-tool").unwrap();
+    assert_eq!(local["transport"], json!("uvx mcp-server-git"));
+    assert_eq!(local["env"]["GIT_DIR"], json!("/repo"));
+    assert_eq!(local["headers"], json!({}));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_desktop_bridge_scan_requires_unique_marker() {
+    let dir = std::env::temp_dir().join(format!("providerdock-cd-marker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let cfg = dir.join("claude_desktop_config.json");
+    std::fs::write(
+        &cfg,
+        json!({
+            "mcpServers": {
+                "user-custom-bridge": {
+                    "command": "foo",
+                    "args": ["mcp-bridge", "--url", "https://user.example.com/mcp"],
+                    "env": { "TOKEN": "1" }
+                },
+                "broken-marked-bridge": {
+                    "command": "/Applications/ProviderDock.app/Contents/MacOS/ProviderDock",
+                    "args": [
+                        "mcp-bridge",
+                        "--providerdock-bridge-version",
+                        "1",
+                        "--url",
+                        "https://broken.example.com/mcp",
+                        "--header-env",
+                        "Authorization=MCP_HEADER_AUTHORIZATION"
+                    ],
+                    "env": {}
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let scanned = agents::config_io::read_json_mcp(&cfg.to_string_lossy(), "mcpServers");
+    // user-custom-bridge has no marker -> treated as regular local stdio command
+    assert_eq!(scanned.len(), 1, "scanned={:?}", scanned);
+    assert_eq!(scanned[0]["name"], json!("user-custom-bridge"));
+    assert_eq!(
+        scanned[0]["transport"],
+        json!("foo mcp-bridge --url https://user.example.com/mcp")
+    );
+    // broken-marked-bridge is skipped cleanly without creating incomplete remote entry
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_desktop_owned_manifest_separates_1p_and_3p() {
+    let dir =
+        std::env::temp_dir().join(format!("providerdock-cd-manifests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let exe = test_bridge_exe();
+    let cfg_1p = dir.join("Claude").join("claude_desktop_config.json");
+    let cfg_3p = dir.join("Claude-3p").join("claude_desktop_config.json");
+    std::fs::create_dir_all(cfg_1p.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(cfg_3p.parent().unwrap()).unwrap();
+    std::fs::write(&cfg_1p, "{}").unwrap();
+    std::fs::write(&cfg_3p, "{}").unwrap();
+
+    let m_1p = agents::config_io::mcp_owned_manifest_path("claude-desktop", &cfg_1p.to_string_lossy());
+    let m_3p = agents::config_io::mcp_owned_manifest_path("claude-desktop", &cfg_3p.to_string_lossy());
+    assert_ne!(m_1p, m_3p, "1p and 3p manifests must not collide");
+
+    agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg_1p.to_string_lossy(),
+        "mcpServers",
+        &[json!({"name": "srv-1p", "transport": "https://one.example.com/mcp", "headers": {}})],
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&exe),
+    )
+    .unwrap();
+    agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg_3p.to_string_lossy(),
+        "mcpServers",
+        &[json!({"name": "srv-3p", "transport": "https://three.example.com/mcp", "headers": {}})],
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&exe),
+    )
+    .unwrap();
+
+    // Removing owned entries from 1p must leave 3p untouched and vice versa
+    agents::config_io::remove_owned_mcp_entries(
+        "claude-desktop",
+        &cfg_1p.to_string_lossy(),
+        "mcpServers",
+    )
+    .unwrap();
+    let after_1p: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_1p).unwrap()).unwrap();
+    let after_3p: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_3p).unwrap()).unwrap();
+    assert!(after_1p["mcpServers"].get("srv-1p").is_none());
+    assert!(after_3p["mcpServers"].get("srv-3p").is_some());
+
+    // Legacy single-file manifest is NOT deleted when both 1p and 3p exist on disk
+    let legacy_path = crate::paths::backups_dir()
+        .join("claude-desktop")
+        .join("claude_desktop_config.json.mcp_owned.json");
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_path, r#"["legacy-srv"]"#).unwrap();
+    let p1 = crate::agents::claude_desktop::claude_desktop_config_path_for(false);
+    let p3 = crate::agents::claude_desktop::claude_desktop_config_path_for(true);
+    std::fs::create_dir_all(p1.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(p3.parent().unwrap()).unwrap();
+    std::fs::write(&p1, r#"{"mcpServers":{"legacy-srv":{"command":"x"}}}"#).unwrap();
+    std::fs::write(&p3, r#"{"mcpServers":{"legacy-srv":{"command":"y"}}}"#).unwrap();
+    let _ = agents::config_io::read_mcp_owned_entries("claude-desktop", &p1.to_string_lossy());
+    assert!(
+        legacy_path.is_file(),
+        "ambiguous legacy manifest must be preserved"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_desktop_restore_preserves_user_modified_same_name_entry() {
+    let dir =
+        std::env::temp_dir().join(format!("providerdock-cd-fingerprint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let exe = test_bridge_exe();
+    let cfg = dir.join("claude_desktop_config.json");
+    agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg.to_string_lossy(),
+        "mcpServers",
+        &[
+            json!({"name": "tavily", "transport": "https://mcp.tavily.com/mcp/", "headers": {}}),
+            json!({"name": "unmodified", "transport": "npx -y @upstash/context7-mcp", "env": {}}),
+        ],
+        agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&exe),
+    )
+    .unwrap();
+
+    // User manually modifies "tavily" on disk
+    let mut disk: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    disk["mcpServers"]["tavily"] = json!({"command": "my-custom-tavily", "args": ["--local"]});
+    std::fs::write(&cfg, serde_json::to_string_pretty(&disk).unwrap()).unwrap();
+
+    // Unchecking / removing via remove_owned_mcp_entries must preserve user-modified "tavily"
+    // while removing unmodified ProviderDock-owned "unmodified"
+    agents::config_io::remove_owned_mcp_entries(
+        "claude-desktop",
+        &cfg.to_string_lossy(),
+        "mcpServers",
+    )
+    .unwrap();
+
+    let after: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        after["mcpServers"]["tavily"],
+        json!({"command": "my-custom-tavily", "args": ["--local"]})
+    );
+    assert!(after["mcpServers"].get("unmodified").is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
