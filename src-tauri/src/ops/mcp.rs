@@ -253,6 +253,7 @@ pub fn scan_mcp(app: &AppState) -> String {
             }
             discovered += 1;
             let env = item.get("env").cloned().unwrap_or_else(|| json!({}));
+            let headers = item.get("headers").cloned().unwrap_or_else(|| json!({}));
             if let Some(map) = list.iter_mut().find(|m| {
                 m.get("name")
                     .and_then(|v| v.as_str())
@@ -279,6 +280,16 @@ pub fn scan_mcp(app: &AppState) -> String {
                     map["env"] = env.clone();
                     changed = true;
                 }
+                let headers_empty = map
+                    .get("headers")
+                    .and_then(|v| v.as_object())
+                    .map(|o| o.is_empty())
+                    .unwrap_or(true);
+                let has_headers = headers.as_object().map(|o| !o.is_empty()).unwrap_or(false);
+                if headers_empty && has_headers {
+                    map["headers"] = headers.clone();
+                    changed = true;
+                }
                 if changed {
                     if let Ok(db) = app.db.lock() {
                         let _ = db.save_mcp_server(map);
@@ -292,6 +303,7 @@ pub fn scan_mcp(app: &AppState) -> String {
                     "name": name,
                     "transport": transport,
                     "desc": format!("扫描自 {}", ag.display_name),
+                    "headers": headers,
                     "env": env,
                     "targets": { ag.id.clone(): enabled }
                 });
@@ -355,5 +367,130 @@ pub async fn test_mcp_server(app: &AppState, mcp_id: &str) -> super::mcp_probe::
             server_version: None,
             latency_ms: 0,
         },
+    }
+}
+
+fn exe_paths_equivalent(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| -> std::path::PathBuf {
+        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    };
+    let ca = norm(a);
+    let cb = norm(b);
+    #[cfg(windows)]
+    {
+        let sa = ca.to_string_lossy();
+        let sb = cb.to_string_lossy();
+        let sa = sa.strip_prefix(r"\\?\").unwrap_or(&sa).replace('/', "\\");
+        let sb = sb.strip_prefix(r"\\?\").unwrap_or(&sb).replace('/', "\\");
+        sa.eq_ignore_ascii_case(&sb)
+    }
+    #[cfg(not(windows))]
+    {
+        ca == cb
+    }
+}
+
+pub(crate) fn refresh_claude_desktop_bridge_at(
+    app: &AppState,
+    target: &std::path::Path,
+    current_exe: &std::path::Path,
+) -> Result<bool, String> {
+    use crate::agents::config_io::{
+        is_remote_mcp_transport, merge_json_mcp_and_write_preserving, read_jsonc_strict,
+        read_mcp_owned_entries, str_field, JsonMcpFormat,
+    };
+    use crate::agents::mcp_bridge_config::{
+        extract_bridge_marker_version, CURRENT_BRIDGE_VERSION,
+    };
+
+    // Strict DB-only pre-gate: zero file IO when Claude Desktop has no remote MCP enabled.
+    let servers = enabled_mcp_for(app, "claude-desktop");
+    let has_remote = servers
+        .iter()
+        .any(|m| is_remote_mcp_transport(&str_field(m, "transport")));
+    if !has_remote {
+        return Ok(false);
+    }
+
+    if !current_exe.is_absolute() {
+        return Err("ProviderDock 可执行文件路径不是绝对路径".into());
+    }
+    if !target.is_file() {
+        return Ok(false);
+    }
+
+    let root = match read_jsonc_strict(target) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::logger::warn("mcp.bridge", &e);
+            return Ok(false);
+        }
+    };
+    let Some(mcp_servers) = root.get("mcpServers").and_then(|v| v.as_object()) else {
+        return Ok(false);
+    };
+
+    let target_str = target.to_string_lossy();
+    let owned = read_mcp_owned_entries("claude-desktop", &target_str);
+    if owned.is_empty() {
+        return Ok(false);
+    }
+
+    let mut needs_refresh = false;
+    for owned_entry in owned {
+        let Some(entry) = mcp_servers.get(&owned_entry.name) else {
+            continue;
+        };
+        let Some(ver) = extract_bridge_marker_version(entry) else {
+            continue;
+        };
+        let cmd = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        if ver != CURRENT_BRIDGE_VERSION
+            || !exe_paths_equivalent(std::path::Path::new(cmd), current_exe)
+        {
+            needs_refresh = true;
+            break;
+        }
+    }
+
+    if !needs_refresh {
+        return Ok(false);
+    }
+
+    merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &target_str,
+        "mcpServers",
+        &servers,
+        JsonMcpFormat::ClaudeDesktopStdio,
+        Some(current_exe),
+    )?;
+    Ok(true)
+}
+
+pub fn refresh_claude_desktop_bridge_if_needed(app: &AppState) {
+    use crate::agents::config_io::{is_remote_mcp_transport, str_field};
+
+    // Strict DB-only pre-gate before any filesystem check or config IO.
+    let has_remote = enabled_mcp_for(app, "claude-desktop")
+        .iter()
+        .any(|m| is_remote_mcp_transport(&str_field(m, "transport")));
+    if !has_remote || !agent_installed("claude-desktop") {
+        return;
+    }
+
+    let current_exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            crate::logger::warn(
+                "mcp.bridge",
+                &format!("启动自愈获取可执行文件路径失败: {}", e),
+            );
+            return;
+        }
+    };
+    let target = crate::agents::claude_desktop::claude_desktop_mcp_config_path();
+    if let Err(e) = refresh_claude_desktop_bridge_at(app, &target, &current_exe) {
+        crate::logger::warn("mcp.bridge", &format!("启动自愈刷新失败: {}", e));
     }
 }

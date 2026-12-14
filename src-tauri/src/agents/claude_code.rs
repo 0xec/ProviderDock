@@ -243,7 +243,14 @@ impl Agent for ClaudeCodeAgent {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         // Preserving merge: ~/.claude.json holds lots of state the app itself
         // writes; only ProviderDock-owned mcpServers entries may be replaced.
-        merge_json_mcp_and_write_preserving("claude", "~/.claude.json", "mcpServers", servers, false)
+        merge_json_mcp_and_write_preserving(
+            "claude",
+            "~/.claude.json",
+            "mcpServers",
+            servers,
+            JsonMcpFormat::Standard,
+            None,
+        )
     }
 
     fn scan_mcp(&self) -> Vec<Value> {

@@ -74,6 +74,12 @@ fn spawn_quota_refresh_loop(state: App) {
     });
 }
 
+/// Headless `ProviderDock mcp-bridge` entrypoint. Must not initialize Tauri,
+/// GUI, or SQLite.
+pub fn run_mcp_bridge_cli(args: Vec<String>) -> i32 {
+    ops::mcp_bridge::run_cli(args)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logger::info("providerdock.app", "Application starting");
@@ -147,6 +153,12 @@ pub fn run() {
 
             // Background cloud sync periodic pull & debounced auto upload loops.
             cloud_sync::spawn_background_loops(state.clone());
+
+            // Refresh Claude Desktop mcp-bridge command path / version on startup when needed.
+            let bridge_state = state.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                ops::mcp::refresh_claude_desktop_bridge_if_needed(&bridge_state);
+            });
 
             // Background update check from GitHub releases.
             updater::spawn_check(app.handle().clone());
