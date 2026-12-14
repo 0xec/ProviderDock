@@ -1,11 +1,10 @@
 //! Ingress phase: route-prefix parsing, session identity, and route resolution
-//! (including session model locking and background-probe redirects).
+//! (including background-probe redirects for opt-in agents).
 
 use crate::agents::Agent;
 use crate::gateway::background_probe::{classify_probe, redirect_to_default_binding, ProbeKind};
 use crate::gateway::router::{resolve_route, RouteResolution};
 use crate::model::{AgentConfigPlan, SubscriptionAccount};
-use crate::state::AppState;
 use serde_json::Value;
 
 /// Split `/route/<agent_id>/<upstream_suffix>`; defaults to the `opencode` agent.
@@ -37,10 +36,9 @@ pub(super) fn session_seed(
         })
 }
 
-/// Resolve the route, applying the session model lock and probe redirects.
+/// Resolve the route and apply background-probe redirects for opt-in agents.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve(
-    app: &AppState,
     agent: &dyn Agent,
     agent_id: &str,
     subs: &[SubscriptionAccount],
@@ -49,38 +47,13 @@ pub(super) fn resolve(
     incoming_model: &str,
     req_json: &Value,
     body_len: usize,
-    seed: &str,
 ) -> RouteResolution {
-    // 每 512 次请求顺带过期清理，防止长期运行内存增长。
-    static REQ_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let req_no = REQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    // Mutex 中毒（其他线程 panic）时退回无锁定的原行为，绝不让网关因此拒绝服务。
-    // 锁只在同步段内持有，避免 guard 跨 await 导致 future 非 Send。
-    let mut route = {
-        let mut guard = app.session_lock.lock().ok();
-        if let Some(g) = guard.as_deref_mut() {
-            if req_no.is_multiple_of(512) {
-                g.prune(now_secs);
-            }
-            let _ = &g;
-        }
-        resolve_route(
-            subs,
-            plans,
-            agent,
-            agent_id,
-            incoming_model,
-            guard.as_deref_mut(),
-            Some(seed),
-            now_secs,
-        )
-    };
-    // 客户端后台通道识别（第二道防线，公共逻辑见 background_probe 模块）：
-    // 普通后台探针（无工具定义的小 body 请求）改道到该 Agent 的默认绑定；
+    let mut route = resolve_route(subs, plans, agent, agent_id, incoming_model);
+    if !agent.intercept_background_probes() {
+        return route;
+    }
+    // 客户端后台通道识别（公共逻辑见 background_probe 模块）：
+    // 普通后台探针（无工具定义的单轮小 body 请求）改道到该 Agent 的默认绑定；
     // 网关健康检查保留按请求模型解析出的路由，避免默认绑定上游拒绝探针。
     if let Some(kind) = classify_probe(req_json, body_len) {
         match kind {

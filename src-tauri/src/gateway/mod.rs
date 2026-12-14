@@ -3,7 +3,6 @@ pub mod http;
 pub mod pipeline;
 pub mod remote_image;
 pub mod router;
-pub mod session_lock;
 
 use crate::modelsdev::ModelsDev;
 use crate::state::AppState;

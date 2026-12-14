@@ -72,7 +72,6 @@ pub async fn handle_request(
         &req.body,
     );
     let route = ingress::resolve(
-        &app,
         agent.as_ref(),
         &agent_id,
         &subs,
@@ -81,7 +80,6 @@ pub async fn handle_request(
         &incoming_model,
         &req_json,
         req.body.len(),
-        &session_seed,
     );
 
     let model_id = if route.model_id.is_empty() {
@@ -259,8 +257,8 @@ fn log_forwarding(
     req_is_stream: bool,
     upstream_url: &str,
 ) {
-    let redirect_note = if route.session_redirected {
-        format!(" sessionRedirected={}->{}", route.original_model, model_id)
+    let redirect_note = if route.probe_redirected {
+        format!(" probeRedirected={}->{}", route.original_model, model_id)
     } else {
         String::new()
     };
