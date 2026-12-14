@@ -38,6 +38,14 @@ fn claude_desktop_dir(third_party: bool) -> PathBuf {
     base.join(if third_party { "Claude-3p" } else { "Claude" })
 }
 
+pub(crate) fn claude_desktop_config_path_for(third_party: bool) -> PathBuf {
+    claude_desktop_dir(third_party).join("claude_desktop_config.json")
+}
+
+pub(crate) fn claude_desktop_mcp_config_path() -> PathBuf {
+    claude_desktop_config_path_for(is_third_party_mode())
+}
+
 fn is_third_party_mode() -> bool {
     let main_cfg = claude_desktop_dir(false).join("claude_desktop_config.json");
     let p3p = claude_desktop_dir(true).join("claude_desktop_config.json");
@@ -410,26 +418,32 @@ impl Agent for ClaudeDesktopAgent {
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
-        let target = if is_third_party_mode() {
-            claude_desktop_dir(true).join("claude_desktop_config.json")
+        let target = claude_desktop_mcp_config_path();
+        let has_remote = servers
+            .iter()
+            .any(|m| is_remote_mcp_transport(&str_field(m, "transport")));
+        let bridge_exe = if has_remote {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("无法获取 ProviderDock 可执行文件路径: {}", e))?;
+            if !exe.is_absolute() {
+                return Err("ProviderDock 可执行文件路径不是绝对路径".into());
+            }
+            Some(exe)
         } else {
-            claude_desktop_dir(false).join("claude_desktop_config.json")
+            None
         };
         merge_json_mcp_and_write_preserving(
             "claude-desktop",
             &target.to_string_lossy(),
             "mcpServers",
             servers,
-            false,
+            JsonMcpFormat::ClaudeDesktopStdio,
+            bridge_exe.as_deref(),
         )
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        let target = if is_third_party_mode() {
-            claude_desktop_dir(true).join("claude_desktop_config.json")
-        } else {
-            claude_desktop_dir(false).join("claude_desktop_config.json")
-        };
+        let target = claude_desktop_mcp_config_path();
         read_json_mcp(&target.to_string_lossy(), "mcpServers")
     }
 

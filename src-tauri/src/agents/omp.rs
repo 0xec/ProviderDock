@@ -375,7 +375,14 @@ impl Agent for OmpAgent {
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         // Preserving merge: the omp app's own UI may add entries to this file.
-        merge_json_mcp_and_write_preserving("omp", "~/.omp/agent/mcp.json", "mcpServers", servers, false)
+        merge_json_mcp_and_write_preserving(
+            "omp",
+            "~/.omp/agent/mcp.json",
+            "mcpServers",
+            servers,
+            JsonMcpFormat::Standard,
+            None,
+        )
     }
 
     fn scan_mcp(&self) -> Vec<Value> {

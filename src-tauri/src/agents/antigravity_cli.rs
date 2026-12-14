@@ -412,7 +412,8 @@ impl Agent for AntigravityCliAgent {
             &format!("{}/config/mcp_config.json", GEMINI_DIR),
             "mcpServers",
             servers,
-            false,
+            JsonMcpFormat::Standard,
+            None,
         )
     }
 

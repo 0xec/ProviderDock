@@ -5,6 +5,7 @@ pub mod claude_desktop;
 pub mod codex;
 pub mod config_io;
 pub mod grok_build;
+pub mod mcp_bridge_config;
 pub mod omp;
 pub mod opencode;
 pub mod pi;

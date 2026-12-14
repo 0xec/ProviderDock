@@ -200,14 +200,17 @@ impl Agent for OpenCodeAgent {
             return base;
         }
         let root: Value = serde_json::from_str(&base).unwrap_or_else(|_| json!({}));
-        let (merged, _) = merge_json_mcp_into_value_preserving(
+        let Ok((merged, _)) = merge_json_mcp_into_value_preserving(
             "opencode",
             &primary_path(),
             root,
             "mcp.servers",
             mcp_servers,
-            true,
-        );
+            JsonMcpFormat::OpenCode,
+            None,
+        ) else {
+            return base;
+        };
         json_pretty(&merged)
     }
 
@@ -254,7 +257,14 @@ impl Agent for OpenCodeAgent {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         // OpenCode V2 reads MCP servers from mcp.servers; the flat V1 map is
         // only decoded as a legacy diagnostic. Preserve foreign entries.
-        merge_json_mcp_and_write_preserving("opencode", &primary_path(), "mcp.servers", servers, true)
+        merge_json_mcp_and_write_preserving(
+            "opencode",
+            &primary_path(),
+            "mcp.servers",
+            servers,
+            JsonMcpFormat::OpenCode,
+            None,
+        )
     }
 
     fn scan_mcp(&self) -> Vec<Value> {

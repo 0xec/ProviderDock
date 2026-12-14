@@ -597,7 +597,8 @@ impl Agent for PiAgent {
             &mcp_path.to_string_lossy(),
             "mcpServers",
             servers,
-            false,
+            JsonMcpFormat::Standard,
+            None,
         )
     }
 

@@ -165,7 +165,8 @@ impl Agent for AntigravityAgent {
             "~/.gemini/config/mcp_config.json",
             "mcpServers",
             servers,
-            false,
+            JsonMcpFormat::Standard,
+            None,
         )
     }
 

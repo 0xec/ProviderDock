@@ -10,6 +10,7 @@ pub mod cloud_sync;
 pub mod common;
 pub mod hooks;
 pub mod mcp;
+pub mod mcp_bridge;
 pub mod mcp_probe;
 pub mod quota;
 pub mod remote_models;
