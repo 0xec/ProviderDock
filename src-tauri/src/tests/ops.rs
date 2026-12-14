@@ -444,3 +444,189 @@ fn preview_agent_config_matches_written_file_with_mcp() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn claude_desktop_no_remote_mcp_skips_bridge_and_path_refresh() {
+    let dir = std::env::temp_dir().join(format!("providerdock-cd-no-remote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    {
+        let db = app.db.lock().unwrap();
+        // Local-only MCP enabled for claude-desktop
+        db.save_mcp_server(&json!({
+            "id": "mcp-local",
+            "name": "local-only",
+            "transport": "npx -y @upstash/context7-mcp",
+            "desc": "local",
+            "targets": { "claude-desktop": true },
+            "headers": {},
+            "env": {}
+        }))
+        .unwrap();
+        // Remote MCP enabled only for another agent, not claude-desktop
+        db.save_mcp_server(&json!({
+            "id": "mcp-other",
+            "name": "remote-other",
+            "transport": "https://mcp.example.com/mcp",
+            "desc": "other",
+            "targets": { "claude": true },
+            "headers": {},
+            "env": {}
+        }))
+        .unwrap();
+    }
+
+    // Even if target does not exist or contains invalid JSON, pre-gate must skip all config IO
+    let missing_target = dir.join("missing_claude_desktop_config.json");
+    let exe = dir.join("ProviderDock");
+    let refreshed_missing =
+        crate::ops::mcp::refresh_claude_desktop_bridge_at(&app, &missing_target, &exe).unwrap();
+    assert!(!refreshed_missing);
+    assert!(!missing_target.exists());
+
+    let corrupt_target = dir.join("corrupt_claude_desktop_config.json");
+    std::fs::write(&corrupt_target, "{ not valid json").unwrap();
+    let refreshed_corrupt =
+        crate::ops::mcp::refresh_claude_desktop_bridge_at(&app, &corrupt_target, &exe).unwrap();
+    assert!(!refreshed_corrupt);
+    assert_eq!(
+        std::fs::read_to_string(&corrupt_target).unwrap(),
+        "{ not valid json"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_desktop_path_refresh_handles_alias_and_version() {
+    let dir = std::env::temp_dir().join(format!("providerdock-cd-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let real_bin_dir = dir.join("real_bin");
+    std::fs::create_dir_all(&real_bin_dir).unwrap();
+    let real_exe = real_bin_dir.join("ProviderDock");
+    std::fs::write(&real_exe, b"bin").unwrap();
+
+    let cfg = dir.join("claude_desktop_config.json");
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    {
+        let db = app.db.lock().unwrap();
+        db.save_mcp_server(&json!({
+            "id": "mcp-tavily",
+            "name": "tavily",
+            "transport": "https://mcp.tavily.com/mcp/",
+            "desc": "tavily",
+            "targets": { "claude-desktop": true },
+            "headers": { "Authorization": "Bearer tvly-xyz" },
+            "env": {}
+        }))
+        .unwrap();
+    }
+
+    let servers = crate::ops::mcp::enabled_mcp_for(&app, "claude-desktop");
+    crate::agents::config_io::merge_json_mcp_and_write_preserving(
+        "claude-desktop",
+        &cfg.to_string_lossy(),
+        "mcpServers",
+        &servers,
+        crate::agents::config_io::JsonMcpFormat::ClaudeDesktopStdio,
+        Some(&real_exe),
+    )
+    .unwrap();
+
+    // 1. Same canonical path (including symlink alias on Unix) must NOT rewrite
+    #[cfg(unix)]
+    let alias_exe = {
+        let link_exe = dir.join("ProviderDock-link");
+        std::os::unix::fs::symlink(&real_exe, &link_exe).unwrap();
+        link_exe
+    };
+    #[cfg(not(unix))]
+    let alias_exe = real_exe.clone();
+
+    let before_text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(!crate::ops::mcp::refresh_claude_desktop_bridge_at(&app, &cfg, &alias_exe).unwrap());
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), before_text);
+
+    // 2. Moved executable path triggers rewrite to new exe path
+    let moved_exe = dir.join("MovedApp").join("ProviderDock");
+    std::fs::create_dir_all(moved_exe.parent().unwrap()).unwrap();
+    std::fs::write(&moved_exe, b"bin2").unwrap();
+    assert!(crate::ops::mcp::refresh_claude_desktop_bridge_at(&app, &cfg, &moved_exe).unwrap());
+    let updated: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        updated["mcpServers"]["tavily"]["command"],
+        json!(moved_exe.to_string_lossy().to_string())
+    );
+
+    // 3. Stale bridge version triggers rewrite back to current bridge version (1)
+    let mut stale = updated.clone();
+    stale["mcpServers"]["tavily"]["args"][2] = json!("99");
+    std::fs::write(&cfg, serde_json::to_string_pretty(&stale).unwrap()).unwrap();
+    assert!(crate::ops::mcp::refresh_claude_desktop_bridge_at(&app, &cfg, &moved_exe).unwrap());
+    let healed: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(healed["mcpServers"]["tavily"]["args"][2], json!("1"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_mcp_populates_and_backfills_remote_headers() {
+    let dir = std::env::temp_dir().join(format!("providerdock-scan-hdrs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let claude_cfg = dir.join(".claude.json");
+    std::fs::write(
+        &claude_cfg,
+        json!({
+            "mcpServers": {
+                "existing-empty": {
+                    "type": "http",
+                    "url": "https://a.example.com/mcp",
+                    "headers": { "Authorization": "Bearer backfilled" }
+                },
+                "brand-new": {
+                    "type": "http",
+                    "url": "https://b.example.com/mcp",
+                    "headers": { "X-Key": "new-secret" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    {
+        let db = app.db.lock().unwrap();
+        db.save_mcp_server(&json!({
+            "id": "mcp-existing",
+            "name": "existing-empty",
+            "transport": "https://a.example.com/mcp",
+            "desc": "",
+            "targets": {},
+            "headers": {},
+            "env": {}
+        }))
+        .unwrap();
+    }
+
+    let msg = crate::ops::mcp::scan_mcp(&app);
+    assert!(msg.contains("扫描完成"), "msg={}", msg);
+
+    let list = crate::ops::mcp::mcp_servers(&app);
+    let existing = list.iter().find(|m| m["name"] == "existing-empty").unwrap();
+    assert_eq!(existing["headers"]["Authorization"], json!("Bearer backfilled"));
+
+    let brand_new = list.iter().find(|m| m["name"] == "brand-new").unwrap();
+    assert_eq!(brand_new["headers"]["X-Key"], json!("new-secret"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
