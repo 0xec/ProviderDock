@@ -44,7 +44,10 @@ impl Relay<'_> {
         let mut encoder = incoming_codec.create_stream_encoder(self.model_id);
         let mut stream = resp.bytes_stream();
         let mut ttft_ms: i64 = -1;
+        let mut first_content_ms: i64 = -1;
         let mut chunk_count: usize = 0;
+        let mut content_event_count: usize = 0;
+        let mut has_reasoning_stream = false;
         let mut captured_usage = Usage::default();
         let mut client_disconnected = false;
         let mut stream_err: Option<String> = None;
@@ -68,6 +71,30 @@ impl Relay<'_> {
             }
             for (ev_name, data) in sse_parser.push_bytes(&chunk) {
                 for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                    match &canonical_ev {
+                        CanonicalStreamEvent::ThinkingDelta { text, .. } if !text.is_empty() => {
+                            has_reasoning_stream = true;
+                            content_event_count += 1;
+                            if first_content_ms < 0 {
+                                first_content_ms = self.start.elapsed().as_millis() as i64;
+                            }
+                        }
+                        CanonicalStreamEvent::TextDelta { text, .. } if !text.is_empty() => {
+                            content_event_count += 1;
+                            if first_content_ms < 0 {
+                                first_content_ms = self.start.elapsed().as_millis() as i64;
+                            }
+                        }
+                        CanonicalStreamEvent::ToolCallArgsDelta { partial_json, .. }
+                            if !partial_json.is_empty() =>
+                        {
+                            content_event_count += 1;
+                            if first_content_ms < 0 {
+                                first_content_ms = self.start.elapsed().as_millis() as i64;
+                            }
+                        }
+                        _ => {}
+                    }
                     capture_stream_usage(&canonical_ev, &mut captured_usage);
                     for frame in encoder.encode_event(&canonical_ev) {
                         if !write_chunk(socket, &frame).await {
@@ -144,6 +171,16 @@ impl Relay<'_> {
             Some(msg) => (502u16, true, msg),
             None => (status, false, String::new()),
         };
+        let effective_ttft = if first_content_ms >= 0 {
+            first_content_ms
+        } else {
+            ttft_ms
+        };
+        let effective_chunks = if content_event_count > 0 {
+            content_event_count
+        } else {
+            chunk_count
+        };
         super::usage::record_usage(
             self.app,
             self.models_dev,
@@ -154,9 +191,10 @@ impl Relay<'_> {
             log_status,
             log_is_err,
             self.start,
-            ttft_ms,
+            effective_ttft,
             true,
-            chunk_count,
+            effective_chunks,
+            has_reasoning_stream,
             log_err_body,
         );
     }
@@ -182,7 +220,9 @@ impl Relay<'_> {
         let mut stream = resp.bytes_stream();
         let mut acc = Vec::new();
         let mut ttft_ms: i64 = -1;
+        let mut first_content_ms: i64 = -1;
         let mut chunk_count: usize = 0;
+        let mut has_reasoning_stream = false;
         let mut client_disconnected = false;
         let mut stream_err: Option<String> = None;
         while let Some(chunk) = stream.next().await {
@@ -193,8 +233,17 @@ impl Relay<'_> {
                     break;
                 }
             };
+            let now_ms = self.start.elapsed().as_millis() as i64;
             if ttft_ms < 0 {
-                ttft_ms = self.start.elapsed().as_millis() as i64;
+                ttft_ms = now_ms;
+            }
+            if let Ok(text) = std::str::from_utf8(&chunk) {
+                if !has_reasoning_stream && chunk_has_reasoning_delta(text) {
+                    has_reasoning_stream = true;
+                }
+                if first_content_ms < 0 && chunk_has_content_delta(text) {
+                    first_content_ms = now_ms;
+                }
             }
             chunk_count += 1;
             acc.extend_from_slice(&chunk);
@@ -218,6 +267,11 @@ impl Relay<'_> {
             Some(msg) => (502u16, true, msg),
             None => (status, false, String::new()),
         };
+        let effective_ttft = if first_content_ms >= 0 {
+            first_content_ms
+        } else {
+            ttft_ms
+        };
         super::usage::record_usage(
             self.app,
             self.models_dev,
@@ -228,9 +282,10 @@ impl Relay<'_> {
             log_status,
             log_is_err,
             self.start,
-            ttft_ms,
+            effective_ttft,
             true,
             chunk_count,
+            has_reasoning_stream,
             log_err_body,
         );
     }
@@ -290,9 +345,31 @@ impl Relay<'_> {
             total_ms,
             false,
             0,
+            false,
             error_body,
         );
     }
+}
+
+fn chunk_has_reasoning_delta(text: &str) -> bool {
+    text.contains("\"thinking_delta\"")
+        || text.contains("reasoning_summary_text.delta")
+        || text.contains("reasoning_text.delta")
+        || (text.contains("\"reasoning_content\"")
+            && !text.contains("\"reasoning_content\":null")
+            && !text.contains("\"reasoning_content\": null")
+            && !text.contains("\"reasoning_content\":\"\"")
+            && !text.contains("\"reasoning_content\": \"\""))
+}
+
+fn chunk_has_content_delta(text: &str) -> bool {
+    chunk_has_reasoning_delta(text)
+        || text.contains("\"text_delta\"")
+        || text.contains("\"input_json_delta\"")
+        || text.contains("output_text.delta")
+        || text.contains("function_call_arguments.delta")
+        || (text.contains("\"delta\"")
+            && (text.contains("\"content\"") || text.contains("\"tool_calls\"")))
 }
 
 fn capture_stream_usage(ev: &CanonicalStreamEvent, acc: &mut Usage) {

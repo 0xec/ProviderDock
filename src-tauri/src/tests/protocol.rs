@@ -376,6 +376,7 @@ fn regression_protocol_translation_edge_cases() {
         usage: crate::protocol::ir::Usage {
             input_tokens: 1000,
             output_tokens: 50,
+            reasoning_tokens: 0,
             cache_read_tokens: 800,
             cache_creation_tokens: 0,
             input_includes_cache: true,
