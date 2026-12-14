@@ -228,3 +228,52 @@ async fn remote_probe_falls_back_to_legacy_sse_on_405() {
     assert_eq!(res.server_name.as_deref(), Some("legacy-sse"));
     assert_eq!(res.server_version.as_deref(), Some("3.1.0"));
 }
+
+#[test]
+fn sse_buffer_preserves_split_utf8_and_handles_crlf() {
+    use super::SseBuffer;
+
+    // 1. 3-byte & 4-byte UTF-8 split across chunks + CRLF split across chunk boundary
+    let mut sse = SseBuffer::default();
+    let payload = "event: message\r\ndata: {\"msg\":\"你好世界🚀\"}\r\n\r\n";
+    let raw = payload.as_bytes();
+    // Find positions inside multi-byte UTF-8 chars and between \r and \n
+    let cr_pos = raw.windows(2).position(|w| w == b"\r\n").unwrap();
+    let hello_pos = payload.find("好").unwrap() + 1;
+    let rocket_pos = payload.find("🚀").unwrap() + 2;
+
+    assert!(sse.push_bytes(&raw[..cr_pos + 1]).unwrap().is_empty());
+    assert!(sse
+        .push_bytes(&raw[cr_pos + 1..hello_pos])
+        .unwrap()
+        .is_empty());
+    assert!(sse
+        .push_bytes(&raw[hello_pos..rocket_pos])
+        .unwrap()
+        .is_empty());
+    let events = sse.push_bytes(&raw[rocket_pos..]).unwrap();
+    assert_eq!(
+        events,
+        vec![(
+            "message".to_string(),
+            "{\"msg\":\"你好世界🚀\"}".to_string()
+        )]
+    );
+
+    // 2. Standalone CR line endings + multi-line data + BOM
+    let mut sse_cr = SseBuffer::default();
+    let cr_payload = "\u{feff}: comment\rdata: line1\rdata:line2\r\r";
+    let events_cr = sse_cr.push_bytes(cr_payload.as_bytes()).unwrap();
+    assert_eq!(
+        events_cr,
+        vec![("message".to_string(), "line1\nline2".to_string())]
+    );
+
+    // 3. Size limit enforced for single line and multi-line event
+    let mut sse_small = SseBuffer::with_max_event_bytes(16);
+    assert!(sse_small.push_bytes(b"data: 12345678901234567").is_err());
+
+    let mut sse_multi = SseBuffer::with_max_event_bytes(12);
+    assert!(sse_multi.push_bytes(b"data: 123456\n").unwrap().is_empty());
+    assert!(sse_multi.push_bytes(b"data: 7890123\n").is_err());
+}

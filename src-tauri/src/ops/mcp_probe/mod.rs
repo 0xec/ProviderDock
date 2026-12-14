@@ -11,7 +11,9 @@ mod util;
 mod tests;
 
 use self::remote::probe_remote;
+pub(crate) use self::remote::SseBuffer;
 use self::stdio::probe_stdio;
+pub(crate) use self::util::compact_snippet;
 use crate::agents::config_io::{is_remote_mcp_transport, str_field};
 use serde::Serialize;
 use serde_json::Value;

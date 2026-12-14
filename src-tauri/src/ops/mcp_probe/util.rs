@@ -1,6 +1,6 @@
 //! Shared text helpers for probe diagnostics.
 
-pub(super) fn compact_snippet(s: &str) -> String {
+pub(crate) fn compact_snippet(s: &str) -> String {
     let single_line = s
         .lines()
         .map(str::trim)

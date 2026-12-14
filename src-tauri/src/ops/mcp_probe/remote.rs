@@ -32,49 +32,153 @@ fn build_custom_headers(entry: &Value) -> Result<HeaderMap, String> {
     Ok(map)
 }
 
-#[derive(Default)]
-struct SseBuffer {
-    raw: String,
+pub(crate) const DEFAULT_MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) struct SseBuffer {
+    buf: Vec<u8>,
+    pending_cr: bool,
+    first_line_done: bool,
     current_event: String,
     current_data: Vec<String>,
+    current_event_bytes: usize,
+    max_event_bytes: usize,
+}
+
+impl Default for SseBuffer {
+    fn default() -> Self {
+        Self::with_max_event_bytes(DEFAULT_MAX_SSE_EVENT_BYTES)
+    }
 }
 
 impl SseBuffer {
-    fn push_bytes(&mut self, bytes: &[u8]) -> Vec<(String, String)> {
-        let chunk = String::from_utf8_lossy(bytes);
-        self.raw.push_str(&chunk);
-        let mut events = Vec::new();
-        while let Some(pos) = self.raw.find('\n') {
-            let mut line = self.raw[..pos].to_string();
-            self.raw.drain(..=pos);
-            if line.ends_with('\r') {
-                line.pop();
-            }
-            if line.is_empty() {
-                if !self.current_data.is_empty() {
-                    let ev_name = if self.current_event.is_empty() {
-                        "message".to_string()
-                    } else {
-                        std::mem::take(&mut self.current_event)
-                    };
-                    let data = std::mem::take(&mut self.current_data).join("\n");
-                    events.push((ev_name, data));
-                } else {
-                    self.current_event.clear();
-                }
-                continue;
-            }
-            if line.starts_with(':') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("event:") {
-                self.current_event = rest.trim().to_string();
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                let d = rest.strip_prefix(' ').unwrap_or(rest);
-                self.current_data.push(d.to_string());
+    pub(crate) fn with_max_event_bytes(max_event_bytes: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            pending_cr: false,
+            first_line_done: false,
+            current_event: String::new(),
+            current_data: Vec::new(),
+            current_event_bytes: 0,
+            max_event_bytes,
+        }
+    }
+
+    fn process_line(
+        &mut self,
+        mut line: String,
+        events: &mut Vec<(String, String)>,
+    ) -> Result<(), String> {
+        if !self.first_line_done {
+            self.first_line_done = true;
+            if let Some(stripped) = line.strip_prefix('\u{feff}') {
+                line = stripped.to_string();
             }
         }
-        events
+        if line.is_empty() {
+            if !self.current_data.is_empty() {
+                let ev_name = if self.current_event.is_empty() {
+                    "message".to_string()
+                } else {
+                    std::mem::take(&mut self.current_event)
+                };
+                let data = std::mem::take(&mut self.current_data).join("\n");
+                self.current_event_bytes = 0;
+                events.push((ev_name, data));
+            } else {
+                self.current_event.clear();
+                self.current_event_bytes = 0;
+            }
+            return Ok(());
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        if let Some(rest) = line.strip_prefix("event:") {
+            let ev = rest.trim().to_string();
+            self.current_event_bytes = self.current_event_bytes.saturating_add(ev.len());
+            if self.current_event_bytes > self.max_event_bytes {
+                self.reset_state();
+                return Err(format!(
+                    "SSE 事件大小超过上限（{} 字节）",
+                    self.max_event_bytes
+                ));
+            }
+            self.current_event = ev;
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            let d = rest.strip_prefix(' ').unwrap_or(rest).to_string();
+            let add_bytes = d.len() + usize::from(!self.current_data.is_empty());
+            self.current_event_bytes = self.current_event_bytes.saturating_add(add_bytes);
+            if self.current_event_bytes > self.max_event_bytes {
+                self.reset_state();
+                return Err(format!(
+                    "SSE 事件大小超过上限（{} 字节）",
+                    self.max_event_bytes
+                ));
+            }
+            self.current_data.push(d);
+        }
+        Ok(())
+    }
+
+    fn reset_state(&mut self) {
+        self.buf.clear();
+        self.pending_cr = false;
+        self.current_event.clear();
+        self.current_data.clear();
+        self.current_event_bytes = 0;
+    }
+
+    pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+        let mut events = Vec::new();
+        let mut idx = 0;
+
+        if self.pending_cr {
+            self.pending_cr = false;
+            if bytes.first() == Some(&b'\n') {
+                idx = 1;
+            }
+        }
+
+        while idx < bytes.len() {
+            let rem = &bytes[idx..];
+            if let Some(pos) = rem.iter().position(|&b| b == b'\n' || b == b'\r') {
+                let seg = &rem[..pos];
+                if self.buf.len().saturating_add(seg.len()) > self.max_event_bytes {
+                    self.reset_state();
+                    return Err(format!(
+                        "SSE 单行大小超过上限（{} 字节）",
+                        self.max_event_bytes
+                    ));
+                }
+                self.buf.extend_from_slice(seg);
+                let raw_line = std::mem::take(&mut self.buf);
+                let line = String::from_utf8_lossy(&raw_line).into_owned();
+                let delim = rem[pos];
+                idx += pos + 1;
+                if delim == b'\r' {
+                    if idx < bytes.len() {
+                        if bytes[idx] == b'\n' {
+                            idx += 1;
+                        }
+                    } else {
+                        self.pending_cr = true;
+                    }
+                }
+                self.process_line(line, &mut events)?;
+            } else {
+                if self.buf.len().saturating_add(rem.len()) > self.max_event_bytes {
+                    self.reset_state();
+                    return Err(format!(
+                        "SSE 单行大小超过上限（{} 字节）",
+                        self.max_event_bytes
+                    ));
+                }
+                self.buf.extend_from_slice(rem);
+                break;
+            }
+        }
+
+        Ok(events)
     }
 }
 
@@ -85,7 +189,7 @@ async fn read_sse_initialize_from_response(
     loop {
         match resp.chunk().await {
             Ok(Some(bytes)) => {
-                for (_ev, data) in sse.push_bytes(&bytes) {
+                for (_ev, data) in sse.push_bytes(&bytes)? {
                     if let Ok(val) = serde_json::from_str::<Value>(data.trim()) {
                         if let Some(res) = parse_initialize_response(&val) {
                             return res;
@@ -208,7 +312,7 @@ async fn try_legacy_sse(
     while endpoint_url.is_none() {
         match sse_resp.chunk().await {
             Ok(Some(bytes)) => {
-                for (ev, data) in sse.push_bytes(&bytes) {
+                for (ev, data) in sse.push_bytes(&bytes)? {
                     if ev == "endpoint" {
                         let ep = data.trim();
                         if !ep.is_empty() {
@@ -280,7 +384,7 @@ async fn try_legacy_sse(
     loop {
         match sse_resp.chunk().await {
             Ok(Some(bytes)) => {
-                for (_ev, data) in sse.push_bytes(&bytes) {
+                for (_ev, data) in sse.push_bytes(&bytes)? {
                     if let Ok(val) = serde_json::from_str::<Value>(data.trim()) {
                         if let Some(res) = parse_initialize_response(&val) {
                             return res;
