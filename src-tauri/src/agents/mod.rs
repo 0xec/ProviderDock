@@ -10,6 +10,9 @@ pub mod mcp_bridge_config;
 pub mod omp;
 pub mod opencode;
 pub mod pi;
+pub mod probe;
+
+pub use probe::BackgroundProbeKind;
 
 use crate::model::{
     ordered_bindings_default_first, AgentBinding, AgentConfigPlan, ModelSpec, SubscriptionAccount,
@@ -278,13 +281,46 @@ pub trait Agent: Send + Sync {
             .filter(|v| !v.is_empty())
     }
 
-    /// 是否由网关把“无 tools/functions 的单轮小请求”判定为客户端后台探针，
+    /// 是否由网关把“无非空 tools/functions 的单轮小请求”判定为客户端后台探针，
     /// 并改道到该 Agent 的默认绑定。
     ///
     /// 默认关闭；仅对已知会用列表内其他模型发起后台功能调用（标题生成、内部评审等）
     /// 的 harness 开启。
     fn intercept_background_probes(&self) -> bool {
         false
+    }
+
+    /// 识别请求是否为模型可用性 / 健康检查 / `set_model` 切换校验探针（虚方法，带跨协议通用实现）。
+    ///
+    /// 返回 `true` 时，即使命中后台探针候选，网关也必须保留目标模型路由，绝不改道至默认绑定。
+    /// 子类可根据具体 harness 的探针结构覆写补充或收紧。
+    fn is_model_availability_probe(
+        &self,
+        req_json: &Value,
+        body_len: usize,
+        protocol: WireProtocol,
+    ) -> bool {
+        probe::default_is_model_availability_probe(req_json, body_len, protocol)
+    }
+
+    /// 对入站请求进行后台探针分类（模板方法，所有 Agent 共享护栏与模板流程）。
+    fn classify_background_probe(
+        &self,
+        req_json: &Value,
+        body_len: usize,
+        protocol: WireProtocol,
+    ) -> Option<BackgroundProbeKind> {
+        if !self.intercept_background_probes() {
+            return None;
+        }
+        if !probe::is_single_turn_candidate(req_json, body_len) {
+            return None;
+        }
+        if self.is_model_availability_probe(req_json, body_len, protocol) {
+            Some(BackgroundProbeKind::ModelAvailabilityCheck)
+        } else {
+            Some(BackgroundProbeKind::BackgroundTask)
+        }
     }
 
     /// Handle agent-local gateway endpoints (like `/v1/models` or `/v1/messages/count_tokens`).
