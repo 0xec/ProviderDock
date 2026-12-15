@@ -90,14 +90,14 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
     };
     let dsh = agents::registry().get("dsh").unwrap();
 
-    let r1 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.3@zhipu");
+    let r1 = resolve_route(&subs, std::slice::from_ref(&plan), dsh.as_ref(), "dsh", "glm-5.3@zhipu");
     assert!(r1.found);
     assert_eq!(r1.sub.unwrap().id, "sub_zhipu");
     assert_eq!(r1.model_id, "glm-5.3");
 
     let r2 = resolve_route(
         &subs,
-        &[plan.clone()],
+        std::slice::from_ref(&plan),
         dsh.as_ref(),
         "dsh",
         "glm-5.3@openrouter",
@@ -106,7 +106,7 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
     assert_eq!(r2.sub.unwrap().id, "sub_or");
     assert_eq!(r2.model_id, "glm-5.3");
 
-    let r3 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.4");
+    let r3 = resolve_route(&subs, std::slice::from_ref(&plan), dsh.as_ref(), "dsh", "glm-5.4");
     assert!(r3.found);
     assert_eq!(r3.sub.unwrap().id, "sub_or");
     assert_eq!(r3.model_id, "glm-5.4");
