@@ -1134,6 +1134,100 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
 }
 
 #[test]
+fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
+    let dir = std::env::temp_dir().join(format!(
+        "providerdock-omp-legacy-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let omp_dir = dir.join(".omp").join("agent");
+    std::fs::create_dir_all(&omp_dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    std::fs::write(
+        omp_dir.join("models.yml"),
+        concat!(
+            "providers:\n",
+            "  custom_foreign:\n",
+            "    api: openai-completions\n",
+            "    baseUrl: https://example.com/v1\n",
+            "    apiKey: sk-foreign\n",
+            "    models: []\n",
+            "  ai-sub-switch:\n",
+            "    api: openai-completions\n",
+            "    baseUrl: \"http://127.0.0.1:18080/route/omp/v1\"\n",
+            "    apiKey: \"local-gateway-token\"\n",
+            "    models:\n",
+            "      - id: \"z-ai/glm-5.3-flash\"\n",
+            "        input: [text, image, video, pdf]\n",
+        ),
+    )
+    .unwrap();
+
+    let sub = SubscriptionAccount {
+        id: "oc-go".into(),
+        provider_id: "opencode".into(),
+        name: "OpenCode Go".into(),
+        endpoint: "https://opencode.ai/inference/go/openai/v1".into(),
+        api_key: "sk-go".into(),
+        models: vec![ModelSpec::new(
+            "omni-model",
+            1000,
+            128,
+            &["text", "image/webp", "audio/mpeg", "video/mp4", "application/pdf"],
+            &[],
+        )],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "omp".into(),
+        enabled: false,
+        route_mode: "proxy".into(),
+        gateway_port: 19090,
+        bindings: vec![AgentBinding {
+            sub_id: "oc-go".into(),
+            model_id: "omni-model".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "oc-go".into(),
+            model_id: "omni-model".into(),
+        },
+        env: Default::default(),
+    };
+    let subs = vec![sub];
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let omp = agents::registry().get("omp").unwrap();
+    let yml = omp.preview_config(&ctx);
+    let parsed = yml.parse::<yaml_edit::Document>().unwrap();
+    let providers = parsed.as_mapping().unwrap().get_mapping("providers").unwrap();
+    assert!(providers.contains_key("custom_foreign"), "got:\n{}", yml);
+    assert!(!providers.contains_key("ai-sub-switch"), "got:\n{}", yml);
+    assert!(providers.contains_key("providerdock"), "got:\n{}", yml);
+
+    let model = providers
+        .get_mapping("providerdock")
+        .unwrap()
+        .get_sequence("models")
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let modalities: Vec<String> = model
+        .as_mapping()
+        .unwrap()
+        .get_sequence("input")
+        .unwrap()
+        .values()
+        .filter_map(|s| s.as_scalar().map(|sc| sc.as_string()))
+        .collect();
+    assert_eq!(modalities, vec!["text", "image", "audio"], "got:\n{}", yml);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
     let cc = agents::registry().get("claude").unwrap();
     assert!(cc.descriptor().supports_multi_provider);
