@@ -32,7 +32,7 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
         &[plan],
         cd.as_ref(),
         "claude-desktop",
-        "claude-sonnet-4-5[1m]",
+        "claude-sonnet-5-5[1m]",
     );
     assert!(route.found);
     assert_eq!(route.model_id, "deepseek-chat");
@@ -90,14 +90,14 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
     };
     let dsh = agents::registry().get("dsh").unwrap();
 
-    let r1 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.3@zhipu");
+    let r1 = resolve_route(&subs, std::slice::from_ref(&plan), dsh.as_ref(), "dsh", "glm-5.3@zhipu");
     assert!(r1.found);
     assert_eq!(r1.sub.unwrap().id, "sub_zhipu");
     assert_eq!(r1.model_id, "glm-5.3");
 
     let r2 = resolve_route(
         &subs,
-        &[plan.clone()],
+        std::slice::from_ref(&plan),
         dsh.as_ref(),
         "dsh",
         "glm-5.3@openrouter",
@@ -106,7 +106,7 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
     assert_eq!(r2.sub.unwrap().id, "sub_or");
     assert_eq!(r2.model_id, "glm-5.3");
 
-    let r3 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.4");
+    let r3 = resolve_route(&subs, std::slice::from_ref(&plan), dsh.as_ref(), "dsh", "glm-5.4");
     assert!(r3.found);
     assert_eq!(r3.sub.unwrap().id, "sub_or");
     assert_eq!(r3.model_id, "glm-5.4");
@@ -396,9 +396,9 @@ async fn e2e_health_probe_keeps_resolved_binding_instead_of_default() {
     };
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, probe_sub], vec![plan]);
 
-    // Claude Desktop 健康检查：索引 2 的别名 claude-haiku-4-5 对应 sub_probe/model-b。
+    // Claude Desktop 健康检查：索引 2 的别名 claude-haiku-5-5 对应 sub_probe/model-b。
     let body = json!({
-        "model": "claude-haiku-4-5",
+        "model": "claude-haiku-5-5",
         "max_tokens": 1,
         "messages": [{"role": "user", "content": "."}]
     })
@@ -819,9 +819,9 @@ async fn e2e_claude_desktop_same_session_model_switch_routes_and_records_new_mod
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
 
-    // 第 1 轮：选择 index 0 (claude-sonnet-4-5 -> qwen4-35b-a3b-fp8)
+    // 第 1 轮：选择 index 0 (claude-sonnet-5-5 -> qwen4-35b-a3b-fp8)
     let body1 = json!({
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-5",
         "max_tokens": 128,
         "messages": [{"role": "user", "content": "same first user prompt"}]
     })
@@ -840,9 +840,9 @@ async fn e2e_claude_desktop_same_session_model_switch_routes_and_records_new_mod
     let up1_json: Value = serde_json::from_str(&up1).unwrap();
     assert_eq!(up1_json["model"], "qwen4-35b-a3b-fp8");
 
-    // 第 2 轮：同一会话（相同首条 user 消息，messages.len() == 3，无 tools 且 < 4KB），切到 index 1 (claude-opus-4-5 -> step-5)
+    // 第 2 轮：同一会话（相同首条 user 消息，messages.len() == 3，无 tools 且 < 4KB），切到 index 1 (claude-opus-5-5 -> step-5)
     let body2 = json!({
-        "model": "claude-opus-4-5",
+        "model": "claude-opus-5-5",
         "max_tokens": 128,
         "messages": [
             {"role": "user", "content": "same first user prompt"},
@@ -890,7 +890,7 @@ async fn e2e_claude_desktop_single_turn_toolless_probe_redirects_to_default() {
     .to_string();
     let (up_port, up_rx) = start_mock_upstream("200 OK", "application/json", default_reply).await;
 
-    // index 2 (claude-haiku-4-5) 指向已关闭端口，若未改道至 default_binding 则请求失败。
+    // index 2 (claude-haiku-5-5) 指向已关闭端口，若未改道至 default_binding 则请求失败。
     let closed_port = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
@@ -944,7 +944,7 @@ async fn e2e_claude_desktop_single_turn_toolless_probe_redirects_to_default() {
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, haiku_sub], vec![plan]);
 
     let body = json!({
-        "model": "claude-haiku-4-5",
+        "model": "claude-haiku-5-5",
         "max_tokens": 64,
         "messages": [{"role": "user", "content": "Generate a concise title for this conversation."}]
     })
@@ -1278,7 +1278,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
         ..Default::default()
     };
 
-    // 7 个绑定使 OpenCode Go / glm-5.3 处于索引 6 -> 别名 claude-sonnet-4-5-providerdock-6
+    // 7 个绑定使 OpenCode Go / glm-5.3 处于索引 6 -> 别名 claude-sonnet-5-5-providerdock-6
     let plan = AgentConfigPlan {
         agent_id: "claude-desktop".into(),
         enabled: true,
@@ -1303,7 +1303,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
 
     // 1. 模拟 Claude Desktop 切换模型时的 set_model 校验探测（max_tokens=1, stream=false, content-block 数组 + system 计费头）
     let probe_body = json!({
-        "model": "claude-sonnet-4-5-providerdock-6",
+        "model": "claude-sonnet-5-5-providerdock-6",
         "max_tokens": 1,
         "stream": false,
         "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.345"}],
@@ -1332,7 +1332,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
         "rate-limited default binding must NOT receive the set_model probe"
     );
 
-    // 2. 同时验证普通无工具单轮后台任务（如 claude-haiku-4-5 标题生成，max_tokens=64）仍按方案 A 改道到默认绑定
+    // 2. 同时验证普通无工具单轮后台任务（如 claude-haiku-5-5 标题生成，max_tokens=64）仍按方案 A 改道到默认绑定
     let (port_title, rx_title) =
         start_mock_upstream("200 OK", "application/json", title_reply).await;
     let sub_def_title = SubscriptionAccount {
@@ -1377,7 +1377,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
     };
     let app2 = crate::state::AppInner::new_in_memory(vec![sub_def_title, sub_haiku], vec![plan2]);
     let title_body = json!({
-        "model": "claude-haiku-4-5",
+        "model": "claude-haiku-5-5",
         "max_tokens": 64,
         "messages": [{"role": "user", "content": "Generate a short title"}]
     })

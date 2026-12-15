@@ -1,7 +1,5 @@
 use super::fs_ops::create_dir_junction;
 
-use super::*;
-
 #[test]
 fn create_dir_junction_links_target() {
     let root = std::env::temp_dir().join(format!(

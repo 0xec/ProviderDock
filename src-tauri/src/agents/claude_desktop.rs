@@ -69,11 +69,11 @@ fn is_third_party_mode() -> bool {
 fn alias_behaves_as(alias: &str) -> Option<&'static str> {
     let lower = alias.to_lowercase();
     if lower.starts_with("claude-opus") {
-        Some("claude-opus-4-6")
+        Some("claude-opus-5-5")
     } else if lower.starts_with("claude-haiku") {
         Some("claude-haiku-5-5")
     } else if lower.starts_with("claude-sonnet") {
-        Some("claude-sonnet-4-6")
+        Some("claude-sonnet-5-5")
     } else {
         None
     }
@@ -232,11 +232,13 @@ impl Agent for ClaudeDesktopAgent {
         if model_id.to_lowercase().starts_with("claude-") {
             return model_id.to_string();
         }
+        // Desktop 按模型 ID 判定 Auto 模式是否可用，claude-*-4-5 属于被排除的旧模型，
+        // 因此别名与 behavesAs 一并使用当前受支持、且默认启用 Auto 的型号。
         match index {
-            0 => "claude-sonnet-4-5".into(),
-            1 => "claude-opus-4-5".into(),
-            2 => "claude-haiku-4-5".into(),
-            _ => format!("claude-sonnet-4-5-providerdock-{}", index),
+            0 => "claude-sonnet-5-5".into(),
+            1 => "claude-opus-5-5".into(),
+            2 => "claude-haiku-5-5".into(),
+            _ => format!("claude-sonnet-5-5-providerdock-{}", index),
         }
     }
 
