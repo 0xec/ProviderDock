@@ -380,7 +380,7 @@ export default function CloudSyncSection() {
 
           <FormRow
             label="Endpoint (接入点)"
-            hint="腾讯云 COS 示例: https://cos.<region>.myqcloud.com；AWS S3 可留空"
+            hint="腾讯云 COS 示例: https://cos.<region>.myqcloud.com"
           >
             <Input
               value={draft.endpoint}
