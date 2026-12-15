@@ -71,6 +71,8 @@ pub async fn handle_request(
         &req_json,
         &req.body,
     );
+    let incoming_protocol = agent.detect_ingress_protocol(&upstream_suffix);
+    let incoming_codec = codec_for(incoming_protocol);
     let route = ingress::resolve(
         agent.as_ref(),
         &agent_id,
@@ -78,6 +80,7 @@ pub async fn handle_request(
         &plans,
         agent_plan,
         &incoming_model,
+        incoming_protocol,
         &req_json,
         req.body.len(),
     );
@@ -87,9 +90,6 @@ pub async fn handle_request(
     } else {
         route.model_id.clone()
     };
-
-    let incoming_protocol = agent.detect_ingress_protocol(&upstream_suffix);
-    let incoming_codec = codec_for(incoming_protocol);
 
     let (sub, provider) = match (&route.sub, &route.provider) {
         (Some(s), Some(p)) if !s.endpoint.is_empty() && route.found => (s.clone(), p.clone()),

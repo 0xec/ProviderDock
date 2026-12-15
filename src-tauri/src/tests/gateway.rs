@@ -1134,3 +1134,255 @@ async fn e2e_antigravity_toolless_small_probe_redirects_to_default_while_model_s
     );
 }
 
+#[tokio::test]
+async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limited() {
+    let err_429 = json!({
+        "type": "error",
+        "error": {"type": "rate_limit_error", "message": "5h quota exhausted"}
+    })
+    .to_string();
+    let title_reply = json!({
+        "id": "msg_def_title",
+        "type": "message",
+        "role": "assistant",
+        "model": "glm-5.4",
+        "content": [{"type": "text", "text": "Title"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 12, "output_tokens": 3}
+    })
+    .to_string();
+
+    // 默认绑定端口：第 1 次用于接收重定向过来的 title 后台任务（若 set_model 探针误改道过来，
+    // 它会先吃掉 429 并导致断言失败！）。这里先只启动一个固定返回 429 的单次 mock 用来抓误改道，
+    // 并通过额外独立测试验证正常标题生成会改道到默认绑定。
+    let (port_429, mut rx_429) =
+        start_mock_upstream_multi(1, "429 Too Many Requests", "application/json", err_429).await;
+
+    let target_reply = json!({
+        "id": "chat_oc_53",
+        "object": "chat.completion",
+        "model": "glm-5.3",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 27, "completion_tokens": 1}
+    })
+    .to_string();
+    let (port_target, rx_target) =
+        start_mock_upstream("200 OK", "application/json", target_reply).await;
+
+    let sub_default = SubscriptionAccount {
+        id: "sub_zhipu".into(),
+        provider_id: "custom".into(),
+        name: "GLM Zhipu".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", port_429),
+        api_key: "sk-zhipu".into(),
+        models: vec![ModelSpec::new("glm-5.4", 1000, 64, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_target = SubscriptionAccount {
+        id: "sub_ocgo".into(),
+        provider_id: "custom".into(),
+        name: "OpenCode Go".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_target),
+        api_key: "sk-ocgo".into(),
+        models: vec![ModelSpec::new("glm-5.3", 1000, 64, &["text"], &[])],
+        ..Default::default()
+    };
+
+    // 7 个绑定使 OpenCode Go / glm-5.3 处于索引 6 -> 别名 claude-sonnet-4-5-providerdock-6
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_ocgo".into(), model_id: "glm-5.3".into() },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_zhipu".into(),
+            model_id: "glm-5.4".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_default.clone(), sub_target], vec![plan.clone()]);
+
+    // 1. 模拟 Claude Desktop 切换模型时的 set_model 校验探测（max_tokens=1, stream=false, content-block 数组 + system 计费头）
+    let probe_body = json!({
+        "model": "claude-sonnet-4-5-providerdock-6",
+        "max_tokens": 1,
+        "stream": false,
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.345"}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "quota"}]}]
+    })
+    .to_string();
+    let probe_req = format!(
+        "POST /route/claude-desktop/v1/messages?beta=true HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        probe_body.len(),
+        probe_body
+    );
+    let probe_resp = send_to_gateway_pipeline(app, probe_req.as_bytes()).await;
+    assert!(
+        probe_resp.starts_with("HTTP/1.1 200"),
+        "expected set_model probe to succeed on target binding, got: {probe_resp}"
+    );
+    let (_up_head, up_body) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_target)
+        .await
+        .expect("set_model probe should reach target OpenCode Go upstream")
+        .unwrap();
+    let up_json: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up_json["model"], "glm-5.3");
+    assert_eq!(up_json["max_tokens"], 1);
+    assert!(
+        rx_429.try_recv().is_err(),
+        "rate-limited default binding must NOT receive the set_model probe"
+    );
+
+    // 2. 同时验证普通无工具单轮后台任务（如 claude-haiku-4-5 标题生成，max_tokens=64）仍按方案 A 改道到默认绑定
+    let (port_title, rx_title) =
+        start_mock_upstream("200 OK", "application/json", title_reply).await;
+    let sub_def_title = SubscriptionAccount {
+        id: "sub_zhipu".into(),
+        provider_id: "custom".into(),
+        name: "GLM Zhipu".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", port_title),
+        api_key: "sk-zhipu".into(),
+        models: vec![ModelSpec::new("glm-5.4", 1000, 64, &["text"], &[])],
+        ..Default::default()
+    };
+    let closed_port = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let sub_haiku = SubscriptionAccount {
+        id: "sub_haiku".into(),
+        provider_id: "custom".into(),
+        name: "Haiku".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", closed_port),
+        api_key: "sk-h".into(),
+        models: vec![ModelSpec::new("haiku-model", 200, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan2 = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_zhipu".into(), model_id: "glm-5.4".into() },
+            AgentBinding { sub_id: "sub_haiku".into(), model_id: "haiku-model".into() },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_zhipu".into(),
+            model_id: "glm-5.4".into(),
+        },
+        env: Default::default(),
+    };
+    let app2 = crate::state::AppInner::new_in_memory(vec![sub_def_title, sub_haiku], vec![plan2]);
+    let title_body = json!({
+        "model": "claude-haiku-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "Generate a short title"}]
+    })
+    .to_string();
+    let title_req = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        title_body.len(),
+        title_body
+    );
+    let title_resp = send_to_gateway_pipeline(app2, title_req.as_bytes()).await;
+    assert!(title_resp.starts_with("HTTP/1.1 200"));
+    let (_, up_title) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_title)
+        .await
+        .expect("title background task should still redirect to default_binding")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&up_title).unwrap()["model"], "glm-5.4");
+}
+
+#[tokio::test]
+async fn e2e_antigravity_openai_availability_probe_keeps_target_binding() {
+    let reply_b = json!({
+        "id": "chat_ag_probe",
+        "object": "chat.completion",
+        "model": "model-b",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 1}
+    })
+    .to_string();
+    let (port_b, rx_b) = start_mock_upstream("200 OK", "application/json", reply_b).await;
+
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    let sub_a = SubscriptionAccount {
+        id: "sub_ag_a".into(),
+        provider_id: "custom".into(),
+        name: "AG A".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", closed_port),
+        api_key: "sk-a".into(),
+        models: vec![ModelSpec::new("model-a", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let sub_b = SubscriptionAccount {
+        id: "sub_ag_b".into(),
+        provider_id: "custom".into(),
+        name: "AG B".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", port_b),
+        api_key: "sk-b".into(),
+        models: vec![ModelSpec::new("model-b", 128, 8, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding { sub_id: "sub_ag_a".into(), model_id: "model-a".into() },
+            AgentBinding { sub_id: "sub_ag_b".into(), model_id: "model-b".into() },
+        ],
+        default_binding: AgentBinding { sub_id: "sub_ag_a".into(), model_id: "model-a".into() },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
+
+    let body = json!({
+        "model": "model-b",
+        "max_completion_tokens": 1,
+        "messages": [
+            {"role": "system", "content": "health"},
+            {"role": "user", "content": "ping"}
+        ]
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.starts_with("HTTP/1.1 200"), "got: {resp}");
+    let (_, up) = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b)
+        .await
+        .expect("OpenAI availability probe should stay on model-b")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&up).unwrap()["model"], "model-b");
+}
+

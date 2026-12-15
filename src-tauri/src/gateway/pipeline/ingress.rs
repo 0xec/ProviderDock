@@ -1,10 +1,10 @@
 //! Ingress phase: route-prefix parsing, session identity, and route resolution
 //! (including background-probe redirects for opt-in agents).
 
-use crate::agents::Agent;
-use crate::gateway::background_probe::{classify_probe, redirect_to_default_binding, ProbeKind};
+use crate::agents::{Agent, BackgroundProbeKind};
+use crate::gateway::background_probe::redirect_to_default_binding;
 use crate::gateway::router::{resolve_route, RouteResolution};
-use crate::model::{AgentConfigPlan, SubscriptionAccount};
+use crate::model::{AgentConfigPlan, SubscriptionAccount, WireProtocol};
 use serde_json::Value;
 
 /// Split `/route/<agent_id>/<upstream_suffix>`; defaults to the `opencode` agent.
@@ -45,19 +45,17 @@ pub(super) fn resolve(
     plans: &[AgentConfigPlan],
     agent_plan: Option<&AgentConfigPlan>,
     incoming_model: &str,
+    incoming_protocol: WireProtocol,
     req_json: &Value,
     body_len: usize,
 ) -> RouteResolution {
     let mut route = resolve_route(subs, plans, agent, agent_id, incoming_model);
-    if !agent.intercept_background_probes() {
-        return route;
-    }
-    // 客户端后台通道识别（公共逻辑见 background_probe 模块）：
-    // 普通后台探针（无工具定义的单轮小 body 请求）改道到该 Agent 的默认绑定；
-    // 网关健康检查保留按请求模型解析出的路由，避免默认绑定上游拒绝探针。
-    if let Some(kind) = classify_probe(req_json, body_len) {
+    // 客户端后台通道识别（公共分类逻辑见 Agent::classify_background_probe）：
+    // 后台辅助任务（标题生成、内部评审等）改道到该 Agent 的默认绑定；
+    // 模型可用性 / 健康检查探针保留按请求模型解析出的路由，避免误改道至默认绑定。
+    if let Some(kind) = agent.classify_background_probe(req_json, body_len, incoming_protocol) {
         match kind {
-            ProbeKind::ToollessSmallRequest => {
+            BackgroundProbeKind::BackgroundTask => {
                 if let Some(plan) = agent_plan {
                     let redirected = redirect_to_default_binding(
                         &mut route,
@@ -78,7 +76,7 @@ pub(super) fn resolve(
                     }
                 }
             }
-            ProbeKind::GatewayHealthCheck => {
+            BackgroundProbeKind::ModelAvailabilityCheck => {
                 crate::logger::info(
                     "providerdock.gateway",
                     &format!(
