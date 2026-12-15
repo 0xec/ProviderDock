@@ -451,4 +451,31 @@ fn regression_protocol_translation_edge_cases() {
     assert!(r_dec.finish().is_empty());
 }
 
+#[test]
+fn openai_responses_encode_clamps_small_max_output_tokens_to_16() {
+    let anth = codec_for(WireProtocol::Anthropic);
+    let responses = codec_for(WireProtocol::OpenAiResponses);
+
+    let small_ir = anth
+        .decode_request(&json!({
+            "model": "gpt-5",
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "quota"}]
+        }))
+        .unwrap();
+    let encoded_small = responses.encode_request(&small_ir).unwrap();
+    assert_eq!(encoded_small["max_output_tokens"], 16);
+
+    let normal_ir = anth
+        .decode_request(&json!({
+            "model": "gpt-5",
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .unwrap();
+    let encoded_normal = responses.encode_request(&normal_ir).unwrap();
+    assert_eq!(encoded_normal["max_output_tokens"], 4096);
+}
+
+
 

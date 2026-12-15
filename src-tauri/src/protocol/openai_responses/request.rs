@@ -296,7 +296,9 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
 
     if let Some(mt) = req.max_output_tokens {
         if mt > 0 {
-            out.insert("max_output_tokens".into(), json!(mt));
+            // OpenAI Responses API 规范要求 max_output_tokens >= 16；
+            // 跨协议转发 max_tokens: 1 的可用性探针时在此向上钳位，避免上游返回 400。
+            out.insert("max_output_tokens".into(), json!(mt.max(16)));
         }
     }
     if let Some(t) = req.temperature {
