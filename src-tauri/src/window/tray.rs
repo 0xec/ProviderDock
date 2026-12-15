@@ -1,6 +1,7 @@
 //! Main window, silent start, and the menu-bar tray.
 
 use super::float::toggle_floating_widget;
+#[cfg(target_os = "macos")]
 use super::misc::set_dock_icon_visible;
 use crate::settings::get_setting;
 use crate::state::{self, AppState};
@@ -51,14 +52,15 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
 
     #[cfg(target_os = "macos")]
-    let icon = Image::new(include_bytes!("../../icons/tray-macos.rgba"), 44, 44);
+    let builder = {
+        let icon = Image::new(include_bytes!("../../icons/tray-macos.rgba"), 44, 44);
+        TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon)
+    };
     #[cfg(not(target_os = "macos"))]
-    let icon = Image::new(include_bytes!("../../icons/tray.rgba"), 44, 44);
-
-    #[cfg(target_os = "macos")]
-    let builder = TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon);
-    #[cfg(not(target_os = "macos"))]
-    let builder = TrayIconBuilder::with_id("providerdock-tray").icon(icon);
+    let builder = {
+        let icon = Image::new(include_bytes!("../../icons/tray.rgba"), 64, 64);
+        TrayIconBuilder::with_id("providerdock-tray").icon(icon)
+    };
 
     let builder = builder
         .menu(&menu)
