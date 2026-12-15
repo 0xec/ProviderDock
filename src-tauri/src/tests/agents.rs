@@ -1321,19 +1321,24 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
 
     assert_eq!(rendered["modelPicker"]["replaceBuiltInOptions"], true);
     let opts = rendered["modelPicker"]["options"].as_array().unwrap();
-    assert_eq!(opts.len(), 3);
+    assert_eq!(opts.len(), 4);
     assert_eq!(opts[0]["model"], "qwen-next");
     assert_eq!(opts[0]["label"], "Qwen Next");
     assert_eq!(opts[0]["description"], "Provider A · qwen-next");
     assert_eq!(opts[0]["behavesAs"], "claude-sonnet-4-6");
 
-    assert_eq!(opts[1]["model"], "glm-5.4");
-    assert_eq!(opts[1]["label"], "glm-5.4");
-    assert_eq!(opts[1]["description"], "Provider A");
+    assert_eq!(opts[1]["model"], "glm-5.4@provider-a");
+    assert_eq!(opts[1]["label"], "glm-5.4@Provider A");
+    assert_eq!(opts[1]["description"], "Provider A · glm-5.4");
     assert!(opts[1].get("behavesAs").is_none());
 
     assert_eq!(opts[2]["model"], "claude-sonnet-4-6");
     assert!(opts[2].get("behavesAs").is_none());
+
+    assert_eq!(opts[3]["model"], "glm-5.4@provider-b");
+    assert_eq!(opts[3]["label"], "glm-5.4@Provider B");
+    assert_eq!(opts[3]["description"], "Provider B · glm-5.4");
+    assert!(opts[3].get("behavesAs").is_none());
 
     // direct 模式仅保留默认订阅下的模型
     let mut direct_plan = plan.clone();
@@ -1926,4 +1931,103 @@ fn all_registered_agents_classify_availability_probes_consistently() {
             assert_eq!(title_cls, None, "agent={} should not intercept", agent.id());
         }
     }
+}
+
+#[test]
+fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
+    let subs = vec![
+        SubscriptionAccount {
+            id: "sub_zhipu".into(),
+            provider_id: "glm".into(),
+            name: "Zhipu".into(),
+            endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
+            models: vec![ModelSpec::new("glm-5.3", 200, 16, &["text"], &[])],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "sub_or".into(),
+            provider_id: "custom".into(),
+            name: "OpenRouter".into(),
+            endpoint: "https://openrouter.ai/api/v1".into(),
+            models: vec![ModelSpec::new("glm-5.3", 200, 16, &["text"], &[])],
+            ..Default::default()
+        },
+    ];
+    let make_plan = |agent_id: &str| AgentConfigPlan {
+        agent_id: agent_id.into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_zhipu".into(),
+                model_id: "glm-5.3".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_or".into(),
+                model_id: "glm-5.3".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_or".into(),
+            model_id: "glm-5.3".into(),
+        },
+        env: Default::default(),
+    };
+
+    let reg = agents::registry();
+
+    // OpenCode: JSON map keyed by model id
+    let oc_plan = make_plan("opencode");
+    let oc_text = reg.get("opencode").unwrap().preview_config(&agents::PlanCtx {
+        plan: &oc_plan,
+        subscriptions: &subs,
+    });
+    let oc_json: Value = serde_json::from_str(&oc_text).unwrap();
+    let oc_models = oc_json["providers"]["providerdock"]["models"]
+        .as_object()
+        .unwrap();
+    assert!(oc_models.contains_key("glm-5.3@zhipu"));
+    assert!(oc_models.contains_key("glm-5.3@openrouter"));
+    assert_eq!(oc_json["model"], "providerdock/glm-5.3@openrouter");
+
+    // Claude Code: modelPicker options & default model
+    let cc_plan = make_plan("claude");
+    let cc_text = reg.get("claude").unwrap().preview_config(&agents::PlanCtx {
+        plan: &cc_plan,
+        subscriptions: &subs,
+    });
+    let cc_json: Value = serde_json::from_str(&cc_text).unwrap();
+    let cc_models: Vec<&str> = cc_json["modelPicker"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(cc_models, vec!["glm-5.3@zhipu", "glm-5.3@openrouter"]);
+    assert_eq!(cc_json["model"], "glm-5.3@openrouter");
+
+    // Pi: models array under providerdock
+    let pi_plan = make_plan("pi");
+    let pi_text = reg.get("pi").unwrap().preview_config(&agents::PlanCtx {
+        plan: &pi_plan,
+        subscriptions: &subs,
+    });
+    let pi_json: Value = serde_json::from_str(&pi_text).unwrap();
+    let pi_ids: Vec<&str> = pi_json["providers"]["providerdock"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(pi_ids, vec!["glm-5.3@zhipu", "glm-5.3@openrouter"]);
+
+    // OMP: YAML models list under providerdock
+    let omp_plan = make_plan("omp");
+    let omp_text = reg.get("omp").unwrap().preview_config(&agents::PlanCtx {
+        plan: &omp_plan,
+        subscriptions: &subs,
+    });
+    assert!(omp_text.contains("glm-5.3@zhipu"), "{omp_text}");
+    assert!(omp_text.contains("glm-5.3@openrouter"), "{omp_text}");
 }

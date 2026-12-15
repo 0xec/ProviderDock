@@ -6,7 +6,9 @@ use yaml_edit::{Mapping, Sequence};
 use super::credentials::{GATEWAY_API_KEY_ENV, MANAGED_CRED_PREFIX};
 use super::patch::serialize_insert_block;
 use crate::agents::config_io::{normalize_input_modalities, normalize_reasoning_levels};
-use crate::agents::{anthropic_endpoint_for_sub, endpoint_for_sub, PlanCtx};
+use crate::agents::{
+    anthropic_endpoint_for_sub, endpoint_for_sub, ExposedBindingInfo, PlanCtx,
+};
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 
 pub(crate) struct BuiltModelsPlan {
@@ -183,16 +185,23 @@ fn build_dsh_models(
     ctx: &PlanCtx<'_>,
     bindings: &[AgentBinding],
     effective_proto: WireProtocol,
+    exposed_map: &HashMap<(String, String), ExposedBindingInfo>,
 ) -> Vec<Mapping> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for b in bindings {
-        if !seen.insert(b.model_id.clone()) {
+        let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+        let exposed_id = info
+            .map(|v| v.exposed_id.as_str())
+            .unwrap_or(b.model_id.as_str());
+        if !seen.insert(exposed_id.to_string()) {
             continue;
         }
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-        let label = ctx.model_display_name(&b.sub_id, &b.model_id);
-        models.push(dsh_model_value(&b.model_id, label, spec, effective_proto));
+        let label = info
+            .map(|v| v.display_name.as_str())
+            .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
+        models.push(dsh_model_value(exposed_id, label, spec, effective_proto));
     }
     models
 }
@@ -212,6 +221,7 @@ pub(crate) fn build_models_plan(ctx: &PlanCtx<'_>) -> BuiltModelsPlan {
         };
     }
 
+    let exposed_map = ctx.exposed_model_map();
     let mut managed_creds = BTreeMap::new();
     let mut rows = Vec::new();
 
@@ -251,12 +261,16 @@ pub(crate) fn build_models_plan(ctx: &PlanCtx<'_>) -> BuiltModelsPlan {
             } else {
                 format!("http://127.0.0.1:{}/route/dsh/v1", plan.gateway_port)
             };
-            let models = build_dsh_models(ctx, bindings, proto);
+            let models = build_dsh_models(ctx, bindings, proto, &exposed_map);
             if bindings
                 .iter()
                 .any(|b| b.sub_id == def_binding.sub_id && b.model_id == def_binding.model_id)
             {
-                default_pair = Some((provider_key.to_string(), def_binding.model_id.clone()));
+                let def_exposed = exposed_map
+                    .get(&(def_binding.sub_id.clone(), def_binding.model_id.clone()))
+                    .map(|v| v.exposed_id.clone())
+                    .unwrap_or_else(|| def_binding.model_id.clone());
+                default_pair = Some((provider_key.to_string(), def_exposed));
             }
             rows.push(build_provider_row(
                 row_id,
@@ -270,9 +284,14 @@ pub(crate) fn build_models_plan(ctx: &PlanCtx<'_>) -> BuiltModelsPlan {
         }
 
         if default_pair.is_none() && !ordered.is_empty() {
-            let first_proto = resolve_sub_protocol(ctx.find_sub(&ordered[0].sub_id));
+            let first = &ordered[0];
+            let first_proto = resolve_sub_protocol(ctx.find_sub(&first.sub_id));
             let (provider_key, _, _) = proxy_route_identity(first_proto, multi_proto);
-            default_pair = Some((provider_key.to_string(), ordered[0].model_id.clone()));
+            let first_exposed = exposed_map
+                .get(&(first.sub_id.clone(), first.model_id.clone()))
+                .map(|v| v.exposed_id.clone())
+                .unwrap_or_else(|| first.model_id.clone());
+            default_pair = Some((provider_key.to_string(), first_exposed));
         }
 
         return BuiltModelsPlan {
@@ -327,7 +346,7 @@ pub(crate) fn build_models_plan(ctx: &PlanCtx<'_>) -> BuiltModelsPlan {
         } else {
             None
         };
-        let models = build_dsh_models(ctx, bindings, sub_proto);
+        let models = build_dsh_models(ctx, bindings, sub_proto, &exposed_map);
 
         rows.push(build_provider_row(
             &row_id,

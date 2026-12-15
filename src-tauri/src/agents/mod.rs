@@ -19,6 +19,7 @@ use crate::model::{
     WireProtocol,
 };
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -56,6 +57,191 @@ impl<'a> PlanCtx<'a> {
             .map(|sp| sp.display_name_for_user())
             .unwrap_or(model_id)
     }
+    /// 在代理模式下为跨订阅同名的模型生成不冲突的暴露 ID 与区分显示名。
+    pub fn exposed_model_map(&self) -> HashMap<(String, String), ExposedBindingInfo> {
+        build_exposed_model_map(self.plan, self.subscriptions)
+    }
+}
+
+/// 代理模式下单个绑定对外暴露的模型 ID 与展示名称。
+#[derive(Clone, Debug)]
+pub struct ExposedBindingInfo {
+    pub exposed_id: String,
+    pub display_name: String,
+}
+
+/// 将任意名称规范化为小写 ASCII slug（`[a-z0-9-]`），为空时返回 `None`。
+pub fn sanitize_ascii_slug(raw: &str) -> Option<String> {
+    let mut base = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !base.is_empty() {
+            base.push('-');
+            prev_dash = true;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        None
+    } else {
+        Some(base)
+    }
+}
+
+/// 为 `plan` 中的所有 `(sub_id, model_id)` 绑定计算暴露给 Agent 的模型 ID 与显示名。
+///
+/// 当同一 `model_id` 在代理模式下出现在多个不同订阅中时，自动追加 `@<sub_slug>` 后缀并在
+/// 显示名称中附带订阅名，避免按模型 ID 索引的 Agent 将多个 Provider 的同名模型合并。
+pub fn build_exposed_model_map(
+    plan: &AgentConfigPlan,
+    subscriptions: &[SubscriptionAccount],
+) -> HashMap<(String, String), ExposedBindingInfo> {
+    let ordered = ordered_bindings_default_first(plan);
+    let mut result = HashMap::new();
+
+    if plan.route_mode != "proxy" {
+        for b in &ordered {
+            if b.model_id.trim().is_empty() {
+                continue;
+            }
+            let sub = subscriptions.iter().find(|s| s.id == b.sub_id);
+            let display_name = sub
+                .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+                .map(|m| m.display_name_for_user().to_string())
+                .unwrap_or_else(|| b.model_id.clone());
+            result
+                .entry((b.sub_id.clone(), b.model_id.clone()))
+                .or_insert(ExposedBindingInfo {
+                    exposed_id: b.model_id.clone(),
+                    display_name,
+                });
+        }
+        return result;
+    }
+
+    let mut subs_per_model: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for b in &ordered {
+        if !b.model_id.trim().is_empty() {
+            subs_per_model
+                .entry(b.model_id.as_str())
+                .or_default()
+                .insert(b.sub_id.as_str());
+        }
+    }
+
+    let mut used_sub_slugs = HashSet::new();
+    let mut sub_slugs: HashMap<String, String> = HashMap::new();
+    for b in &ordered {
+        if b.model_id.trim().is_empty() || sub_slugs.contains_key(&b.sub_id) {
+            continue;
+        }
+        let sub = subscriptions.iter().find(|s| s.id == b.sub_id);
+        let base_slug = sub
+            .and_then(|s| sanitize_ascii_slug(&s.name))
+            .or_else(|| sanitize_ascii_slug(&b.sub_id))
+            .unwrap_or_else(|| "sub".to_string());
+        let slug = if used_sub_slugs.insert(base_slug.clone()) {
+            base_slug
+        } else {
+            let mut idx = 2usize;
+            loop {
+                let candidate = format!("{}-{}", base_slug, idx);
+                if used_sub_slugs.insert(candidate.clone()) {
+                    break candidate;
+                }
+                idx += 1;
+            }
+        };
+        sub_slugs.insert(b.sub_id.clone(), slug);
+    }
+
+    let mut used_exposed_ids: HashSet<String> = HashSet::new();
+    // 先保留非冲突的原始 model_id，避免后续生成的带后缀 ID 意外碰撞。
+    for b in &ordered {
+        if b.model_id.trim().is_empty() {
+            continue;
+        }
+        let is_colliding = subs_per_model
+            .get(b.model_id.as_str())
+            .is_some_and(|s| s.len() > 1);
+        if !is_colliding {
+            used_exposed_ids.insert(b.model_id.clone());
+        }
+    }
+
+    for b in &ordered {
+        if b.model_id.trim().is_empty() {
+            continue;
+        }
+        let key = (b.sub_id.clone(), b.model_id.clone());
+        if result.contains_key(&key) {
+            continue;
+        }
+        let sub = subscriptions.iter().find(|s| s.id == b.sub_id);
+        let base_display = sub
+            .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
+            .map(|m| m.display_name_for_user().to_string())
+            .unwrap_or_else(|| b.model_id.clone());
+        let is_colliding = subs_per_model
+            .get(b.model_id.as_str())
+            .is_some_and(|s| s.len() > 1);
+        if !is_colliding {
+            result.insert(
+                key,
+                ExposedBindingInfo {
+                    exposed_id: b.model_id.clone(),
+                    display_name: base_display,
+                },
+            );
+            continue;
+        }
+
+        let slug = sub_slugs
+            .get(&b.sub_id)
+            .map(String::as_str)
+            .unwrap_or("sub");
+        let base_exposed = format!("{}@{}", b.model_id, slug);
+        let exposed_id = if used_exposed_ids.insert(base_exposed.clone()) {
+            base_exposed
+        } else {
+            let mut idx = 2usize;
+            loop {
+                let candidate = format!("{}-{}", base_exposed, idx);
+                if used_exposed_ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+                idx += 1;
+            }
+        };
+
+        let sub_label = sub
+            .map(|s| s.name.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&b.sub_id);
+        let display_name = if base_display
+            .to_ascii_lowercase()
+            .contains(&sub_label.to_ascii_lowercase())
+        {
+            base_display
+        } else {
+            format!("{}@{}", base_display, sub_label)
+        };
+
+        result.insert(
+            key,
+            ExposedBindingInfo {
+                exposed_id,
+                display_name,
+            },
+        );
+    }
+
+    result
 }
 
 pub struct GatewayLocalResponse {
@@ -340,19 +526,29 @@ pub trait Agent: Send + Sync {
             let mut data = vec![];
             if let Some(p) = plan {
                 let ordered = ordered_bindings_default_first(p);
+                let exposed_map = build_exposed_model_map(p, subs);
                 for (i, b) in ordered.iter().enumerate() {
                     let sub_name = subs
                         .iter()
                         .find(|s| s.id == b.sub_id)
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| b.sub_id.clone());
-                    let exposed = self.public_model_id(i, &b.model_id);
+                    let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+                    let exposed = if p.route_mode == "proxy" {
+                        if let Some(id) = info
+                            .map(|v| v.exposed_id.as_str())
+                            .filter(|id| *id != b.model_id)
+                        {
+                            id.to_string()
+                        } else {
+                            self.public_model_id(i, &b.model_id)
+                        }
+                    } else {
+                        self.public_model_id(i, &b.model_id)
+                    };
                     // 展示名称优先使用用户自定义的模型显示名称，未设置时回退为模型 ID。
-                    let shown = subs
-                        .iter()
-                        .find(|s| s.id == b.sub_id)
-                        .and_then(|s| s.models.iter().find(|m| m.id == b.model_id))
-                        .map(|m| m.display_name_for_user().to_string())
+                    let shown = info
+                        .map(|v| v.display_name.clone())
                         .unwrap_or_else(|| b.model_id.clone());
                     data.push(json!({
                         "id": exposed,

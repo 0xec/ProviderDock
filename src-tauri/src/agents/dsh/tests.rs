@@ -432,7 +432,7 @@ fn credentials_update_preserves_comments_user_refs_records_and_migrates_flat_lay
 }
 
 #[test]
-fn proxy_mode_deduplicates_model_ids_across_subscriptions() {
+fn proxy_mode_disambiguates_duplicate_model_ids_across_subscriptions() {
     let mut subs = sample_subs();
     subs.push(SubscriptionAccount {
         id: "sub_chat_2".into(),
@@ -467,7 +467,7 @@ fn proxy_mode_deduplicates_model_ids_across_subscriptions() {
         },
     ];
     plan.default_binding = AgentBinding {
-        sub_id: "sub_chat".into(),
+        sub_id: "sub_chat_2".into(),
         model_id: "glm-5.3".into(),
     };
     let ctx = PlanCtx {
@@ -475,6 +475,13 @@ fn proxy_mode_deduplicates_model_ids_across_subscriptions() {
         subscriptions: &subs,
     };
     let built = build_models_plan(&ctx);
+    assert_eq!(
+        built.default_pair,
+        Some((
+            "providerdock".to_string(),
+            "glm-5.3@openai-compatible-2".to_string()
+        ))
+    );
     let parsed: Document = built.block_yaml.parse().unwrap();
     let rows = parsed
         .as_sequence()
@@ -503,7 +510,30 @@ fn proxy_mode_deduplicates_model_ids_across_subscriptions() {
                 .and_then(|id| id.as_scalar().map(|s| s.as_string()))
         })
         .collect();
-    assert_eq!(ids, vec!["glm-5.3", "glm-5.4"]);
+    assert_eq!(
+        ids,
+        vec![
+            "glm-5.3@openai-compatible",
+            "glm-5.3@openai-compatible-2",
+            "glm-5.4"
+        ]
+    );
+    let names: Vec<String> = models
+        .values()
+        .filter_map(|v| {
+            v.as_mapping()
+                .and_then(|m| m.get("name"))
+                .and_then(|n| n.as_scalar().map(|s| s.as_string()))
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "glm-5.3@OpenAI Compatible",
+            "glm-5.3@OpenAI Compatible 2",
+            "glm-5.4"
+        ]
+    );
 }
 
 #[test]
@@ -650,7 +680,7 @@ fn setup_sync_mcp_restore_and_reset_preserve_foreign_js_and_enforce_permissions(
     .unwrap();
     setup_dsh_at(&ctx, &home, &backups).unwrap();
     reset_dsh_in(&home, &backups).unwrap();
-    assert_eq!(fs::read_to_string(home.join("cordis.patch.yml")).unwrap(), "");
+    assert_eq!(fs::read_to_string(home.join("cordis.patch.yml")).unwrap(), "[]\n");
     let creds_reset: Document = fs::read_to_string(&creds_path).unwrap().parse().unwrap();
     let refs_reset = creds_reset.get_mapping("refs").unwrap();
     assert_eq!(

@@ -74,11 +74,25 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     ];
-    if !plan.default_binding.model_id.is_empty() {
+    let exposed_map = ctx.exposed_model_map();
+    let default_exposed_model = if plan.default_binding.model_id.is_empty() {
+        String::new()
+    } else if plan.route_mode == "proxy" {
+        exposed_map
+            .get(&(
+                plan.default_binding.sub_id.clone(),
+                plan.default_binding.model_id.clone(),
+            ))
+            .map(|v| v.exposed_id.clone())
+            .unwrap_or_else(|| plan.default_binding.model_id.clone())
+    } else {
+        plan.default_binding.model_id.clone()
+    };
+    if !default_exposed_model.is_empty() {
         for key in alias_keys {
-            env.insert(key.into(), json!(plan.default_binding.model_id));
+            env.insert(key.into(), json!(default_exposed_model));
         }
-        root["model"] = json!(plan.default_binding.model_id);
+        root["model"] = json!(default_exposed_model);
     } else {
         for key in alias_keys {
             env.remove(key);
@@ -106,14 +120,26 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
         {
             continue;
         }
-        if !seen.insert(b.model_id.clone()) {
+        let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+        let exposed_id = if plan.route_mode == "proxy" {
+            info.map(|v| v.exposed_id.as_str())
+                .unwrap_or(b.model_id.as_str())
+        } else {
+            b.model_id.as_str()
+        };
+        if !seen.insert(exposed_id.to_string()) {
             continue;
         }
         let sub = ctx.find_sub(&b.sub_id);
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-        let shown = ctx.model_display_name(&b.sub_id, &b.model_id);
+        let shown = if plan.route_mode == "proxy" {
+            info.map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
+        } else {
+            ctx.model_display_name(&b.sub_id, &b.model_id)
+        };
         let mut entry = json!({
-            "model": b.model_id,
+            "model": exposed_id,
             "label": shown,
         });
         if let Some(s) = sub.filter(|s| !s.name.is_empty()) {

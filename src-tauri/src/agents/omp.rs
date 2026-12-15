@@ -244,20 +244,29 @@ impl Agent for OmpAgent {
         };
 
         if plan.route_mode == "proxy" {
-            let models = ordered
-                .iter()
-                .map(|b| {
-                    let sub = ctx.find_sub(&b.sub_id);
-                    let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                    let label = ctx.model_display_name(&b.sub_id, &b.model_id);
-                    let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
-                        "openai-responses"
-                    } else {
-                        ""
-                    };
-                    omp_model_value(&b.model_id, label, spec, api)
-                })
-                .collect();
+            let exposed_map = ctx.exposed_model_map();
+            let mut seen = HashSet::new();
+            let mut models = Vec::new();
+            for b in &ordered {
+                let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+                let exposed_id = info
+                    .map(|v| v.exposed_id.as_str())
+                    .unwrap_or(b.model_id.as_str());
+                if !seen.insert(exposed_id.to_string()) {
+                    continue;
+                }
+                let sub = ctx.find_sub(&b.sub_id);
+                let spec = ctx.find_spec(&b.sub_id, &b.model_id);
+                let label = info
+                    .map(|v| v.display_name.as_str())
+                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
+                let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
+                    "openai-responses"
+                } else {
+                    ""
+                };
+                models.push(omp_model_value(exposed_id, label, spec, api));
+            }
             providers.set(
                 "providerdock",
                 omp_provider_value(
@@ -332,13 +341,23 @@ impl Agent for OmpAgent {
             let cfg_path = expand_home("~/.omp/agent/config.yml");
             if cfg_path.exists() {
                 if let Ok(text) = fs::read_to_string(&cfg_path) {
-                    let prefix = if plan.route_mode == "proxy" {
-                        "providerdock".to_string()
+                    let (prefix, model_key) = if plan.route_mode == "proxy" {
+                        let exposed_map = ctx.exposed_model_map();
+                        let exposed = exposed_map
+                            .get(&(
+                                plan.default_binding.sub_id.clone(),
+                                plan.default_binding.model_id.clone(),
+                            ))
+                            .map(|v| v.exposed_id.clone())
+                            .unwrap_or_else(|| plan.default_binding.model_id.clone());
+                        ("providerdock".to_string(), exposed)
                     } else {
-                        plan.default_binding.sub_id.clone()
+                        (
+                            plan.default_binding.sub_id.clone(),
+                            plan.default_binding.model_id.clone(),
+                        )
                     };
-                    let new_default =
-                        format!("{}/{}", prefix, plan.default_binding.model_id);
+                    let new_default = format!("{}/{}", prefix, model_key);
                     let updated = replace_yaml_default(&text, &new_default);
                     atomic_write(
                         &format!("{}_cfg", plan.agent_id),

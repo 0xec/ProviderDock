@@ -1,4 +1,4 @@
-use crate::agents::Agent;
+use crate::agents::{build_exposed_model_map, Agent};
 use crate::model::{
     ordered_bindings_default_first, AgentConfigPlan, ModelSpec, SubscriptionAccount,
 };
@@ -35,8 +35,17 @@ pub fn resolve_route(
             continue;
         }
         let ordered = ordered_bindings_default_first(p);
+        let exposed_map = build_exposed_model_map(p, subs);
         for (i, b) in ordered.iter().enumerate() {
-            let alias = agent.public_model_id(i, &b.model_id);
+            let public_id = agent.public_model_id(i, &b.model_id);
+            let alias = if p.route_mode == "proxy" && public_id == b.model_id {
+                exposed_map
+                    .get(&(b.sub_id.clone(), b.model_id.clone()))
+                    .map(|v| v.exposed_id.clone())
+                    .unwrap_or(public_id)
+            } else {
+                public_id
+            };
             if alias.eq_ignore_ascii_case(&normalized) || b.model_id == normalized {
                 target_sub_id = b.sub_id.clone();
                 resolved_model = b.model_id.clone();

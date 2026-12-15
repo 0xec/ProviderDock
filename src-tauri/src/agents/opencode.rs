@@ -64,12 +64,19 @@ impl OpenCodeAgent {
         let providers = obj.object_value_or_set("providers");
 
         let ordered = ctx.ordered();
+        let exposed_map = ctx.exposed_model_map();
         if plan.route_mode == "proxy" {
             let mut models = Map::new();
             for b in &ordered {
+                let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+                let exposed_id = info
+                    .map(|v| v.exposed_id.as_str())
+                    .unwrap_or(b.model_id.as_str());
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let label = ctx.model_display_name(&b.sub_id, &b.model_id);
-                models.insert(b.model_id.clone(), model_spec_to_opencode(spec, label));
+                let label = info
+                    .map(|v| v.display_name.as_str())
+                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
+                models.insert(exposed_id.to_string(), model_spec_to_opencode(spec, label));
             }
             cst_set_prop(
                 &providers,
@@ -152,15 +159,25 @@ impl OpenCodeAgent {
             }
         }
         if !plan.default_binding.model_id.is_empty() {
-            let prefix = if plan.route_mode == "proxy" {
-                "providerdock".to_string()
+            let (prefix, model_key) = if plan.route_mode == "proxy" {
+                let exposed = exposed_map
+                    .get(&(
+                        plan.default_binding.sub_id.clone(),
+                        plan.default_binding.model_id.clone(),
+                    ))
+                    .map(|v| v.exposed_id.as_str())
+                    .unwrap_or(plan.default_binding.model_id.as_str());
+                ("providerdock".to_string(), exposed.to_string())
             } else {
-                plan.default_binding.sub_id.clone()
+                (
+                    plan.default_binding.sub_id.clone(),
+                    plan.default_binding.model_id.clone(),
+                )
             };
             cst_set_prop(
                 &obj,
                 "model",
-                &json!(format!("{}/{}", prefix, plan.default_binding.model_id)),
+                &json!(format!("{}/{}", prefix, model_key)),
             );
         }
         cst_to_string_trailing_nl(&root)

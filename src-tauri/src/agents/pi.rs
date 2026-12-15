@@ -6,7 +6,7 @@ use crate::agents::{
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -160,11 +160,22 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         .unwrap_or_default();
 
     if plan.route_mode == "proxy" {
+        let exposed_map = ctx.exposed_model_map();
+        let mut seen = HashSet::new();
         let mut models = Vec::with_capacity(ordered.len());
         for b in &ordered {
+            let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+            let exposed_id = info
+                .map(|v| v.exposed_id.as_str())
+                .unwrap_or(b.model_id.as_str());
+            if !seen.insert(exposed_id.to_string()) {
+                continue;
+            }
             let sub = ctx.find_sub(&b.sub_id);
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-            let label = ctx.model_display_name(&b.sub_id, &b.model_id);
+            let label = info
+                .map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
             let upstream_proto = resolve_sub_protocol(sub);
             let (per_model_api, effective_proto) =
                 if upstream_proto == WireProtocol::OpenAiResponses {
@@ -173,7 +184,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                     (None, WireProtocol::OpenAiChat)
                 };
             models.push(model_spec_to_pi(
-                &b.model_id,
+                exposed_id,
                 label,
                 spec,
                 per_model_api,
@@ -254,15 +265,20 @@ fn resolve_default_pair(ctx: &PlanCtx<'_>) -> Option<(String, String)> {
     if binding.model_id.is_empty() {
         return None;
     }
-    let provider = if plan.route_mode == "proxy" {
-        "providerdock".to_string()
+    let (provider, model_id) = if plan.route_mode == "proxy" {
+        let exposed = ctx
+            .exposed_model_map()
+            .get(&(binding.sub_id.clone(), binding.model_id.clone()))
+            .map(|v| v.exposed_id.clone())
+            .unwrap_or_else(|| binding.model_id.clone());
+        ("providerdock".to_string(), exposed)
     } else {
-        binding.sub_id.clone()
+        (binding.sub_id.clone(), binding.model_id.clone())
     };
     if provider.is_empty() {
         return None;
     }
-    Some((provider, binding.model_id.clone()))
+    Some((provider, model_id))
 }
 
 fn backup_path_in(backup_root: &Path, key: &str, real: &Path) -> PathBuf {
