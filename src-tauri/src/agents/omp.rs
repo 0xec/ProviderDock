@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use yaml_serde::{Mapping, Value as YamlValue};
+use yaml_edit::{Document, Mapping, Sequence};
 
 pub struct OmpAgent;
 
@@ -21,92 +21,80 @@ fn filter_omp_modalities(raw: &[String]) -> Vec<String> {
     out
 }
 
-fn yaml_string(s: &str) -> YamlValue {
-    YamlValue::String(s.to_string())
-}
-
 fn omp_model_value(
     model_id: &str,
     label: &str,
     spec: Option<&ModelSpec>,
     per_model_api: &str,
-) -> YamlValue {
-    let mut model = Mapping::new();
-    model.insert(yaml_string("id"), yaml_string(model_id));
-    model.insert(yaml_string("name"), yaml_string(label));
+) -> Mapping {
+    let model = Mapping::new();
+    model.set("id", model_id);
+    model.set("name", label);
     if !per_model_api.is_empty() {
-        model.insert(yaml_string("api"), yaml_string(per_model_api));
+        model.set("api", per_model_api);
     }
     if let Some(spec) = spec {
-        model.insert(
-            yaml_string("contextWindow"),
-            YamlValue::Number((i64::from(spec.context_limit_k) * 1000).into()),
-        );
-        model.insert(
-            yaml_string("maxTokens"),
-            YamlValue::Number((i64::from(spec.max_output_tokens_k) * 1000).into()),
-        );
+        model.set("contextWindow", i64::from(spec.context_limit_k) * 1000);
+        model.set("maxTokens", i64::from(spec.max_output_tokens_k) * 1000);
         let modalities = filter_omp_modalities(&spec.input_modalities);
-        model.insert(
-            yaml_string("input"),
-            YamlValue::Sequence(modalities.iter().map(|m| yaml_string(m)).collect()),
-        );
+        let input_seq = Sequence::new();
+        for m in &modalities {
+            input_seq.push(m.as_str());
+        }
+        model.set("input", input_seq);
         let levels = normalize_reasoning_levels(&spec.reasoning_levels);
-        let efforts: Vec<YamlValue> = levels
-            .iter()
-            .filter(|level| level.as_str() != "none")
-            .map(|level| yaml_string(level))
-            .collect();
-        model.insert(
-            yaml_string("reasoning"),
-            YamlValue::Bool(!levels.is_empty()),
-        );
-        if !efforts.is_empty() {
-            let mut thinking = Mapping::new();
-            thinking.insert(yaml_string("mode"), yaml_string("effort"));
-            thinking.insert(yaml_string("efforts"), YamlValue::Sequence(efforts));
-            model.insert(yaml_string("thinking"), YamlValue::Mapping(thinking));
-            let mut compat = Mapping::new();
-            compat.insert(yaml_string("supportsReasoningEffort"), YamlValue::Bool(true));
-            model.insert(yaml_string("compat"), YamlValue::Mapping(compat));
+        let efforts_seq = Sequence::new();
+        for level in &levels {
+            if level.as_str() != "none" {
+                efforts_seq.push(level.as_str());
+            }
+        }
+        model.set("reasoning", !levels.is_empty());
+        if !efforts_seq.is_empty() {
+            let thinking = Mapping::new();
+            thinking.set("mode", "effort");
+            thinking.set("efforts", efforts_seq);
+            model.set("thinking", thinking);
+            let compat = Mapping::new();
+            compat.set("supportsReasoningEffort", true);
+            model.set("compat", compat);
         }
     }
-    YamlValue::Mapping(model)
+    model
 }
 
 fn omp_provider_value(
     api: &str,
     base_url: &str,
     api_key: &str,
-    models: Vec<YamlValue>,
-) -> YamlValue {
-    let mut provider = Mapping::new();
-    provider.insert(yaml_string("api"), yaml_string(api));
-    provider.insert(yaml_string("baseUrl"), yaml_string(base_url));
-    provider.insert(yaml_string("apiKey"), yaml_string(api_key));
-    provider.insert(yaml_string("models"), YamlValue::Sequence(models));
-    YamlValue::Mapping(provider)
+    models: Vec<Mapping>,
+) -> Mapping {
+    let provider = Mapping::new();
+    provider.set("api", api);
+    provider.set("baseUrl", base_url);
+    provider.set("apiKey", api_key);
+    let seq = Sequence::new();
+    for m in models {
+        seq.push(m);
+    }
+    provider.set("models", seq);
+    provider
 }
 
 fn parse_providers(text: &str) -> Option<Mapping> {
-    match yaml_serde::from_str::<YamlValue>(text).ok()? {
-        YamlValue::Mapping(mut root) => match root.remove("providers") {
-            Some(YamlValue::Mapping(providers)) => Some(providers),
-            _ => None,
-        },
-        _ => None,
-    }
+    let doc: Document = text.parse().ok()?;
+    doc.get_mapping("providers")
 }
 
-fn remove_managed_providers(providers: &mut Mapping, managed_keys: &HashSet<String>) {
+fn remove_managed_providers(providers: &Mapping, managed_keys: &HashSet<String>) {
     for key in managed_keys {
         providers.remove(key.as_str());
     }
 }
 
 fn providers_mapping_from_text(text: &str, managed_keys: &HashSet<String>) -> Mapping {
-    if let Some(mut providers) = parse_providers(text) {
-        remove_managed_providers(&mut providers, managed_keys);
+    if let Some(providers) = parse_providers(text) {
+        remove_managed_providers(&providers, managed_keys);
         return providers;
     }
     // 旧版本按 2 空格缩进追加托管项，而 omp 自己写 3 空格；同级缩进不一致会让整份文件
@@ -116,22 +104,22 @@ fn providers_mapping_from_text(text: &str, managed_keys: &HashSet<String>) -> Ma
         return Mapping::new();
     }
     let fragment = format!("providers:\n{}\n", foreign.join("\n"));
-    let mut providers = parse_providers(&fragment).unwrap_or_default();
-    remove_managed_providers(&mut providers, managed_keys);
+    let providers = parse_providers(&fragment).unwrap_or_default();
+    remove_managed_providers(&providers, managed_keys);
     providers
 }
 
 fn replace_yaml_default(text: &str, new_ref: &str) -> String {
-    let Ok(YamlValue::Mapping(mut root)) = yaml_serde::from_str::<YamlValue>(text) else {
+    let Ok(doc) = text.parse::<Document>() else {
         return text.to_string();
     };
     let mut replaced = false;
     for section in ["modelRoles", "defaultModels", "models"] {
-        let Some(YamlValue::Mapping(entries)) = root.get_mut(section) else {
+        let Some(entries) = doc.get_mapping(section) else {
             continue;
         };
         if entries.contains_key("default") {
-            entries.insert(yaml_string("default"), yaml_string(new_ref));
+            entries.set("default", new_ref);
             replaced = true;
             break;
         }
@@ -139,7 +127,7 @@ fn replace_yaml_default(text: &str, new_ref: &str) -> String {
     if !replaced {
         return text.to_string();
     }
-    yaml_serde::to_string(&YamlValue::Mapping(root)).unwrap_or_else(|_| text.to_string())
+    doc.to_string()
 }
 
 fn preserve_foreign_omp_providers(
@@ -247,7 +235,7 @@ impl Agent for OmpAgent {
             managed_keys.insert(b.sub_id.clone());
         }
         let existing_path = expand_home("~/.omp/agent/models.yml");
-        let mut providers = if existing_path.exists() {
+        let providers = if existing_path.exists() {
             fs::read_to_string(&existing_path)
                 .map(|t| providers_mapping_from_text(&t, &managed_keys))
                 .unwrap_or_default()
@@ -270,8 +258,8 @@ impl Agent for OmpAgent {
                     omp_model_value(&b.model_id, label, spec, api)
                 })
                 .collect();
-            providers.insert(
-                yaml_string("providerdock"),
+            providers.set(
+                "providerdock",
                 omp_provider_value(
                     "openai-completions",
                     &format!("http://127.0.0.1:{}/route/omp/v1", plan.gateway_port),
@@ -312,8 +300,8 @@ impl Agent for OmpAgent {
                 } else {
                     &sub.api_key
                 };
-                providers.insert(
-                    yaml_string(&sub.id),
+                providers.set(
+                    sub.id.as_str(),
                     omp_provider_value(
                         sub_proto.config_key(),
                         &crate::agents::endpoint_for_sub(sub, sub_proto),
@@ -324,10 +312,9 @@ impl Agent for OmpAgent {
             }
         }
 
-        let mut root = Mapping::new();
-        root.insert(yaml_string("providers"), YamlValue::Mapping(providers));
-        let mut output = yaml_serde::to_string(&YamlValue::Mapping(root))
-            .unwrap_or_else(|_| "providers: {}\n".to_string());
+        let doc = Document::new_mapping();
+        doc.set("providers", providers);
+        let mut output = doc.to_string();
         if !output.ends_with('\n') {
             output.push('\n');
         }
@@ -402,19 +389,34 @@ mod tests {
     fn replace_yaml_default_handles_block_and_inline_flow_syntax() {
         let block = "modelRoles:\n  default: fundeai/qwen4-35b-a3b-fp8\n  small: a/b\n";
         let updated = replace_yaml_default(block, "custom_959e77/Qwen-Next");
-        let parsed: YamlValue = yaml_serde::from_str(&updated).unwrap();
+        let parsed: Document = updated.parse().unwrap();
         assert_eq!(
-            parsed["modelRoles"]["default"].as_str(),
-            Some("custom_959e77/Qwen-Next")
+            parsed
+                .get_mapping("modelRoles")
+                .unwrap()
+                .get("default")
+                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
+            Some("custom_959e77/Qwen-Next".into())
         );
-        assert_eq!(parsed["modelRoles"]["small"].as_str(), Some("a/b"));
+        assert_eq!(
+            parsed
+                .get_mapping("modelRoles")
+                .unwrap()
+                .get("small")
+                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
+            Some("a/b".into())
+        );
 
         let flow = "modelRoles: { default: fundeai/qwen4-35b-a3b-fp8 }\n";
         let updated = replace_yaml_default(flow, "custom_959e77/Qwen-Next");
-        let parsed: YamlValue = yaml_serde::from_str(&updated).unwrap();
+        let parsed: Document = updated.parse().unwrap();
         assert_eq!(
-            parsed["modelRoles"]["default"].as_str(),
-            Some("custom_959e77/Qwen-Next")
+            parsed
+                .get_mapping("modelRoles")
+                .unwrap()
+                .get("default")
+                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
+            Some("custom_959e77/Qwen-Next".into())
         );
 
         let untouched = "theme:\n  dark: dark\n";

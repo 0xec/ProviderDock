@@ -5,6 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APP_BUNDLE="${1:-$REPO_ROOT/src-tauri/target/release/bundle/macos/ProviderDock.app}"
 
+if ! xcodebuild -version >/dev/null 2>&1; then
+  if [ -d /Applications/Xcode.app ]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  fi
+fi
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "Error: xcodebuild requires full Xcode, not just Command Line Tools." >&2
+  echo "Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" >&2
+  exit 1
+fi
+
 echo "Building QuotaWidgetExtension..."
 xcodebuild \
   -project "$SCRIPT_DIR/QuotaWidget.xcodeproj" \

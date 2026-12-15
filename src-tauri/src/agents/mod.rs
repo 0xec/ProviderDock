@@ -4,6 +4,7 @@ pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
 pub mod config_io;
+pub mod dsh;
 pub mod grok_build;
 pub mod mcp_bridge_config;
 pub mod omp;
@@ -372,6 +373,7 @@ impl AgentRegistry {
                 Arc::new(antigravity::AntigravityAgent),
                 // Arc::new(antigravity_cli::AntigravityCliAgent), // 已停用（见文件头模块注释）
                 Arc::new(grok_build::GrokBuildAgent),
+                Arc::new(dsh::DshAgent),
             ],
         }
     }

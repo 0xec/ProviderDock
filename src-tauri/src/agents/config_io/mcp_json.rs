@@ -1,7 +1,8 @@
 //! MCP entries in JSON/JSONC config files.
 
 use super::file::{
-    atomic_write, backup_file_path, json_pretty, read_jsonc_strict, str_field, strip_jsonc,
+    atomic_write, backup_file_path, cst_remove_prop, cst_set_prop, cst_to_string_trailing_nl,
+    read_jsonc_cst_strict, read_jsonc_strict, str_field,
 };
 use super::mcp::{
     json_entry_fingerprint, m_env, m_headers, read_mcp_owned_entries, write_mcp_owned_entries,
@@ -13,6 +14,7 @@ use crate::agents::mcp_bridge_config::{
 };
 use crate::paths::expand_home;
 use crate::util::write_atomic;
+use jsonc_parser::cst::{CstObject, CstRootNode};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::Path;
@@ -138,11 +140,10 @@ pub fn render_json_mcp_map(
 
 pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
     let real = expand_home(path_template);
-    let text = match fs::read_to_string(&real) {
-        Ok(t) => t,
-        Err(_) => return vec![],
-    };
-    let root: Value = match serde_json::from_str(&strip_jsonc(&text)) {
+    if !real.exists() {
+        return vec![];
+    }
+    let root = match read_jsonc_strict(&real) {
         Ok(v) => v,
         Err(_) => return vec![],
     };
@@ -262,36 +263,48 @@ pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
     out
 }
 
-/// 在内存中将 MCP 服务器列表合并进指定 JSON 对象，不写盘（供写盘与预览共用，确保完全一致）。
-/// 返回合并后的 JSON 值及本次由 ProviderDock 接管的服务器条目与指纹列表。
-pub(crate) fn merge_json_mcp_into_value_preserving(
+/// Navigate to an existing nested `CstObject` along a dotted key path.
+fn find_cst_object(root: &CstRootNode, key: &str) -> Option<CstObject> {
+    let mut obj = root.object_value()?;
+    for seg in key.split('.') {
+        obj = obj.object_value(seg)?;
+    }
+    Some(obj)
+}
+
+/// Navigate to (creating intermediate objects if needed) a nested `CstObject` along a dotted key path.
+fn ensure_cst_object(root: &CstRootNode, key: &str) -> CstObject {
+    let mut obj = root.object_value_or_set();
+    for seg in key.split('.') {
+        obj = obj.object_value_or_set(seg);
+    }
+    obj
+}
+
+/// 在内存中将 MCP 服务器列表合并进指定 JSONC CST 根节点（保留用户注释与格式），不写盘。
+/// 返回本次由 ProviderDock 接管的服务器条目与指纹列表。
+pub(crate) fn merge_json_mcp_into_cst_preserving(
     agent_id: &str,
     path_template: &str,
-    mut root: Value,
+    root: &CstRootNode,
     key: &str,
     servers: &[Value],
     format: JsonMcpFormat,
     bridge_exe: Option<&Path>,
-) -> Result<(Value, Vec<OwnedMcpEntry>), String> {
+) -> Result<Vec<OwnedMcpEntry>, String> {
     let fresh = render_json_mcp_map(servers, format, bridge_exe)?;
     let fresh_map = fresh.as_object().cloned().unwrap_or_default();
 
-    // Walk (creating as needed) to the container object named by `key`.
-    let mut segments = key.split('.');
-    let last = segments.next_back().unwrap_or(key);
-    let mut node = &mut root;
-    for seg in segments {
-        if !node[seg].is_object() {
-            node[seg] = json!({});
-        }
-        node = &mut node[seg];
-    }
-    let mut merged: Map<String, Value> = node[last].as_object().cloned().unwrap_or_default();
+    let target_obj = ensure_cst_object(root, key);
     for owned in read_mcp_owned_entries(agent_id, path_template) {
-        if !fresh_map.contains_key(&owned.name)
-            && should_remove_owned_entry(&owned, merged.get(&owned.name))
-        {
-            merged.remove(&owned.name);
+        if !fresh_map.contains_key(&owned.name) {
+            let current = target_obj
+                .get(&owned.name)
+                .and_then(|p| p.value())
+                .and_then(|v| v.to_serde_value());
+            if should_remove_owned_entry(&owned, current.as_ref()) {
+                cst_remove_prop(&target_obj, &owned.name);
+            }
         }
     }
     let mut owned_entries = Vec::with_capacity(fresh_map.len());
@@ -300,14 +313,13 @@ pub(crate) fn merge_json_mcp_into_value_preserving(
             name: name.clone(),
             fingerprint: Some(json_entry_fingerprint(entry)),
         });
-        merged.insert(name.clone(), entry.clone());
+        cst_set_prop(&target_obj, name, entry);
     }
-    node[last] = Value::Object(merged);
-    Ok((root, owned_entries))
+    Ok(owned_entries)
 }
 
-/// Merge MCP servers into a shared JSON config file while preserving all
-/// foreign entries not owned by ProviderDock.
+/// Merge MCP servers into a shared JSON/JSONC config file while preserving all
+/// foreign entries, comments, and formatting not owned by ProviderDock.
 /// `key` may be a dotted path (`"mcp.servers"`); intermediate objects are
 /// created as needed.
 pub fn merge_json_mcp_and_write_preserving(
@@ -319,17 +331,17 @@ pub fn merge_json_mcp_and_write_preserving(
     bridge_exe: Option<&Path>,
 ) -> Result<(), String> {
     let real = expand_home(path_template);
-    let root = read_jsonc_strict(&real)?;
-    let (merged_root, owned) = merge_json_mcp_into_value_preserving(
+    let root = read_jsonc_cst_strict(&real)?;
+    let owned = merge_json_mcp_into_cst_preserving(
         agent_id,
         path_template,
-        root,
+        &root,
         key,
         servers,
         format,
         bridge_exe,
     )?;
-    let res = atomic_write(agent_id, path_template, &json_pretty(&merged_root));
+    let res = atomic_write(agent_id, path_template, &cst_to_string_trailing_nl(&root));
     if res.is_ok() {
         write_mcp_owned_entries(agent_id, path_template, &owned);
     }
@@ -337,7 +349,7 @@ pub fn merge_json_mcp_and_write_preserving(
 }
 
 /// Remove only the MCP entries previously written by ProviderDock whose
-/// fingerprints still match, leaving user-modified entries and foreign entries intact.
+/// fingerprints still match, leaving user-modified entries, foreign entries, and comments intact.
 pub fn remove_owned_mcp_entries(
     agent_id: &str,
     path_template: &str,
@@ -352,30 +364,22 @@ pub fn remove_owned_mcp_entries(
         write_mcp_owned_entries(agent_id, path_template, &[]);
         return Ok(());
     }
-    let mut root = read_jsonc_strict(&real)?;
-    let mut segments = key.split('.');
-    let last = segments.next_back().unwrap_or(key);
-    let mut node = &mut root;
-    for seg in segments {
-        match node.get_mut(seg) {
-            Some(next) if next.is_object() => node = next,
-            _ => {
-                write_mcp_owned_entries(agent_id, path_template, &[]);
-                return Ok(());
-            }
-        }
-    }
-    if let Some(map) = node.get_mut(last).and_then(|v| v.as_object_mut()) {
+    let root = read_jsonc_cst_strict(&real)?;
+    if let Some(target_obj) = find_cst_object(&root, key) {
         let mut changed = false;
         for entry in &owned {
-            if should_remove_owned_entry(entry, map.get(&entry.name))
-                && map.remove(&entry.name).is_some()
+            let current = target_obj
+                .get(&entry.name)
+                .and_then(|p| p.value())
+                .and_then(|v| v.to_serde_value());
+            if should_remove_owned_entry(entry, current.as_ref())
+                && cst_remove_prop(&target_obj, &entry.name)
             {
                 changed = true;
             }
         }
         if changed {
-            write_atomic(&real, json_pretty(&root).as_bytes())
+            write_atomic(&real, cst_to_string_trailing_nl(&root).as_bytes())
                 .map_err(|e| format!("还原 MCP 配置失败：{} ({})", real.display(), e))?;
         }
     }
@@ -384,7 +388,7 @@ pub fn remove_owned_mcp_entries(
 }
 
 /// Create an agent-config backup (when none exists yet) with this app's MCP
-/// entries stripped (only where fingerprints still match).
+/// entries stripped (only where fingerprints still match), preserving comments.
 pub fn ensure_mcp_free_backup(
     backup_key: &str,
     path: &std::path::Path,
@@ -399,7 +403,7 @@ pub fn ensure_mcp_free_backup(
         let _ = fs::create_dir_all(parent);
     }
     let owned = read_mcp_owned_entries(mcp_agent_id, &path.to_string_lossy());
-    let mut root = match read_jsonc_strict(path) {
+    let root = match read_jsonc_cst_strict(path) {
         Ok(root) if !owned.is_empty() => root,
         // Nothing to strip (or unparsable config): preserve the file verbatim.
         _ => {
@@ -407,24 +411,18 @@ pub fn ensure_mcp_free_backup(
             return;
         }
     };
-    let mut segments: Vec<&str> = key.split('.').collect();
-    let last = segments.pop().unwrap_or(key);
-    let mut node = &mut root;
-    for seg in segments {
-        match node.get_mut(seg) {
-            Some(next) if next.is_object() => node = next,
-            _ => {
-                let _ = fs::copy(path, &bak);
-                return;
-            }
+    let Some(target_obj) = find_cst_object(&root, key) else {
+        let _ = fs::copy(path, &bak);
+        return;
+    };
+    for entry in &owned {
+        let current = target_obj
+            .get(&entry.name)
+            .and_then(|p| p.value())
+            .and_then(|v| v.to_serde_value());
+        if should_remove_owned_entry(entry, current.as_ref()) {
+            cst_remove_prop(&target_obj, &entry.name);
         }
     }
-    if let Some(map) = node.get_mut(last).and_then(|v| v.as_object_mut()) {
-        for entry in &owned {
-            if should_remove_owned_entry(entry, map.get(&entry.name)) {
-                map.remove(&entry.name);
-            }
-        }
-    }
-    let _ = fs::write(&bak, json_pretty(&root));
+    let _ = fs::write(&bak, cst_to_string_trailing_nl(&root));
 }
