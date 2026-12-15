@@ -23,7 +23,6 @@ import {
   StarFilled,
   StarOutlined,
   CloseOutlined,
-  CheckOutlined,
   HolderOutlined,
   DeleteOutlined,
   PlusOutlined,
@@ -147,13 +146,11 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
 export default function AgentsPage({
   sidebarOpen,
   onOpenPool,
-  onOpenMcp,
 }: {
   sidebarOpen: boolean;
   onOpenPool: () => void;
-  onOpenMcp: () => void;
 }) {
-  const { settings, agents, subscriptions, mcpServers, run } = useSnapshot();
+  const { settings, agents, subscriptions, run } = useSnapshot();
   const { selectedAgentId } = useSelection();
   const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
@@ -540,51 +537,6 @@ export default function AgentsPage({
                       onToggleAll={() => run(() => api.toggleAllModelsForSub(agent.id, s.id))}
                     />
                   )}
-                />
-              )}
-            </SurfaceCard>
-
-            <SurfaceCard
-              title="MCP 服务器"
-              extra={<Button type="link" onClick={onOpenMcp}>管理 MCP</Button>}
-              styles={mcpServers.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
-            >
-              {mcpServers.length === 0 ? (
-                <Flex align="center" justify="space-between">
-                  <Text type="secondary">暂未添加 MCP 服务器，请先前往「MCP」页面添加</Text>
-                  <Button type="primary" onClick={onOpenMcp}>前往 MCP</Button>
-                </Flex>
-              ) : (
-                <List
-                  size="small"
-                  dataSource={mcpServers}
-                  renderItem={(m) => {
-                    const on = !!m.targets?.[agent.id];
-                    return (
-                      <List.Item key={m.id} style={{ padding: "8px 0" }}>
-                        <Flex align="center" gap={12} style={{ width: "100%", minWidth: 0 }}>
-                          <Checkbox
-                            checked={on}
-                            onChange={() => run(() => api.toggleMcpTarget(m.id, agent.id))}
-                          />
-                          <Flex vertical style={{ flex: 1, minWidth: 0 }}>
-                            <Space size={6}>
-                              <Text strong>{m.name}</Text>
-                              {on && (
-                                <Pill tone="success">
-                                  <CheckOutlined style={{ fontSize: 10 }} />
-                                  已同步
-                                </Pill>
-                              )}
-                            </Space>
-                            <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
-                              {m.transport}
-                            </Text>
-                          </Flex>
-                        </Flex>
-                      </List.Item>
-                    );
-                  }}
                 />
               )}
             </SurfaceCard>
