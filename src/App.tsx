@@ -321,7 +321,6 @@ function Shell() {
           <AgentsPage
             sidebarOpen={sidebarOpen}
             onOpenPool={() => setTab("1")}
-            onOpenMcp={() => setTab("2")}
           />
         )}
         {tab === "1" && <PoolPage sidebarOpen={sidebarOpen} />}
