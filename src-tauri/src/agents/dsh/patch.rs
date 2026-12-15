@@ -197,7 +197,13 @@ pub(crate) fn restore_backup_plain(
 }
 
 pub(crate) fn write_patch_text(path: &Path, content: &str) -> Result<(), String> {
-    atomic_replace(path, content)
+    // DSH 启动器要求已存在的 cordis.patch.yml 必须是顶层 YAML 数组，空文件会直接导致启动崩溃。
+    let normalized = if content.trim().is_empty() {
+        "[]\n"
+    } else {
+        content
+    };
+    atomic_replace(path, normalized)
 }
 
 pub(crate) fn ensure_trailing_newline(mut s: String) -> String {

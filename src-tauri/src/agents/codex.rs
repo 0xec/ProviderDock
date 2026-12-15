@@ -80,12 +80,21 @@ pub(crate) fn build_codex_config_from(
     let catalog = expand_home("~/.codex/providerdock-model-catalog.json")
         .to_string_lossy()
         .to_string();
+    let exposed_map = ctx.exposed_model_map();
     root.insert("model_provider", toml_edit::value(provider_key.as_str()));
     if !plan.default_binding.model_id.is_empty() {
-        root.insert(
-            "model",
-            toml_edit::value(plan.default_binding.model_id.as_str()),
-        );
+        let def_model = if plan.route_mode == "proxy" {
+            exposed_map
+                .get(&(
+                    plan.default_binding.sub_id.clone(),
+                    plan.default_binding.model_id.clone(),
+                ))
+                .map(|v| v.exposed_id.as_str())
+                .unwrap_or(plan.default_binding.model_id.as_str())
+        } else {
+            plan.default_binding.model_id.as_str()
+        };
+        root.insert("model", toml_edit::value(def_model));
     }
     root.insert("model_catalog_json", toml_edit::value(catalog));
     root.sort_values();
@@ -227,6 +236,7 @@ impl Agent for CodexAgent {
         });
 
         let ordered = ctx.ordered();
+        let exposed_map = ctx.exposed_model_map();
         let mut models = vec![];
         for (i, b) in ordered.iter().enumerate() {
             let sub = ctx.find_sub(&b.sub_id);
@@ -235,8 +245,20 @@ impl Agent for CodexAgent {
             let ctx_win = spec
                 .map(|s| (s.context_limit_k * 1000).max(1000))
                 .unwrap_or(200000);
-            let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
-            m["slug"] = json!(b.model_id);
+            let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+            let exposed_id = if plan.route_mode == "proxy" {
+                info.map(|v| v.exposed_id.as_str())
+                    .unwrap_or(b.model_id.as_str())
+            } else {
+                b.model_id.as_str()
+            };
+            let display_name = if plan.route_mode == "proxy" {
+                info.map(|v| v.display_name.as_str())
+                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
+            } else {
+                ctx.model_display_name(&b.sub_id, &b.model_id)
+            };
+            m["slug"] = json!(exposed_id);
             m["display_name"] = json!(display_name);
             m["description"] = json!(match sub {
                 Some(s) => format!("{} · {}", s.name, display_name),

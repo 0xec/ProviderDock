@@ -63,6 +63,8 @@ impl Agent for AntigravityAgent {
         }
         let def_sub = ctx.find_sub(&plan.default_binding.sub_id);
         let ordered = ctx.ordered();
+        let exposed_map = ctx.exposed_model_map();
+        let is_proxy = plan.route_mode == "proxy";
         let mut model_list = vec![];
         for b in &ordered {
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
@@ -81,9 +83,21 @@ impl Agent for AntigravityAgent {
                         .any(|m| canonical_input_modality(m) == Some("image"))
                 })
                 .unwrap_or(false);
-            let display = ctx.model_display_name(&b.sub_id, &b.model_id);
+            let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+            let exposed_id = if is_proxy {
+                info.map(|v| v.exposed_id.as_str())
+                    .unwrap_or(b.model_id.as_str())
+            } else {
+                b.model_id.as_str()
+            };
+            let display = if is_proxy {
+                info.map(|v| v.display_name.as_str())
+                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
+            } else {
+                ctx.model_display_name(&b.sub_id, &b.model_id)
+            };
             model_list.push(json!({
-                "modelId": b.model_id,
+                "modelId": exposed_id,
                 "displayName": display,
                 "maxTokens": max_tokens,
                 "maxOutputTokens": max_out,
@@ -91,18 +105,36 @@ impl Agent for AntigravityAgent {
             }));
         }
         let default_model_id = if !plan.default_binding.model_id.is_empty() {
-            plan.default_binding.model_id.clone()
+            if is_proxy {
+                exposed_map
+                    .get(&(
+                        plan.default_binding.sub_id.clone(),
+                        plan.default_binding.model_id.clone(),
+                    ))
+                    .map(|v| v.exposed_id.clone())
+                    .unwrap_or_else(|| plan.default_binding.model_id.clone())
+            } else {
+                plan.default_binding.model_id.clone()
+            }
         } else {
             ordered
                 .first()
-                .map(|b| b.model_id.clone())
+                .map(|b| {
+                    if is_proxy {
+                        exposed_map
+                            .get(&(b.sub_id.clone(), b.model_id.clone()))
+                            .map(|v| v.exposed_id.clone())
+                            .unwrap_or_else(|| b.model_id.clone())
+                    } else {
+                        b.model_id.clone()
+                    }
+                })
                 .unwrap_or_default()
         };
         let mut models_obj = json!({ "list": model_list });
         if !default_model_id.is_empty() {
             models_obj["defaultModelId"] = json!(default_model_id);
         }
-        let is_proxy = plan.route_mode == "proxy";
         let gw_url = if is_proxy {
             format!("http://127.0.0.1:{}/route/antigravity/v1", plan.gateway_port)
         } else {

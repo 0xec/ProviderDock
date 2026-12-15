@@ -61,13 +61,26 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
 
     let is_proxy = plan.route_mode == "proxy";
     let ordered = ctx.ordered();
+    let exposed_map = ctx.exposed_model_map();
     for (i, b) in ordered.iter().enumerate() {
         let name = format!("providerdock-{}-{}", i + 1, i + 1);
         let sub = ctx.find_sub(&b.sub_id);
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
         let mut table = Table::new();
-        let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
-        table.insert("model", toml_edit::value(b.model_id.as_str()));
+        let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+        let exposed_id = if is_proxy {
+            info.map(|v| v.exposed_id.as_str())
+                .unwrap_or(b.model_id.as_str())
+        } else {
+            b.model_id.as_str()
+        };
+        let display_name = if is_proxy {
+            info.map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
+        } else {
+            ctx.model_display_name(&b.sub_id, &b.model_id)
+        };
+        table.insert("model", toml_edit::value(exposed_id));
         table.insert("name", toml_edit::value(display_name));
         if is_proxy {
             table.insert(

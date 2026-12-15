@@ -40,6 +40,90 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
     assert!(!route.probe_redirected);
 }
 
+#[test]
+fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
+    let subs = vec![
+        SubscriptionAccount {
+            id: "sub_zhipu".into(),
+            provider_id: "glm".into(),
+            name: "Zhipu".into(),
+            endpoint: "https://open.bigmodel.cn/api/paas/v4".into(),
+            models: vec![ModelSpec::new("glm-5.3", 200, 16, &["text"], &[])],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "sub_or".into(),
+            provider_id: "custom".into(),
+            name: "OpenRouter".into(),
+            endpoint: "https://openrouter.ai/api/v1".into(),
+            models: vec![
+                ModelSpec::new("glm-5.3", 200, 16, &["text"], &[]),
+                ModelSpec::new("glm-5.4", 200, 16, &["text"], &[]),
+            ],
+            ..Default::default()
+        },
+    ];
+    let plan = AgentConfigPlan {
+        agent_id: "dsh".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_zhipu".into(),
+                model_id: "glm-5.3".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_or".into(),
+                model_id: "glm-5.3".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_or".into(),
+                model_id: "glm-5.4".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_zhipu".into(),
+            model_id: "glm-5.3".into(),
+        },
+        env: Default::default(),
+    };
+    let dsh = agents::registry().get("dsh").unwrap();
+
+    let r1 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.3@zhipu");
+    assert!(r1.found);
+    assert_eq!(r1.sub.unwrap().id, "sub_zhipu");
+    assert_eq!(r1.model_id, "glm-5.3");
+
+    let r2 = resolve_route(
+        &subs,
+        &[plan.clone()],
+        dsh.as_ref(),
+        "dsh",
+        "glm-5.3@openrouter",
+    );
+    assert!(r2.found);
+    assert_eq!(r2.sub.unwrap().id, "sub_or");
+    assert_eq!(r2.model_id, "glm-5.3");
+
+    let r3 = resolve_route(&subs, &[plan.clone()], dsh.as_ref(), "dsh", "glm-5.4");
+    assert!(r3.found);
+    assert_eq!(r3.sub.unwrap().id, "sub_or");
+    assert_eq!(r3.model_id, "glm-5.4");
+
+    let local = dsh
+        .handle_local_endpoint("GET", "/v1/models", &[], &subs, Some(&plan))
+        .expect("local /v1/models response");
+    let body: Value = serde_json::from_slice(&local.body).unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["glm-5.3@zhipu", "glm-5.3@openrouter", "glm-5.4"]);
+}
+
 
 #[test]
 fn http_chunked_request_body_decoder_handles_multi_chunk() {
