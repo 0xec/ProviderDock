@@ -1765,3 +1765,71 @@ fn background_probe_interception_is_opt_in_for_claude_desktop_and_antigravity() 
     assert!(enabled_ids.contains(&"claude-desktop"));
     assert!(enabled_ids.contains(&"antigravity"));
 }
+
+#[test]
+fn all_registered_agents_classify_availability_probes_consistently() {
+    let reg = agents::registry();
+    let availability_probe = json!({
+        "model": "glm-5.3",
+        "max_tokens": 1,
+        "stream": false,
+        "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.345"}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "quota"}]}]
+    });
+    let chat_availability_probe = json!({
+        "model": "glm-5.3",
+        "max_completion_tokens": 1,
+        "messages": [
+            {"role": "system", "content": "health"},
+            {"role": "user", "content": "hi"}
+        ]
+    });
+    let title_probe = json!({
+        "model": "glm-5.3",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "generate a title"}]
+    });
+
+    for agent in reg.all() {
+        let anth_cls = agent.classify_background_probe(
+            &availability_probe,
+            320,
+            crate::model::WireProtocol::Anthropic,
+        );
+        let chat_cls = agent.classify_background_probe(
+            &chat_availability_probe,
+            256,
+            crate::model::WireProtocol::OpenAiChat,
+        );
+        let title_cls = agent.classify_background_probe(
+            &title_probe,
+            192,
+            crate::model::WireProtocol::OpenAiChat,
+        );
+
+        if agent.intercept_background_probes() {
+            assert_eq!(
+                anth_cls,
+                Some(agents::BackgroundProbeKind::ModelAvailabilityCheck),
+                "agent={} failed anthropic availability probe classification",
+                agent.id()
+            );
+            assert_eq!(
+                chat_cls,
+                Some(agents::BackgroundProbeKind::ModelAvailabilityCheck),
+                "agent={} failed openai availability probe classification",
+                agent.id()
+            );
+            assert_eq!(
+                title_cls,
+                Some(agents::BackgroundProbeKind::BackgroundTask),
+                "agent={} failed title background task classification",
+                agent.id()
+            );
+        } else {
+            assert_eq!(anth_cls, None, "agent={} should not intercept", agent.id());
+            assert_eq!(chat_cls, None, "agent={} should not intercept", agent.id());
+            assert_eq!(title_cls, None, "agent={} should not intercept", agent.id());
+        }
+    }
+}
