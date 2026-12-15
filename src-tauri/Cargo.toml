@@ -7,7 +7,7 @@ edition = "2021"
 
 [lib]
 name = "providerdock_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -50,8 +50,8 @@ objc2-foundation = { version = "0.3", features = ["NSNotification"] }
 window-vibrancy = "0.8"
 
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
+codegen-units = 16
 opt-level = 3
 panic = "abort"
 strip = true
