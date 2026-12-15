@@ -34,7 +34,8 @@ dirs = "5"
 
 raw-window-handle = "0.6"
 toml_edit = "0.25.21"
-yaml_serde = "0.10"
+yaml-edit = "0.3"
+jsonc-parser = { version = "0.34", features = ["cst", "serde", "serde_json", "preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"

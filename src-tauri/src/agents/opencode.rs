@@ -10,11 +10,26 @@ use std::path::Path;
 
 pub struct OpenCodeAgent;
 
+const JSONC_PATH: &str = "~/.config/opencode/opencode.jsonc";
+const JSON_PATH: &str = "~/.config/opencode/opencode.json";
+
 fn primary_path() -> String {
-    if expand_home("~/.config/opencode/opencode.jsonc").exists() {
-        "~/.config/opencode/opencode.jsonc".to_string()
+    if expand_home(JSONC_PATH).is_file() {
+        JSONC_PATH.to_string()
     } else {
-        "~/.config/opencode/opencode.json".to_string()
+        JSON_PATH.to_string()
+    }
+}
+
+/// Return whichever OpenCode config files already exist (`opencode.jsonc`, `opencode.json`,
+/// or both); if neither exists yet, default to `opencode.json`.
+fn target_paths() -> Vec<String> {
+    let has_jsonc = expand_home(JSONC_PATH).is_file();
+    let has_json = expand_home(JSON_PATH).is_file();
+    match (has_jsonc, has_json) {
+        (true, true) => vec![JSONC_PATH.to_string(), JSON_PATH.to_string()],
+        (true, false) => vec![JSONC_PATH.to_string()],
+        (false, true) | (false, false) => vec![JSON_PATH.to_string()],
     }
 }
 
@@ -35,62 +50,18 @@ pub(crate) fn reset_opencode_in(dir: &Path, backup_root: &Path) -> Result<String
     Ok("已重置 OpenCode 为官方默认配置".into())
 }
 
-impl Agent for OpenCodeAgent {
-    fn id(&self) -> &str {
-        "opencode"
-    }
-
-    fn icon_file(&self) -> &str {
-        "opencode.svg"
-    }
-
-    fn is_installed(&self) -> bool {
-        command_exists("opencode")
-            || application_exists(&["OpenCode"])
-            || config_dir_exists("~/.config/opencode")
-    }
-
-    fn descriptor(&self) -> AgentDescriptor {
-        AgentDescriptor {
-            id: "opencode".into(),
-            display_name: "OpenCode".into(),
-            icon_glyph: "▣".into(),
-            supports_multi_provider: true,
-            primary_config_path: "~/.config/opencode/opencode.json".into(),
-            skills_dir: "~/.config/opencode/skills".into(),
-        }
-    }
-
-    fn default_ingress_protocol(&self) -> WireProtocol {
-        WireProtocol::OpenAiChat
-    }
-
-    fn extract_session_id(&self, headers: &[(String, String)], _body: &Value) -> Option<String> {
-        headers
-            .iter()
-            .find(|(k, _)| k == "x-opencode-session")
-            .or_else(|| headers.iter().find(|(k, _)| k == "x-session-id"))
-            .map(|(_, v)| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    }
-
-    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
+impl OpenCodeAgent {
+    fn render_config_for_path(&self, ctx: &PlanCtx<'_>, path_template: &str) -> String {
         let plan = ctx.plan;
-        let path = primary_path();
-        let mut root = read_jsonc(&expand_home(&path));
-        if !root.is_object() {
-            root = json!({});
+        let real = expand_home(path_template);
+        let root = read_jsonc_cst_strict(&real)
+            .unwrap_or_else(|_| parse_jsonc_cst("{}\n").expect("empty jsonc"));
+        let obj = root.object_value_or_set();
+        if obj.get("$schema").is_none() {
+            cst_set_prop(&obj, "$schema", &json!("https://opencode.ai/config.json"));
         }
-        let obj = root.as_object_mut().unwrap();
-        if !obj.contains_key("$schema") {
-            obj.insert("$schema".into(), json!("https://opencode.ai/config.json"));
-        }
-        obj.remove("provider");
-        let mut providers = obj
-            .get("providers")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
+        cst_remove_prop(&obj, "provider");
+        let providers = obj.object_value_or_set("providers");
 
         let ordered = ctx.ordered();
         if plan.route_mode == "proxy" {
@@ -100,9 +71,10 @@ impl Agent for OpenCodeAgent {
                 let label = ctx.model_display_name(&b.sub_id, &b.model_id);
                 models.insert(b.model_id.clone(), model_spec_to_opencode(spec, label));
             }
-            providers.insert(
-                "providerdock".into(),
-                json!({
+            cst_set_prop(
+                &providers,
+                "providerdock",
+                &json!({
                     "name": "ProviderDock",
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {
@@ -113,7 +85,7 @@ impl Agent for OpenCodeAgent {
                 }),
             );
         } else {
-            providers.remove("providerdock");
+            cst_remove_prop(&providers, "providerdock");
             let mut built: Vec<(String, Value)> = vec![];
             for b in &ordered {
                 let sub = match ctx.find_sub(&b.sub_id) {
@@ -176,22 +148,66 @@ impl Agent for OpenCodeAgent {
                 entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, display_name);
             }
             for (k, v) in built {
-                providers.insert(k, v);
+                cst_set_prop(&providers, &k, &v);
             }
         }
-        obj.insert("providers".into(), Value::Object(providers));
         if !plan.default_binding.model_id.is_empty() {
             let prefix = if plan.route_mode == "proxy" {
                 "providerdock".to_string()
             } else {
                 plan.default_binding.sub_id.clone()
             };
-            obj.insert(
-                "model".into(),
-                json!(format!("{}/{}", prefix, plan.default_binding.model_id)),
+            cst_set_prop(
+                &obj,
+                "model",
+                &json!(format!("{}/{}", prefix, plan.default_binding.model_id)),
             );
         }
-        json_pretty(&root)
+        cst_to_string_trailing_nl(&root)
+    }
+}
+
+impl Agent for OpenCodeAgent {
+    fn id(&self) -> &str {
+        "opencode"
+    }
+
+    fn icon_file(&self) -> &str {
+        "opencode.svg"
+    }
+
+    fn is_installed(&self) -> bool {
+        command_exists("opencode")
+            || application_exists(&["OpenCode"])
+            || config_dir_exists("~/.config/opencode")
+    }
+
+    fn descriptor(&self) -> AgentDescriptor {
+        AgentDescriptor {
+            id: "opencode".into(),
+            display_name: "OpenCode".into(),
+            icon_glyph: "▣".into(),
+            supports_multi_provider: true,
+            primary_config_path: "~/.config/opencode/opencode.json".into(),
+            skills_dir: "~/.config/opencode/skills".into(),
+        }
+    }
+
+    fn default_ingress_protocol(&self) -> WireProtocol {
+        WireProtocol::OpenAiChat
+    }
+
+    fn extract_session_id(&self, headers: &[(String, String)], _body: &Value) -> Option<String> {
+        headers
+            .iter()
+            .find(|(k, _)| k == "x-opencode-session")
+            .or_else(|| headers.iter().find(|(k, _)| k == "x-session-id"))
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {
+        self.render_config_for_path(ctx, &primary_path())
     }
 
     fn preview_config_with_mcp(&self, ctx: &PlanCtx<'_>, mcp_servers: &[Value]) -> String {
@@ -199,82 +215,109 @@ impl Agent for OpenCodeAgent {
         if mcp_servers.is_empty() {
             return base;
         }
-        let root: Value = serde_json::from_str(&base).unwrap_or_else(|_| json!({}));
-        let Ok((merged, _)) = merge_json_mcp_into_value_preserving(
+        let Ok(root) = parse_jsonc_cst(&base) else {
+            return base;
+        };
+        if merge_json_mcp_into_cst_preserving(
             "opencode",
             &primary_path(),
-            root,
+            &root,
             "mcp.servers",
             mcp_servers,
             JsonMcpFormat::OpenCode,
             None,
-        ) else {
+        )
+        .is_err()
+        {
             return base;
-        };
-        json_pretty(&merged)
+        }
+        cst_to_string_trailing_nl(&root)
     }
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
-        let path = primary_path();
-        let real = expand_home(&path);
-        // Validate existing config strictly so syntax errors abort instead of wiping user settings.
-        let _ = read_jsonc_strict(&real)?;
-        let content = self.preview_config(ctx);
-        atomic_write("opencode", &path, &content)?;
-        Ok(format!("已写入 {}", path))
+        let paths = target_paths();
+        // Validate all existing configs strictly first so syntax errors abort instead of partial writes.
+        for path in &paths {
+            let _ = read_jsonc_cst_strict(&expand_home(path))?;
+        }
+        for path in &paths {
+            let content = self.render_config_for_path(ctx, path);
+            atomic_write("opencode", path, &content)?;
+        }
+        Ok(format!("已写入 {}", paths.join("、")))
     }
 
     fn restore(&self) -> Result<(), String> {
-        let path = primary_path();
         restore_backup_if_exists("opencode_prompt", "~/.config/opencode/AGENTS.md")?;
-        let real = expand_home(&path);
-        if backup_file_path("opencode", &real).exists() {
-            restore_backup("opencode", &path)
-        } else {
-            remove_owned_mcp_entries("opencode", &path, "mcp.servers")?;
-            if real.exists() {
-                if let Ok(mut root) = read_jsonc_strict(&real) {
-                    if let Some(obj) = root.as_object_mut() {
-                        if let Some(provs) = obj.get_mut("providers").and_then(|v| v.as_object_mut()) {
-                            provs.remove("providerdock");
+        for path in target_paths() {
+            let real = expand_home(&path);
+            if backup_file_path("opencode", &real).exists() {
+                restore_backup("opencode", &path)?;
+            } else {
+                remove_owned_mcp_entries("opencode", &path, "mcp.servers")?;
+                if real.exists() {
+                    if let Ok(root) = read_jsonc_cst_strict(&real) {
+                        if let Some(obj) = root.object_value() {
+                            if let Some(provs) = obj.object_value("providers") {
+                                cst_remove_prop(&provs, "providerdock");
+                            }
+                            if obj
+                                .get("model")
+                                .and_then(|p| p.value())
+                                .and_then(|v| v.to_serde_value())
+                                .and_then(|v| v.as_str().map(|s| s.starts_with("providerdock/")))
+                                .unwrap_or(false)
+                            {
+                                cst_remove_prop(&obj, "model");
+                            }
+                            let _ = write_atomic(&real, cst_to_string_trailing_nl(&root).as_bytes());
                         }
-                        if obj
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.starts_with("providerdock/"))
-                            .unwrap_or(false)
-                        {
-                            obj.remove("model");
-                        }
-                        let _ = write_atomic(&real, json_pretty(&root).as_bytes());
                     }
                 }
             }
-            Ok(())
         }
+        Ok(())
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         // OpenCode V2 reads MCP servers from mcp.servers; the flat V1 map is
         // only decoded as a legacy diagnostic. Preserve foreign entries.
-        merge_json_mcp_and_write_preserving(
-            "opencode",
-            &primary_path(),
-            "mcp.servers",
-            servers,
-            JsonMcpFormat::OpenCode,
-            None,
-        )
+        for path in target_paths() {
+            merge_json_mcp_and_write_preserving(
+                "opencode",
+                &path,
+                "mcp.servers",
+                servers,
+                JsonMcpFormat::OpenCode,
+                None,
+            )?;
+        }
+        Ok(())
     }
 
     fn scan_mcp(&self) -> Vec<Value> {
-        let path = primary_path();
-        let v2 = read_json_mcp(&path, "mcp.servers");
-        if !v2.is_empty() {
-            return v2;
+        let mut out = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for path in target_paths() {
+            let v2 = read_json_mcp(&path, "mcp.servers");
+            let items = if !v2.is_empty() {
+                v2
+            } else {
+                // Legacy V1 flat layout, shown for display until the next sync migrates it.
+                read_json_mcp(&path, "mcp")
+            };
+            for item in items {
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if seen.insert(name) {
+                    out.push(item);
+                }
+            }
         }
-        // Legacy V1 flat layout, shown for display until the next sync migrates it.
-        read_json_mcp(&path, "mcp")
+        out
     }
 
     fn read_current_config(&self) -> Result<CurrentConfigView, String> {

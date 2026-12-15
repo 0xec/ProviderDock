@@ -33,12 +33,23 @@ fn regression_security_and_parsing_guards() {
         "https://example.com/v1/v1beta/models"
     );
 
-    // 4. JSONC block comments, BOM, trailing commas
+    // 4. JSONC block comments, BOM, trailing commas via jsonc-parser + CST comment preservation
     let raw_jsonc = "\u{feff}{\n/* block comment */\n\"model\": \"gpt-5\", // line\n\"arr\": [1, 2,],\n}";
-    let stripped = crate::agents::config_io::strip_jsonc(raw_jsonc);
-    let parsed: Value = serde_json::from_str(&stripped).expect("valid jsonc");
+    let parsed: Value = jsonc_parser::parse_to_serde_value(
+        raw_jsonc.strip_prefix('\u{feff}').unwrap_or(raw_jsonc),
+        &jsonc_parser::ParseOptions::default(),
+    )
+    .expect("valid jsonc");
     assert_eq!(parsed["model"], "gpt-5");
     assert_eq!(parsed["arr"], json!([1, 2]));
+
+    let cst = crate::agents::config_io::parse_jsonc_cst(raw_jsonc).expect("cst parse");
+    let obj = cst.object_value_or_set();
+    crate::agents::config_io::cst_set_prop(&obj, "model", &json!("deepseek-chat"));
+    let updated = crate::agents::config_io::cst_to_string_trailing_nl(&cst);
+    assert!(updated.contains("/* block comment */"), "block comment lost:\n{updated}");
+    assert!(updated.contains("// line"), "line comment lost:\n{updated}");
+    assert!(updated.contains("\"deepseek-chat\""), "updated value missing:\n{updated}");
 
     // 5. Codex 还原走 toml_edit 删表/删键，并保留被删表前的用户注释
     let managed_cfg = "model_provider = \"providerdock\"\nmodel_catalog_json = \"/tmp/catalog.json\"\n\n# keep me\n[model_providers.providerdock]\nbase_url = \"http://127.0.0.1:1/v1\"\n\n[model_providers.user]\nbase_url = \"https://example.com/v1\"\n";

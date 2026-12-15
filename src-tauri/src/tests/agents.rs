@@ -902,6 +902,130 @@ fn opencode_model_capabilities_modalities_and_reasoning() {
 }
 
 #[test]
+fn opencode_jsonc_preserves_comments_and_foreign_entries() {
+    let dir = std::env::temp_dir().join(format!("providerdock-opencode-jsonc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let oc_dir = dir.join(".config/opencode");
+    std::fs::create_dir_all(&oc_dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let jsonc_path = oc_dir.join("opencode.jsonc");
+    let json_path = oc_dir.join("opencode.json");
+    std::fs::write(
+        &jsonc_path,
+        r#"{
+  // header comment
+  "$schema": "https://opencode.ai/config.json",
+  /* block comment */
+  "providers": {
+    "custom-user": {
+      "name": "User Custom",
+      "package": "@opencode/ai/providers/openai-compatible",
+    },
+  },
+  "mcp": {
+    "servers": {
+      "user-mcp": {
+        "type": "local",
+        "command": ["npx", "user-mcp"],
+      },
+    },
+  },
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &json_path,
+        r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "legacy-json-user": {
+      "name": "Legacy JSON User",
+      "package": "@opencode/ai/providers/openai-compatible"
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let subs = vec![SubscriptionAccount {
+        id: "sub-1".into(),
+        provider_id: "deepseek".into(),
+        name: "DeepSeek".into(),
+        endpoint: "https://api.deepseek.com".into(),
+        api_key: "sk-test".into(),
+        protocol: "openai-chat".into(),
+        models: vec![ModelSpec::new("deepseek-chat", 128, 8, &["text"], &[])],
+        ..Default::default()
+    }];
+    let plan = AgentConfigPlan {
+        agent_id: "opencode".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 19999,
+        bindings: vec![AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub-1".into(),
+            model_id: "deepseek-chat".into(),
+        },
+        env: Default::default(),
+    };
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+
+    let oc = agents::registry().get("opencode").unwrap();
+    oc.setup(&ctx).unwrap();
+    let after_setup = std::fs::read_to_string(&jsonc_path).unwrap();
+    assert!(after_setup.contains("// header comment"), "lost line comment:\n{after_setup}");
+    assert!(after_setup.contains("/* block comment */"), "lost block comment:\n{after_setup}");
+    assert!(after_setup.contains("\"custom-user\""), "lost foreign provider:\n{after_setup}");
+    assert!(after_setup.contains("\"providerdock\""), "missing providerdock:\n{after_setup}");
+    let after_setup_json = std::fs::read_to_string(&json_path).unwrap();
+    assert!(after_setup_json.contains("\"legacy-json-user\""), "lost json foreign provider:\n{after_setup_json}");
+    assert!(after_setup_json.contains("\"providerdock\""), "missing providerdock in json:\n{after_setup_json}");
+
+    oc.sync_mcp(&[json!({
+        "name": "dock-mcp",
+        "transport": "stdio",
+        "command": "node",
+        "args": ["server.js"],
+        "enabled": true,
+    })])
+    .unwrap();
+    let after_mcp = std::fs::read_to_string(&jsonc_path).unwrap();
+    assert!(after_mcp.contains("// header comment"), "mcp sync lost comment:\n{after_mcp}");
+    assert!(after_mcp.contains("\"user-mcp\""), "mcp sync lost user-mcp:\n{after_mcp}");
+    assert!(after_mcp.contains("\"dock-mcp\""), "mcp sync missing dock-mcp:\n{after_mcp}");
+    let after_mcp_json = std::fs::read_to_string(&json_path).unwrap();
+    assert!(after_mcp_json.contains("\"dock-mcp\""), "mcp sync missing dock-mcp in json:\n{after_mcp_json}");
+
+    // Remove .orig backups (keep mcp_owned metadata) to exercise in-place CST restore on both files
+    let _ = std::fs::remove_file(agents::config_io::backup_file_path("opencode", &jsonc_path));
+    let _ = std::fs::remove_file(agents::config_io::backup_file_path("opencode", &json_path));
+    oc.restore().unwrap();
+    let after_restore = std::fs::read_to_string(&jsonc_path).unwrap();
+    assert!(after_restore.contains("// header comment"), "restore lost comment:\n{after_restore}");
+    assert!(after_restore.contains("/* block comment */"), "restore lost block comment:\n{after_restore}");
+    assert!(after_restore.contains("\"custom-user\""), "restore lost custom-user:\n{after_restore}");
+    assert!(after_restore.contains("\"user-mcp\""), "restore lost user-mcp:\n{after_restore}");
+    assert!(!after_restore.contains("\"providerdock\""), "restore left providerdock:\n{after_restore}");
+    assert!(!after_restore.contains("\"dock-mcp\""), "restore left dock-mcp:\n{after_restore}");
+    let after_restore_json = std::fs::read_to_string(&json_path).unwrap();
+    assert!(after_restore_json.contains("\"legacy-json-user\""), "restore lost legacy-json-user:\n{after_restore_json}");
+    assert!(!after_restore_json.contains("\"providerdock\""), "restore left providerdock in json:\n{after_restore_json}");
+    assert!(!after_restore_json.contains("\"dock-mcp\""), "restore left dock-mcp in json:\n{after_restore_json}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
     let dir = std::env::temp_dir().join(format!("providerdock-omp-mime-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -945,27 +1069,40 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
     };
     let omp = agents::registry().get("omp").unwrap();
     let yml = omp.preview_config(&ctx);
-    let parsed: yaml_serde::Value = yaml_serde::from_str(&yml).unwrap();
-    let model = &parsed["providers"]["providerdock"]["models"][0];
-    let modalities: Vec<&str> = model["input"]
-        .as_sequence()
+    let parsed = yml.parse::<yaml_edit::Document>().unwrap();
+    let model_node = parsed
+        .as_mapping()
         .unwrap()
-        .iter()
-        .filter_map(|s| s.as_str())
+        .get_mapping("providers")
+        .unwrap()
+        .get_mapping("providerdock")
+        .unwrap()
+        .get_sequence("models")
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let model = model_node.as_mapping().unwrap();
+    let modalities: Vec<String> = model
+        .get_sequence("input")
+        .unwrap()
+        .values()
+        .filter_map(|s| s.as_scalar().map(|sc| sc.as_string()))
         .collect();
     assert_eq!(modalities, vec!["text", "image"], "got:\n{}", yml);
     assert!(!yml.contains("image/png"), "got:\n{}", yml);
     assert!(!yml.contains("image/jpeg"), "got:\n{}", yml);
     assert!(!yml.contains("pdf"), "got:\n{}", yml);
     assert!(!yml.contains("video"), "got:\n{}", yml);
-    let efforts: Vec<&str> = model["thinking"]["efforts"]
-        .as_sequence()
+    let efforts: Vec<String> = model
+        .get_mapping("thinking")
         .unwrap()
-        .iter()
-        .filter_map(|s| s.as_str())
+        .get_sequence("efforts")
+        .unwrap()
+        .values()
+        .filter_map(|s| s.as_scalar().map(|sc| sc.as_string()))
         .collect();
     assert_eq!(efforts, vec!["low", "high", "max"], "got:\n{}", yml);
-    assert!(!efforts.contains(&"none"), "got:\n{}", yml);
+    assert!(!efforts.iter().any(|e| e == "none"), "got:\n{}", yml);
 
     // 验证 SQLite 读取历史遗留 MIME 模态时自动自愈
     let db = crate::storage::Db::open_in_memory().unwrap();
@@ -1184,16 +1321,33 @@ fn all_agents_preserve_exact_model_display_name() {
         let plan = mk_plan("omp", mode);
         let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
         let yml = omp.preview_config(&ctx);
-        let parsed: yaml_serde::Value = yaml_serde::from_str(&yml).unwrap();
+        let parsed = yml.parse::<yaml_edit::Document>().unwrap();
         let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
-        let models = parsed["providers"][prov_key]["models"].as_sequence().unwrap();
-        let pairs: Vec<(&str, &str)> = models
-            .iter()
-            .map(|m| (m["id"].as_str().unwrap(), m["name"].as_str().unwrap()))
+        let models = parsed
+            .as_mapping()
+            .unwrap()
+            .get_mapping("providers")
+            .unwrap()
+            .get_mapping(prov_key)
+            .unwrap()
+            .get_sequence("models")
+            .unwrap();
+        let pairs: Vec<(String, String)> = models
+            .values()
+            .map(|m| {
+                let map = m.as_mapping().unwrap();
+                (
+                    map.get("id").unwrap().as_scalar().unwrap().as_string(),
+                    map.get("name").unwrap().as_scalar().unwrap().as_string(),
+                )
+            })
             .collect();
         assert_eq!(
             pairs,
-            vec![("qwen-next", "qwen4 35b a3b"), ("glm-5.4", "glm-5.4")],
+            vec![
+                ("qwen-next".to_string(), "qwen4 35b a3b".to_string()),
+                ("glm-5.4".to_string(), "glm-5.4".to_string()),
+            ],
             "got:\n{}",
             yml
         );

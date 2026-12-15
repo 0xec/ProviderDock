@@ -1,6 +1,8 @@
 //! Config file IO: backups, atomic writes, JSONC parsing, and small JSON helpers.
 
 use crate::paths::{backups_dir, expand_home};
+use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use jsonc_parser::{parse_to_serde_value, ParseOptions};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,8 +92,8 @@ pub fn read_jsonc(path: &Path) -> Value {
     read_jsonc_strict(path).unwrap_or(json!({}))
 }
 
-/// Strictly parse a JSON/JSONC file for read-modify-write paths.
-/// Returns `Ok(json!({}))` ONLY when the file does not exist or is whitespace-empty;
+/// Strictly parse a JSON/JSONC file for read-modify-write paths using `jsonc-parser`.
+/// Returns `Ok(json!({}))` ONLY when the file does not exist or has no root value;
 /// returns `Err` on I/O or syntax errors so callers never overwrite a user's config with `{}`.
 pub fn read_jsonc_strict(path: &Path) -> Result<Value, String> {
     if !path.exists() {
@@ -99,116 +101,100 @@ pub fn read_jsonc_strict(path: &Path) -> Result<Value, String> {
     }
     let text = fs::read_to_string(path)
         .map_err(|e| format!("无法读取配置文件 {}：{}", path.display(), e))?;
-    let stripped = strip_jsonc(&text);
-    if stripped.trim().is_empty() {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if trimmed.trim().is_empty() {
         return Ok(json!({}));
     }
-    let val = serde_json::from_str::<Value>(&stripped).map_err(|e| {
-        format!(
-            "配置文件 {} JSON 语法解析失败（已中止写入以防清空原配置）：{}",
-            path.display(),
-            e
-        )
-    })?;
-    if !val.is_object() {
-        return Err(format!(
+    let parsed: Option<Value> =
+        parse_to_serde_value(trimmed, &ParseOptions::default()).map_err(|e| {
+            format!(
+                "配置文件 {} JSON/JSONC 语法解析失败（已中止写入以防清空原配置）：{}",
+                path.display(),
+                e
+            )
+        })?;
+    match parsed {
+        None => Ok(json!({})),
+        Some(val) if val.is_object() => Ok(val),
+        Some(_) => Err(format!(
             "配置文件 {} 根节点不是 JSON 对象（已中止写入以防清空原配置）",
             path.display()
-        ));
+        )),
     }
-    Ok(val)
 }
 
-pub fn strip_jsonc(raw: &str) -> String {
-    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    let mut no_comments = String::with_capacity(raw.len());
-    let chars: Vec<char> = raw.chars().collect();
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_str {
-            no_comments.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            i += 1;
-        } else if c == '"' {
-            in_str = true;
-            no_comments.push(c);
-            i += 1;
-        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            if i < chars.len() {
-                no_comments.push('\n');
-                i += 1;
-            }
-        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                if chars[i] == '\n' {
-                    no_comments.push('\n');
-                }
-                i += 1;
-            }
-            if i + 1 < chars.len() {
-                i += 2;
-            } else {
-                i = chars.len();
-            }
-        } else {
-            no_comments.push(c);
-            i += 1;
-        }
-    }
+/// Parse a JSON/JSONC string into a lossless CST root node, preserving comments and formatting.
+pub fn parse_jsonc_cst(text: &str) -> Result<CstRootNode, String> {
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let src = if clean.trim().is_empty() { "{}\n" } else { clean };
+    CstRootNode::parse(src, &ParseOptions::default())
+        .map_err(|e| format!("JSON/JSONC 语法解析失败：{}", e))
+}
 
-    // Second pass: strip trailing commas before `}` or `]` outside strings.
-    let chars: Vec<char> = no_comments.chars().collect();
-    let mut out = String::with_capacity(no_comments.len());
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_str {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            i += 1;
-        } else if c == '"' {
-            in_str = true;
-            out.push(c);
-            i += 1;
-        } else if c == ',' {
-            let mut j = i + 1;
-            while j < chars.len() && chars[j].is_whitespace() {
-                j += 1;
-            }
-            if j < chars.len() && (chars[j] == '}' || chars[j] == ']') {
-                // Skip trailing comma.
-                i += 1;
-            } else {
-                out.push(c);
-                i += 1;
-            }
-        } else {
-            out.push(c);
-            i += 1;
+/// Strictly read and parse a JSON/JSONC file into a lossless CST root node.
+/// Returns an empty `{}` CST when the file does not exist or is whitespace-only.
+pub fn read_jsonc_cst_strict(path: &Path) -> Result<CstRootNode, String> {
+    if !path.exists() {
+        return parse_jsonc_cst("{}\n");
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("无法读取配置文件 {}：{}", path.display(), e))?;
+    let root = parse_jsonc_cst(&text)
+        .map_err(|e| format!("配置文件 {} {}（已中止写入以防清空原配置）", path.display(), e))?;
+    if let Some(val) = root.value() {
+        if val.as_object().is_none() {
+            return Err(format!(
+                "配置文件 {} 根节点不是 JSON 对象（已中止写入以防清空原配置）",
+                path.display()
+            ));
         }
     }
-    out
+    Ok(root)
+}
+
+/// Convert a `serde_json::Value` into a `jsonc_parser::cst::CstInputValue`.
+pub fn serde_to_cst_value(val: &Value) -> CstInputValue {
+    match val {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(b) => CstInputValue::Bool(*b),
+        Value::Number(n) => CstInputValue::Number(n.to_string()),
+        Value::String(s) => CstInputValue::String(s.clone()),
+        Value::Array(arr) => CstInputValue::Array(arr.iter().map(serde_to_cst_value).collect()),
+        Value::Object(map) => CstInputValue::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), serde_to_cst_value(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// Insert or update a property on a `CstObject` while preserving surrounding comments.
+pub fn cst_set_prop(obj: &CstObject, key: &str, val: &Value) {
+    let cst_val = serde_to_cst_value(val);
+    if let Some(prop) = obj.get(key) {
+        prop.set_value(cst_val);
+    } else {
+        obj.append(key, cst_val);
+    }
+}
+
+/// Remove a property from a `CstObject` if present. Returns `true` if removed.
+pub fn cst_remove_prop(obj: &CstObject, key: &str) -> bool {
+    if let Some(prop) = obj.get(key) {
+        prop.remove();
+        true
+    } else {
+        false
+    }
+}
+
+/// Serialize a `CstRootNode` ensuring a trailing newline.
+pub fn cst_to_string_trailing_nl(root: &CstRootNode) -> String {
+    let mut s = root.to_string();
+    if !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s
 }
 
 pub fn str_field(v: &Value, key: &str) -> String {
