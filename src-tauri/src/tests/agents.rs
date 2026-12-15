@@ -28,11 +28,11 @@ fn agent_registry_has_unique_ids_valid_icons_and_quirks() {
 
     let cd = reg.get("claude-desktop").unwrap();
     assert_eq!(cd.default_ingress_protocol(), WireProtocol::Anthropic);
-    assert_eq!(cd.public_model_id(0, "deepseek-chat"), "claude-sonnet-4-5");
+    assert_eq!(cd.public_model_id(0, "deepseek-chat"), "claude-sonnet-5-5");
     assert_eq!(cd.public_model_id(0, "claude-opus-4"), "claude-opus-4");
     assert_eq!(
-        cd.normalize_incoming_model("claude-sonnet-4-5[1m]"),
-        "claude-sonnet-4-5"
+        cd.normalize_incoming_model("claude-sonnet-5-5[1m]"),
+        "claude-sonnet-5-5"
     );
 
     let codex = reg.get("codex").unwrap();
@@ -94,9 +94,10 @@ fn claude_desktop_preview_emits_effort_and_behaves_as() {
     let text = cd.preview_config(&ctx);
     let v: Value = serde_json::from_str(&text).unwrap();
     let m = v["inferenceModels"][0].clone();
-    assert_eq!(m["name"], "claude-sonnet-4-5");
-    // 别名映射到目录里带 effort 档位的模型（4-6 世代），而非无档位的 4-5。
-    assert_eq!(m["behavesAs"], "claude-sonnet-4-6");
+    assert_eq!(m["name"], "claude-sonnet-5-5");
+    // 别名映射到目录里带 effort 档位的模型；使用 Auto 模式受支持且默认开启的型号，
+    // 避免 claude-*-4-5 这类旧 ID 让 Desktop 判定 Auto 不可用。
+    assert_eq!(m["behavesAs"], "claude-sonnet-5-5");
     // Desktop 的条目 schema 里 maxEffort 只接受单个枚举值，写数组会触发
     // "maxEffort dropped: not an accepted value" 警告；档位经 behavesAs 目录继承，
     // 全局默认档位写顶层 defaultModelEffort。
@@ -153,13 +154,13 @@ fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
     let entries = v["inferenceModels"].as_array().unwrap().clone();
     let big = entries
         .iter()
-        .find(|m| m["name"] == "claude-sonnet-4-5")
+        .find(|m| m["name"] == "claude-sonnet-5-5")
         .expect("first binding");
     assert_eq!(big["supports1m"], json!(true));
     assert_eq!(big["prefer1m"], json!(true));
     let small = entries
         .iter()
-        .find(|m| m["name"] == "claude-opus-4-5")
+        .find(|m| m["name"] == "claude-opus-5-5")
         .expect("second binding");
     assert!(small.get("supports1m").is_none(), "got: {:?}", small);
     assert!(small.get("prefer1m").is_none(), "got: {:?}", small);
