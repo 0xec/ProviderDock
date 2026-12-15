@@ -25,6 +25,7 @@ fn is_valid_posix_credential_ref(name: &str) -> bool {
 
 pub(crate) fn write_atomic_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
+        #[cfg(unix)]
         let existed = parent.exists();
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败：{} ({})", parent.display(), e))?;
