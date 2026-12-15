@@ -36,6 +36,10 @@ fn table() -> HashMap<&'static str, &'static str> {
         "antigravity.svg",
         include_str!("../icons_svg/antigravity.svg"),
     );
+    m.insert("qwen.svg", include_str!("../icons_svg/qwen.svg"));
+    m.insert("codebuddy.svg", include_str!("../icons_svg/codebuddy.svg"));
+    m.insert("kimi.svg", include_str!("../icons_svg/kimi.svg"));
+    m.insert("zcode.svg", include_str!("../icons_svg/zcode.svg"));
     m
 }
 

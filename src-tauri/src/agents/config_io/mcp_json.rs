@@ -24,6 +24,10 @@ pub enum JsonMcpFormat {
     Standard,
     OpenCode,
     ClaudeDesktopStdio,
+    /// Qwen：HTTP 用 `httpUrl`，SSE 用 `url`，stdio 用 `command` / `args`。
+    Qwen,
+    /// ZCode CLI：`type` 为 `stdio` / `http` / `sse`，远程传输带 `url`。
+    Zcode,
 }
 
 fn should_remove_owned_entry(owned: &OwnedMcpEntry, current: Option<&Value>) -> bool {
@@ -89,6 +93,38 @@ pub fn render_json_mcp_map(
                     }
                     out.insert(name, entry);
                 }
+                JsonMcpFormat::Qwen => {
+                    let url = extract_http_url(&transport);
+                    let headers = m_headers(m);
+                    let sse = is_sse_transport(&transport);
+                    let mut entry = if sse {
+                        json!({ "url": url })
+                    } else {
+                        json!({ "httpUrl": url })
+                    };
+                    if let Value::Object(h) = &headers {
+                        if !h.is_empty() {
+                            entry["headers"] = headers;
+                        }
+                    }
+                    out.insert(name, entry);
+                }
+                JsonMcpFormat::Zcode => {
+                    let url = extract_http_url(&transport);
+                    let headers = m_headers(m);
+                    let kind = if is_sse_transport(&transport) {
+                        "sse"
+                    } else {
+                        "http"
+                    };
+                    let mut entry = json!({"type": kind, "url": url, "enabled": true});
+                    if let Value::Object(h) = &headers {
+                        if !h.is_empty() {
+                            entry["headers"] = headers;
+                        }
+                    }
+                    out.insert(name, entry);
+                }
             }
         } else {
             let parts = parse_shell_args(&transport);
@@ -118,7 +154,7 @@ pub fn render_json_mcp_map(
                     }
                     out.insert(name, entry);
                 }
-                JsonMcpFormat::Standard => {
+                JsonMcpFormat::Standard | JsonMcpFormat::Zcode => {
                     let mut entry = json!({
                         "type": "stdio",
                         "command": parts[0],
@@ -132,10 +168,27 @@ pub fn render_json_mcp_map(
                     }
                     out.insert(name, entry);
                 }
+                JsonMcpFormat::Qwen => {
+                    let mut entry = json!({
+                        "command": parts[0],
+                        "args": &parts[1..],
+                    });
+                    if let Value::Object(e) = &env {
+                        if !e.is_empty() {
+                            entry["env"] = env;
+                        }
+                    }
+                    out.insert(name, entry);
+                }
             }
         }
     }
     Ok(Value::Object(out))
+}
+
+fn is_sse_transport(transport: &str) -> bool {
+    let lower = transport.trim().to_ascii_lowercase();
+    lower.starts_with("sse ") || lower.starts_with("sse:")
 }
 
 pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
@@ -198,6 +251,9 @@ pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
         let mut url = str_field(entry, "url");
         if url.trim().is_empty() {
             url = str_field(entry, "serverUrl");
+        }
+        if url.trim().is_empty() {
+            url = str_field(entry, "httpUrl");
         }
         let is_remote = !url.trim().is_empty();
         let transport = if is_remote {

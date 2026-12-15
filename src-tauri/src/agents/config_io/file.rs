@@ -38,6 +38,24 @@ pub fn atomic_write(agent_id: &str, path_template: &str, content: &str) -> Resul
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
 
+/// 与 `atomic_write` 相同，写完后把文件权限收成仅所有者可读写。
+/// 用于会落下明文 API key 的 harness 配置。
+pub fn atomic_write_private(
+    agent_id: &str,
+    path_template: &str,
+    content: &str,
+) -> Result<(), String> {
+    atomic_write(agent_id, path_template, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let real = expand_home(path_template);
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("无法收紧配置权限：{} ({})", real.display(), e))?;
+    }
+    Ok(())
+}
+
 pub fn atomic_replace(path: &Path, content: &str) -> Result<(), String> {
     write_atomic(path, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
@@ -126,7 +144,11 @@ pub fn read_jsonc_strict(path: &Path) -> Result<Value, String> {
 /// Parse a JSON/JSONC string into a lossless CST root node, preserving comments and formatting.
 pub fn parse_jsonc_cst(text: &str) -> Result<CstRootNode, String> {
     let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let src = if clean.trim().is_empty() { "{}\n" } else { clean };
+    let src = if clean.trim().is_empty() {
+        "{}\n"
+    } else {
+        clean
+    };
     CstRootNode::parse(src, &ParseOptions::default())
         .map_err(|e| format!("JSON/JSONC 语法解析失败：{}", e))
 }
@@ -139,8 +161,13 @@ pub fn read_jsonc_cst_strict(path: &Path) -> Result<CstRootNode, String> {
     }
     let text = fs::read_to_string(path)
         .map_err(|e| format!("无法读取配置文件 {}：{}", path.display(), e))?;
-    let root = parse_jsonc_cst(&text)
-        .map_err(|e| format!("配置文件 {} {}（已中止写入以防清空原配置）", path.display(), e))?;
+    let root = parse_jsonc_cst(&text).map_err(|e| {
+        format!(
+            "配置文件 {} {}（已中止写入以防清空原配置）",
+            path.display(),
+            e
+        )
+    })?;
     if let Some(val) = root.value() {
         if val.as_object().is_none() {
             return Err(format!(

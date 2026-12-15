@@ -2,15 +2,20 @@ pub mod antigravity;
 // pub mod antigravity_cli; // Antigravity CLI 已停用：wrapper 与独立配置目录已清理，与桌面版共用 ~/.gemini
 pub mod claude_code;
 pub mod claude_desktop;
+pub mod codebuddy;
 pub mod codex;
 pub mod config_io;
 pub mod dsh;
 pub mod grok_build;
+pub mod kimi;
 pub mod mcp_bridge_config;
+pub mod mimocode;
 pub mod omp;
 pub mod opencode;
 pub mod pi;
 pub mod probe;
+pub mod qwen;
+pub mod zcode;
 
 pub use probe::BackgroundProbeKind;
 
@@ -293,7 +298,10 @@ pub fn command_exists(command: &str) -> bool {
     } else if let Some(program_data) = env::var_os("ProgramData") {
         dirs.push(PathBuf::from(program_data).join("chocolatey/bin"));
     }
-    dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
     let dirs_check = |dir: &PathBuf| {
         if cfg!(windows) {
             ["exe", "cmd", "bat", "ps1"]
@@ -606,6 +614,11 @@ impl AgentRegistry {
                 // Arc::new(antigravity_cli::AntigravityCliAgent), // 已停用（见文件头模块注释）
                 Arc::new(grok_build::GrokBuildAgent),
                 Arc::new(dsh::DshAgent),
+                Arc::new(qwen::QwenAgent),
+                Arc::new(codebuddy::CodeBuddyAgent),
+                Arc::new(kimi::KimiAgent),
+                Arc::new(mimocode::MimoCodeAgent),
+                Arc::new(zcode::ZcodeAgent),
             ],
         }
     }
@@ -649,11 +662,7 @@ pub fn agent_by_id(id: &str) -> Option<AgentDescriptor> {
     registry().get(id).map(|a| a.descriptor())
 }
 
-pub fn preview_config_with_mcp(
-    agent_id: &str,
-    ctx: &PlanCtx<'_>,
-    mcp_servers: &[Value],
-) -> String {
+pub fn preview_config_with_mcp(agent_id: &str, ctx: &PlanCtx<'_>, mcp_servers: &[Value]) -> String {
     registry()
         .get(agent_id)
         .map(|a| a.preview_config_with_mcp(ctx, mcp_servers))
@@ -700,6 +709,22 @@ pub fn reset_to_factory_default(agent_id: &str) -> Result<String, String> {
         .get(agent_id)
         .ok_or_else(|| format!("未知 Agent: {}", agent_id))?;
     ag.reset_to_factory_default()
+}
+
+/// 按订阅上的协议标记解析上游线协议。没有订阅时回落到 OpenAI Chat。
+pub(crate) fn protocol_for_sub(sub: Option<&SubscriptionAccount>) -> WireProtocol {
+    match sub {
+        None => WireProtocol::OpenAiChat,
+        Some(s) => {
+            if let Some(prov) = crate::providers::registry().get(&s.provider_id) {
+                prov.resolve_upstream_protocol(s, WireProtocol::OpenAiChat, "")
+            } else if !s.protocol.contains('/') {
+                WireProtocol::from_label(&s.protocol).unwrap_or(WireProtocol::OpenAiChat)
+            } else {
+                WireProtocol::OpenAiChat
+            }
+        }
+    }
 }
 
 /// Resolve the inference endpoint for a subscription + wire protocol via its Provider.
