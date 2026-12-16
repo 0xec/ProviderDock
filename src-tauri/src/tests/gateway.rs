@@ -426,6 +426,71 @@ async fn e2e_health_probe_keeps_resolved_binding_instead_of_default() {
 }
 
 #[tokio::test]
+async fn e2e_claude_desktop_api_hello_probe_is_answered_locally() {
+    // Point the subscription at a closed port: a forwarded probe would fail with 502.
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let sub = SubscriptionAccount {
+        id: "sub_closed".into(),
+        provider_id: "custom".into(),
+        name: "OpenCode".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", closed_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "deepseek-v4.1-flash",
+            128,
+            8,
+            &["text"],
+            &[],
+        )],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_closed".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_closed".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        },
+        env: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    let raw_req =
+        "HEAD /route/claude-desktop/api/hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    let resp = send_to_gateway_pipeline(app.clone(), raw_req.as_bytes()).await;
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "got: {resp}");
+    assert!(
+        resp.ends_with("\r\n\r\n"),
+        "HEAD probe must have an empty body: {resp}"
+    );
+    let logs = app.db.lock().unwrap().load_usage_logs(10).unwrap();
+    assert!(
+        logs.is_empty(),
+        "probe must not be recorded in usage logs: {logs:?}"
+    );
+
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let get_resp = cd
+        .handle_local_endpoint("GET", "/api/hello?probe=1", &[], &app.subs(), None)
+        .expect("GET /api/hello handled locally");
+    assert_eq!(get_resp.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_resp.body).unwrap()["status"],
+        "ok"
+    );
+}
+
+#[tokio::test]
 async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
     let chat_sse = concat!(
         "data: {\"id\":\"chat_e2e\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\n",

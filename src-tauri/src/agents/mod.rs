@@ -526,6 +526,27 @@ pub trait Agent: Send + Sync {
         subs: &[SubscriptionAccount],
         plan: Option<&AgentConfigPlan>,
     ) -> Option<GatewayLocalResponse> {
+        // Claude Desktop probes HEAD/GET /api/hello to verify connectivity.
+        // Answer locally so the probe is neither forwarded to an upstream
+        // provider that does not implement it nor recorded in the usage log.
+        if (method == "HEAD" || method == "GET")
+            && (upstream_suffix == "/api/hello" || upstream_suffix.starts_with("/api/hello?"))
+        {
+            let (content_type, body) = if method == "HEAD" {
+                ("text/plain", Vec::new())
+            } else {
+                (
+                    "application/json",
+                    serde_json::to_vec(&json!({"status": "ok"})).unwrap_or_default(),
+                )
+            };
+            return Some(GatewayLocalResponse {
+                status: 200,
+                content_type,
+                body,
+            });
+        }
+
         if method == "GET"
             && (upstream_suffix == "/v1/models"
                 || upstream_suffix == "/models"
