@@ -24,7 +24,11 @@ import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
-import { initialVersionClickState, nextVersionClicks } from "../versionReveal";
+import {
+  VERSION_REVEAL_MS,
+  initialVersionClickState,
+  nextVersionClicks,
+} from "../versionReveal";
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
@@ -93,6 +97,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     versionClicks.current = next;
     if (next.revealed) setShowBuildTime(true);
   };
+
+  useEffect(() => {
+    if (!showBuildTime) return;
+    const timer = window.setTimeout(() => {
+      versionClicks.current = initialVersionClickState;
+      setShowBuildTime(false);
+    }, VERSION_REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [showBuildTime]);
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => setAppVersion(""));
