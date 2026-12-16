@@ -22,7 +22,7 @@ import { HolderOutlined } from "@ant-design/icons";
 import { useSnapshot, useToast } from "../store";
 import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
-import { SurfaceCard } from "../components/ui";
+import { CollapsibleSidebar, SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
 import {
   VERSION_REVEAL_MS,
@@ -177,7 +177,13 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
       const msg = await api.setSetting(key, value);
       toast(msg || successMsg || "✓ 设置已保存");
       await reload();
-      if (key.startsWith("theme") || key.includes("Preset") || key === "highContrast" || key === "customAccent") {
+      if (
+        key.startsWith("theme") ||
+        key.includes("Preset") ||
+        key === "highContrast" ||
+        key === "customAccent" ||
+        key === "uiAnimations"
+      ) {
         notifyThemeChanged();
       }
       if (key === "winWidgetMode") {
@@ -236,6 +242,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
           <>
             <Title level={4} style={{ marginTop: 0 }}>外观与颜色</Title>
             <Paragraph type="secondary">配置应用的视觉主题模式、对比度与浅色/深色配色方案。</Paragraph>
+            <SettingRow
+              label="界面动画"
+              description="侧栏折叠、模型列表展开与页面切换时使用过渡动效；关闭后立即切换"
+            >
+              <Switch
+                checked={settings.uiAnimations !== false}
+                onChange={(v) => saveSetting("uiAnimations", String(v))}
+              />
+            </SettingRow>
             <SettingRow label="主题模式">
               <Segmented
                 value={settings.themeMode}
@@ -654,8 +669,8 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
 
   return (
     <Layout style={{ height: "100%", width: "100%", background: "transparent" }}>
-      {sidebarOpen && (
-        <Sider width={210} style={{ background: "transparent", borderRight: "1px solid rgba(128,128,128,0.18)" }}>
+      <CollapsibleSidebar open={sidebarOpen} width={210}>
+        <Sider width={210} style={{ height: "100%", background: "transparent", borderRight: "1px solid rgba(128,128,128,0.18)" }}>
           <div style={{ padding: "14px 16px 6px" }}>
             <Text type="secondary" style={{ fontSize: 12 }}>全局设置</Text>
           </div>
@@ -669,9 +684,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             style={{ borderInlineEnd: "none", background: "transparent" }}
           />
         </Sider>
-      )}
+      </CollapsibleSidebar>
       <Content style={{ overflow: "auto", padding: "20px 28px" }}>
-        <div>{body()}</div>
+        <div key={category} className="ui-page">{body()}</div>
       </Content>
     </Layout>
   );

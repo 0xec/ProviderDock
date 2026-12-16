@@ -36,6 +36,138 @@ body,
   background: transparent;
 }
 
+/* ---------- UI motion ----------
+   Every transition added for interface polish reads its duration from these
+   variables, so Settings → 界面动画 switches the whole app to instant. */
+:root {
+  --ui-motion-fast: 140ms;
+  --ui-motion-base: 220ms;
+  --ui-motion-slow: 280ms;
+  --ui-motion-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ui-stagger: 28ms;
+}
+
+html[data-ui-motion="off"] {
+  --ui-motion-fast: 0ms;
+  --ui-motion-base: 0ms;
+  --ui-motion-slow: 0ms;
+  --ui-stagger: 0ms;
+}
+
+@keyframes ui-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ui-widget-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ui-list-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ui-page {
+  animation: ui-page-in var(--ui-motion-base) var(--ui-motion-ease) both;
+}
+
+.ui-fade-in {
+  animation: ui-fade-in var(--ui-motion-base) var(--ui-motion-ease) both;
+}
+
+.ui-pop-in {
+  animation: ui-pop-in var(--ui-motion-fast) var(--ui-motion-ease) both;
+}
+
+.ui-widget-in {
+  animation: ui-widget-in var(--ui-motion-base) var(--ui-motion-ease) both;
+}
+
+.ui-list-item {
+  animation: ui-list-item-in var(--ui-motion-fast) var(--ui-motion-ease) both;
+  animation-delay: calc(var(--ui-stagger) * var(--ui-index, 0));
+}
+
+.ui-toggle-chip {
+  transition:
+    background-color var(--ui-motion-fast) ease,
+    color var(--ui-motion-fast) ease,
+    opacity var(--ui-motion-fast) ease,
+    transform var(--ui-motion-fast) var(--ui-motion-ease);
+}
+
+.ui-toggle-chip:active {
+  transform: scale(0.92);
+}
+
+.ui-surface-ease {
+  transition:
+    background-color var(--ui-motion-base) linear,
+    border-color var(--ui-motion-base) linear,
+    border-radius var(--ui-motion-base) var(--ui-motion-ease);
+}
+
+.ui-sidebar {
+  overflow: hidden;
+  flex: 0 0 auto;
+  transition: width var(--ui-motion-base) var(--ui-motion-ease);
+}
+
+.ui-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--ui-motion-base) var(--ui-motion-ease);
+}
+
+.ui-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.ui-collapse > * {
+  overflow: hidden;
+  min-height: 0;
+}
+
 /* The window is frameless, so Windows caption buttons need custom interaction states. */
 #root .window-controls {
   display: inline-flex;

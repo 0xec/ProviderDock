@@ -65,6 +65,16 @@ function systemPrefersDark() {
   );
 }
 
+export function uiMotionEnabled(s: Partial<Settings> | null) {
+  return s?.uiAnimations !== false;
+}
+
+/** Mirror the 界面动画 setting onto the document root; all motion CSS keys off it. */
+export function applyUiMotion(enabled: boolean) {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.uiMotion = enabled ? "on" : "off";
+}
+
 export function isDarkMode(s: Partial<Settings> | null) {
   const mode = s?.themeMode ?? "dark";
   if (mode === "dark") return true;
@@ -108,6 +118,7 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
       colorError: dark ? "#DC4446" : "#FF4D4F",
       borderRadius: 8,
       fontSize: 13,
+      motion: uiMotionEnabled(s),
       fontFamily:
         "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif",
       wireframe: false,

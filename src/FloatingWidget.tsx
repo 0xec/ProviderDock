@@ -12,8 +12,8 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
 import { api, FLOAT_EFFECTS, type Snapshot, type Subscription } from "./api";
-import { isDarkMode, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
-import { BrandAvatar } from "./components/ui";
+import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
+import { BrandAvatar, staggerDelay } from "./components/ui";
 import { formatResetCountdown } from "./utils/format";
 
 const { Text } = Typography;
@@ -77,6 +77,11 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [opacity, setOpacity] = useState(1);
   const win = useMemo(() => getCurrentWindow(), []);
+  const motion = uiMotionEnabled(snap?.settings ?? null);
+
+  useEffect(() => {
+    applyUiMotion(motion);
+  }, [motion]);
 
   // Apply opacity changes broadcast by the backend immediately.
   useEffect(() => {
@@ -230,6 +235,8 @@ function WidgetBody({ dark }: { dark: boolean }) {
   if (mini) {
     return frame(
       <div
+        key="pill"
+        className="ui-widget-in ui-surface-ease"
         style={{
           height: "100%",
           borderRadius: 999,
@@ -259,6 +266,8 @@ function WidgetBody({ dark }: { dark: boolean }) {
 
   return frame(
     <div
+      key="card"
+      className="ui-widget-in ui-surface-ease"
       style={{
         height: "100%",
         borderRadius: nativeBackdrop ? 8 : 18,
@@ -291,11 +300,17 @@ function WidgetBody({ dark }: { dark: boolean }) {
               type="text"
               size="small"
               icon={
-                alwaysOnTop ? (
-                  <PushpinFilled style={{ color: textPrimary }} />
-                ) : (
-                  <PushpinOutlined style={{ color: textMuted, transform: "rotate(-45deg)" }} />
-                )
+                <span
+                  key={alwaysOnTop ? "pinned" : "unpinned"}
+                  className="ui-pop-in"
+                  style={{ display: "inline-flex" }}
+                >
+                  {alwaysOnTop ? (
+                    <PushpinFilled style={{ color: textPrimary }} />
+                  ) : (
+                    <PushpinOutlined style={{ color: textMuted, transform: "rotate(-45deg)" }} />
+                  )}
+                </span>
               }
               onClick={toggleAlwaysOnTop}
             />
@@ -347,6 +362,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
         {subs.map((s, idx) => (
           <SubRow
             key={s.id}
+            index={idx}
             sub={s}
             show={show}
             remaining={remaining}
@@ -370,6 +386,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
 }
 
 function SubRow({
+  index,
   sub,
   show,
   remaining,
@@ -380,6 +397,7 @@ function SubRow({
   fillBg,
   rowDivider,
 }: {
+  index: number;
   sub: Subscription;
   show: (p: number) => number;
   remaining: boolean;
@@ -402,9 +420,11 @@ function SubRow({
     <Flex
       align="center"
       gap={8}
+      className="ui-list-item"
       style={{
         padding: "6px 0",
         borderBottom: isLast ? "none" : rowDivider,
+        ...staggerDelay(index),
       }}
     >
       {/* Left: Icon + Name + Subtitle */}
@@ -462,7 +482,7 @@ function SubRow({
                         height: "100%",
                         borderRadius: 999,
                         background: fillBg,
-                        transition: "width 0.25s ease",
+                        transition: "width var(--ui-motion-slow) ease",
                       }}
                     />
                   </div>

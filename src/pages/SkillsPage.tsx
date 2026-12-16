@@ -16,7 +16,7 @@ import { CloseOutlined, CloudDownloadOutlined, DeleteOutlined, SearchOutlined } 
 import { useSnapshot, useToast } from "../store";
 import { api, type SkillSearchResult } from "../api";
 import { Icon } from "../components/Icon";
-import { toHex } from "../components/ui";
+import { Collapsible, staggerDelay, toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -121,7 +121,7 @@ export default function SkillsPage() {
         <Button type={updatable === 0 ? "primary" : "default"} onClick={() => run(() => api.scanSkills())}>扫描本地</Button>
       </Flex>
 
-      <Flex vertical gap={10}>
+      <Flex vertical>
         <Flex
           align="center"
           gap={8}
@@ -157,7 +157,13 @@ export default function SkillsPage() {
           </Button>
         </Flex>
 
-        {searched && (
+        <Collapsible
+          open={searched}
+          style={{
+            marginTop: searched ? 10 : 0,
+            transition: "margin-top var(--ui-motion-base) var(--ui-motion-ease)",
+          }}
+        >
           <div
             style={{
               ...surface,
@@ -206,6 +212,7 @@ export default function SkillsPage() {
                     return (
                       <Flex
                         key={r.id}
+                        className="ui-list-item"
                         align="center"
                         justify="space-between"
                         gap={12}
@@ -218,6 +225,7 @@ export default function SkillsPage() {
                           padding: "10px 4px",
                           borderTop: idx > 0 ? `1px solid ${token.colorSplit}` : undefined,
                           cursor: installed ? "default" : "pointer",
+                          ...staggerDelay(idx),
                         }}
                       >
                         <Flex align="center" gap={10} style={{ minWidth: 0, flex: 1 }}>
@@ -274,7 +282,7 @@ export default function SkillsPage() {
               )}
             </Spin>
           </div>
-        )}
+        </Collapsible>
       </Flex>
 
       {skills.length === 0 ? (
@@ -304,9 +312,11 @@ export default function SkillsPage() {
           {skills.map((s, idx) => (
             <div
               key={s.id}
+              className="ui-list-item"
               style={{
                 padding: "14px 16px",
                 borderTop: idx > 0 ? `1px solid ${token.colorSplit}` : undefined,
+                ...staggerDelay(idx),
               }}
             >
               <Flex vertical gap={6}>
@@ -426,6 +436,7 @@ export default function SkillsPage() {
                         <button
                           type="button"
                           aria-label={a.name}
+                          className="ui-toggle-chip"
                           onClick={() => run(() => api.toggleSkillTarget(s.id, a.id))}
                           style={{
                             display: "inline-flex",
@@ -437,7 +448,6 @@ export default function SkillsPage() {
                             borderRadius: 7,
                             border: "none",
                             cursor: "pointer",
-                            transition: "background 0.15s ease, opacity 0.15s ease",
                             background: on ? token.colorPrimary : token.colorFillTertiary,
                             opacity: on ? 1 : 0.7,
                           }}
