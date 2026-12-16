@@ -465,6 +465,7 @@ async fn e2e_claude_desktop_api_hello_probe_is_answered_locally() {
             sub_id: "sub_closed".into(),
             model_id: "deepseek-v4.1-flash".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
