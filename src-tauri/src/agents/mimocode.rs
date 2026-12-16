@@ -293,6 +293,7 @@ mod tests {
             gateway_port: 18080,
             bindings,
             default_binding: default,
+            lock_auxiliary_model: false,
             env: Default::default(),
         }
     }

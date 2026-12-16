@@ -44,6 +44,28 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
     }
 }
 
+pub fn set_lock_auxiliary_model(
+    app: &AppState,
+    agent_id: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let agent = agents::registry().get(agent_id).ok_or("未知 Agent")?;
+    if !agent.supports_auxiliary_model_lock() {
+        return Err("该 Agent 不支持锁定辅助模型".into());
+    }
+    let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    if plan.lock_auxiliary_model == enabled {
+        return Ok(String::new());
+    }
+    plan.lock_auxiliary_model = enabled;
+    save_plan(app, &plan);
+    if enabled {
+        Ok("✓ 已开启锁定辅助模型。单轮小请求里的后台任务会改到当前活跃模型".into())
+    } else {
+        Ok("✓ 已关闭锁定辅助模型，后台请求不再拦截".into())
+    }
+}
+
 pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     if plan.route_mode == mode {

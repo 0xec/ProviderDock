@@ -11,6 +11,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         gateway_port: 18080,
         bindings: vec![],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(
@@ -43,6 +44,7 @@ fn agent_env_is_persisted_and_normalized() {
         gateway_port: 18080,
         bindings: vec![],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     plan.env.insert("FOO".into(), "bar".into());
@@ -99,6 +101,7 @@ fn disabled_agent_allows_model_binding_edits_without_writing_config() {
         gateway_port: 18080,
         bindings: vec![],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -181,6 +184,7 @@ fn mcp_selection_syncs_even_when_agent_disabled() {
             sub_id: "sub-1".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -246,6 +250,7 @@ fn disabled_agent_route_mode_persists_and_applies_on_enable() {
             sub_id: "sub-1".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -302,6 +307,7 @@ fn ops_reset_agent_to_default_disables_plan_and_reads_current_file() {
             sub_id: "sub-1".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -383,6 +389,7 @@ fn preview_agent_config_matches_written_file_with_mcp() {
             sub_id: "sub-chat".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let codex_plan = AgentConfigPlan {
@@ -398,6 +405,7 @@ fn preview_agent_config_matches_written_file_with_mcp() {
             sub_id: "sub-codex".into(),
             model_id: "gpt-5".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
 
@@ -627,6 +635,71 @@ fn scan_mcp_populates_and_backfills_remote_headers() {
     let brand_new = list.iter().find(|m| m["name"] == "brand-new").unwrap();
     assert_eq!(brand_new["headers"]["X-Key"], json!("new-secret"));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lock_auxiliary_model_persists_across_restart_and_legacy_rows_default_off() {
+    let dir = std::env::temp_dir().join(format!(
+        "pd-lock-restart-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let path = dir.join("data.db");
+    let app = crate::state::AppInner::new_at_path(&path);
+    assert!(
+        !app.find_plan("claude-desktop").unwrap().lock_auxiliary_model,
+        "新库默认关闭"
+    );
+    assert!(!app.find_plan("antigravity").unwrap().lock_auxiliary_model);
+
+    crate::ops::agents_ops::set_lock_auxiliary_model(&app, "claude-desktop", true).unwrap();
+    crate::ops::agents_ops::set_lock_auxiliary_model(&app, "antigravity", true).unwrap();
+    assert!(app.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
+    let rejected = crate::ops::agents_ops::set_lock_auxiliary_model(&app, "claude", true)
+        .unwrap_err();
+    assert!(
+        rejected.contains("不支持"),
+        "其他 Agent 不能打开这个开关: {rejected}"
+    );
+    drop(app);
+
+    let reopened = crate::state::AppInner::new_at_path(&path);
+    assert!(
+        reopened.find_plan("claude-desktop").unwrap().lock_auxiliary_model,
+        "重启后应读回已打开的开关"
+    );
+    assert!(reopened.find_plan("antigravity").unwrap().lock_auxiliary_model);
+    crate::ops::agents_ops::set_lock_auxiliary_model(&reopened, "antigravity", false).unwrap();
+    drop(reopened);
+
+    let after_off = crate::state::AppInner::new_at_path(&path);
+    assert!(after_off.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
+    assert!(
+        !after_off.find_plan("antigravity").unwrap().lock_auxiliary_model,
+        "关闭后重启仍应是关"
+    );
+    drop(after_off);
+
+    let legacy = dir.join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE agent_plans (
+                agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
+                bindings_json TEXT, default_sub_id TEXT, default_model_id TEXT
+            );
+            INSERT INTO agent_plans
+                (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id)
+            VALUES ('claude-desktop', 1, 'proxy', '[]', 'sub', 'model');",
+        )
+        .unwrap();
+    }
+    let migrated = crate::state::AppInner::new_at_path(&legacy);
+    assert!(
+        !migrated.find_plan("claude-desktop").unwrap().lock_auxiliary_model,
+        "旧库没有 lock_auxiliary_model 列时按关闭读回"
+    );
+    drop(migrated);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

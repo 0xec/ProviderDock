@@ -50,8 +50,12 @@ impl Agent for AntigravityAgent {
         WireProtocol::OpenAiChat
     }
 
-    fn intercept_background_probes(&self) -> bool {
+    fn supports_auxiliary_model_lock(&self) -> bool {
         true
+    }
+
+    fn intercept_background_probes(&self, plan: Option<&crate::model::AgentConfigPlan>) -> bool {
+        plan.is_some_and(|p| p.lock_auxiliary_model)
     }
 
     fn preview_config(&self, ctx: &PlanCtx<'_>) -> String {

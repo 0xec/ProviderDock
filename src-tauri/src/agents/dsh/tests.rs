@@ -98,6 +98,7 @@ fn sample_plan(route_mode: &str) -> AgentConfigPlan {
             sub_id: "sub_chat".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     }
 }

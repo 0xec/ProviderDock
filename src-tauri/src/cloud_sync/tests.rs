@@ -49,6 +49,7 @@ fn make_test_app() -> AppState {
             sub_id: "sub_1".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
     };
 
@@ -181,6 +182,7 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
             gateway_port: 18080,
             bindings: vec![],
             default_binding: AgentBinding::default(),
+            lock_auxiliary_model: false,
             env: BTreeMap::new(),
         };
         db.save_agent_plan(&omp_local).unwrap();
@@ -323,6 +325,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             sub_id: "sub_a".into(),
             model_id: "claude-sonnet-4".into(),
         },
+        lock_auxiliary_model: false,
         env: BTreeMap::new(),
     };
     let claude_plan = AgentConfigPlan {
@@ -338,6 +341,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             sub_id: "sub_a".into(),
             model_id: "claude-opus-4".into(),
         },
+        lock_auxiliary_model: false,
         env: BTreeMap::from([("ANTHROPIC_SMALL_FAST_MODEL".into(), "claude-haiku".into())]),
     };
 
@@ -398,6 +402,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             gateway_port: 18080,
             bindings: vec![],
             default_binding: AgentBinding::default(),
+            lock_auxiliary_model: false,
             env: BTreeMap::new(),
         })
         .unwrap();
@@ -408,6 +413,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             gateway_port: 18080,
             bindings: vec![],
             default_binding: AgentBinding::default(),
+            lock_auxiliary_model: false,
             env: BTreeMap::new(),
         })
         .unwrap();
@@ -467,6 +473,87 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
     assert_eq!(m2["targets"]["codex"], true);
     assert_eq!(m2["targets"]["claude"], true);
     assert_eq!(m2["headers"]["X-Token"], "abc");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
+    fn bare_plan(id: &str, lock: bool, enabled: bool) -> AgentConfigPlan {
+        AgentConfigPlan {
+            agent_id: id.into(),
+            enabled,
+            route_mode: "proxy".into(),
+            gateway_port: 18080,
+            bindings: vec![],
+            default_binding: AgentBinding::default(),
+            lock_auxiliary_model: lock,
+            env: BTreeMap::new(),
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!("pd_sync_lock_{}", uuid::Uuid::new_v4()));
+    let skills = base.join("skills");
+    let plugins = base.join("plugins");
+    let rollback = base.join("rollback.json");
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir_all(&plugins).unwrap();
+
+    let desktop = bare_plan("claude-desktop", false, true);
+    let antigravity = bare_plan("antigravity", false, true);
+    let src = crate::state::AppInner::new_in_memory(
+        vec![],
+        vec![desktop.clone(), antigravity.clone()],
+    );
+    {
+        let db = src.db.lock().unwrap();
+        db.save_agent_plan(&desktop).unwrap();
+        db.save_agent_plan(&antigravity).unwrap();
+    }
+    let (_, sha_off) =
+        export_local_payload_with_dirs(&src, "dev-lock", &skills, &plugins).unwrap();
+    crate::ops::agents_ops::set_lock_auxiliary_model(&src, "claude-desktop", true).unwrap();
+    let (payload, sha_on) =
+        export_local_payload_with_dirs(&src, "dev-lock", &skills, &plugins).unwrap();
+    assert_ne!(sha_off, sha_on, "开关必须进入同步内容哈希");
+
+    let uploaded = serde_json::to_value(&payload).unwrap();
+    let plans = uploaded["agentPlans"].as_array().unwrap();
+    let uploaded_desktop = plans
+        .iter()
+        .find(|p| p["agentId"] == "claude-desktop")
+        .unwrap();
+    let uploaded_anti = plans.iter().find(|p| p["agentId"] == "antigravity").unwrap();
+    assert_eq!(uploaded_desktop["lockAuxiliaryModel"], true);
+    assert_eq!(uploaded_anti["lockAuxiliaryModel"], false);
+
+    let dst = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    {
+        let db = dst.db.lock().unwrap();
+        db.save_agent_plan(&bare_plan("claude-desktop", false, true))
+            .unwrap();
+        db.save_agent_plan(&bare_plan("antigravity", true, false))
+            .unwrap();
+    }
+    dst.reload_from_db();
+    apply_remote_payload_with_dirs(&dst, &payload, &skills, &plugins, &rollback, false).unwrap();
+    assert!(dst.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
+    assert!(
+        !dst.find_plan("antigravity").unwrap().lock_auxiliary_model,
+        "下拉应覆盖本机相反的开关"
+    );
+    assert!(dst.find_plan("claude-desktop").unwrap().enabled);
+    assert!(!dst.find_plan("antigravity").unwrap().enabled);
+
+    let mut stripped = uploaded;
+    for plan in stripped["agentPlans"].as_array_mut().unwrap() {
+        plan.as_object_mut().unwrap().remove("lockAuxiliaryModel");
+    }
+    let decoded: CloudSyncPayload = serde_json::from_value(stripped).unwrap();
+    assert!(decoded.agent_plans.iter().all(|p| !p.lock_auxiliary_model));
+    apply_remote_payload_with_dirs(&dst, &decoded, &skills, &plugins, &rollback, false).unwrap();
+    assert!(!dst.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
+    assert!(!dst.find_plan("antigravity").unwrap().lock_auxiliary_model);
 
     let _ = fs::remove_dir_all(&base);
 }

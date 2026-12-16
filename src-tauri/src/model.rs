@@ -361,6 +361,9 @@ pub struct AgentConfigPlan {
     pub bindings: Vec<AgentBinding>,
     #[serde(default)]
     pub default_binding: AgentBinding,
+    /// 锁定辅助模型为当前活跃模型。默认关闭，仅 Claude Desktop 与 Antigravity 读取。
+    #[serde(default)]
+    pub lock_auxiliary_model: bool,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
 }

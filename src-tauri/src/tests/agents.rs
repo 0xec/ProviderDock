@@ -84,6 +84,7 @@ fn claude_desktop_preview_emits_effort_and_behaves_as() {
             sub_id: "sub_ds".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
@@ -143,6 +144,7 @@ fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
             sub_id: "sub_ctx".into(),
             model_id: "small-model".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
@@ -251,6 +253,7 @@ fn grok_build_agent_extension() {
             sub_id: "s1".into(),
             model_id: "glm-4.7".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
@@ -431,6 +434,7 @@ url = "https://example.com/mcp"
             sub_id: "s1".into(),
             model_id: "gpt-x".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
@@ -497,6 +501,7 @@ fn pi_agent_extension() {
             sub_id: "s1".into(),
             model_id: "qwen3.8-27b".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let subs = vec![
@@ -855,6 +860,7 @@ fn opencode_model_capabilities_modalities_and_reasoning() {
             AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
         ],
         default_binding: AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let dir = std::env::temp_dir().join(format!("providerdock-oc-cap-{}", std::process::id()));
@@ -974,6 +980,7 @@ fn opencode_jsonc_preserves_comments_and_foreign_entries() {
             sub_id: "sub-1".into(),
             model_id: "deepseek-chat".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let ctx = agents::PlanCtx {
@@ -1061,6 +1068,7 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
             sub_id: "oc-go".into(),
             model_id: "claude-haiku-5-5".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let subs = vec![sub.clone()];
@@ -1193,6 +1201,7 @@ fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
             sub_id: "oc-go".into(),
             model_id: "omni-model".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let subs = vec![sub];
@@ -1289,6 +1298,7 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
             sub_id: "sub-a".into(),
             model_id: "qwen-next".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let ctx = agents::PlanCtx {
@@ -1401,6 +1411,7 @@ fn all_agents_preserve_exact_model_display_name() {
             sub_id: "custom_959e77".into(),
             model_id: "qwen-next".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
 
@@ -1858,7 +1869,7 @@ fn background_probe_interception_is_opt_in_for_claude_desktop_and_antigravity() 
     let enabled_ids: Vec<&str> = reg
         .all()
         .iter()
-        .filter(|a| a.intercept_background_probes())
+        .filter(|a| a.supports_auxiliary_model_lock())
         .map(|a| a.id())
         .collect();
     assert_eq!(enabled_ids.len(), 2);
@@ -1891,23 +1902,51 @@ fn all_registered_agents_classify_availability_probes_consistently() {
     });
 
     for agent in reg.all() {
+        let locked = AgentConfigPlan {
+            agent_id: agent.id().to_string(),
+            enabled: true,
+            route_mode: "proxy".into(),
+            gateway_port: 18080,
+            bindings: vec![],
+            default_binding: AgentBinding::default(),
+            lock_auxiliary_model: true,
+            env: Default::default(),
+        };
         let anth_cls = agent.classify_background_probe(
             &availability_probe,
             320,
             crate::model::WireProtocol::Anthropic,
+            Some(&locked),
         );
         let chat_cls = agent.classify_background_probe(
             &chat_availability_probe,
             256,
             crate::model::WireProtocol::OpenAiChat,
+            Some(&locked),
         );
         let title_cls = agent.classify_background_probe(
             &title_probe,
             192,
             crate::model::WireProtocol::OpenAiChat,
+            Some(&locked),
         );
-
-        if agent.intercept_background_probes() {
+        let off = AgentConfigPlan {
+            lock_auxiliary_model: false,
+            ..locked.clone()
+        };
+        assert!(
+            agent
+                .classify_background_probe(
+                    &title_probe,
+                    192,
+                    crate::model::WireProtocol::OpenAiChat,
+                    Some(&off),
+                )
+                .is_none(),
+            "agent={} intercepted while the switch is off",
+            agent.id()
+        );
+        if agent.supports_auxiliary_model_lock() {
             assert_eq!(
                 anth_cls,
                 Some(agents::BackgroundProbeKind::ModelAvailabilityCheck),
@@ -1973,6 +2012,7 @@ fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
             sub_id: "sub_or".into(),
             model_id: "glm-5.3".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
 

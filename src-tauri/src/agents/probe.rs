@@ -220,11 +220,25 @@ mod tests {
     use crate::agents::registry;
     use serde_json::json;
 
+    fn locked_plan(agent_id: &str) -> crate::model::AgentConfigPlan {
+        crate::model::AgentConfigPlan {
+            agent_id: agent_id.into(),
+            enabled: true,
+            route_mode: "proxy".into(),
+            gateway_port: 18080,
+            bindings: vec![],
+            default_binding: crate::model::AgentBinding::default(),
+            lock_auxiliary_model: true,
+            env: Default::default(),
+        }
+    }
+
     fn classify_as_claude_desktop(body: &Value, len: usize, protocol: WireProtocol) -> Option<BackgroundProbeKind> {
+        let plan = locked_plan("claude-desktop");
         registry()
             .get("claude-desktop")
             .unwrap()
-            .classify_background_probe(body, len, protocol)
+            .classify_background_probe(body, len, protocol, Some(&plan))
     }
 
     #[test]
@@ -343,6 +357,7 @@ mod tests {
     #[test]
     fn openai_chat_and_responses_availability_probes_are_detected() {
         let ag = registry().get("antigravity").unwrap();
+        let plan = locked_plan("antigravity");
         let chat_probe = json!({
             "model": "glm-5.3",
             "max_completion_tokens": 1,
@@ -352,7 +367,7 @@ mod tests {
             ]
         });
         assert_eq!(
-            ag.classify_background_probe(&chat_probe, 256, WireProtocol::OpenAiChat),
+            ag.classify_background_probe(&chat_probe, 256, WireProtocol::OpenAiChat, Some(&plan)),
             Some(BackgroundProbeKind::ModelAvailabilityCheck)
         );
 
@@ -362,7 +377,7 @@ mod tests {
             "input": "."
         });
         assert_eq!(
-            ag.classify_background_probe(&resp_str_probe, 128, WireProtocol::OpenAiResponses),
+            ag.classify_background_probe(&resp_str_probe, 128, WireProtocol::OpenAiResponses, Some(&plan)),
             Some(BackgroundProbeKind::ModelAvailabilityCheck)
         );
 
@@ -372,7 +387,7 @@ mod tests {
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
         });
         assert_eq!(
-            ag.classify_background_probe(&resp_arr_probe, 192, WireProtocol::OpenAiResponses),
+            ag.classify_background_probe(&resp_arr_probe, 192, WireProtocol::OpenAiResponses, Some(&plan)),
             Some(BackgroundProbeKind::ModelAvailabilityCheck)
         );
     }

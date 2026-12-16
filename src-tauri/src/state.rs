@@ -28,6 +28,10 @@ pub type AppState = Arc<AppInner>;
 impl AppInner {
     pub fn new() -> AppState {
         let db = Db::open().expect("failed to open database");
+        Self::from_db(db)
+    }
+
+    fn from_db(db: Db) -> AppState {
         let subs = db.load_subscriptions().unwrap_or_default();
         let mut plans = db.load_agent_plans().unwrap_or_default();
 
@@ -42,6 +46,7 @@ impl AppInner {
                     gateway_port: 18080,
                     bindings: vec![],
                     default_binding: AgentBinding::default(),
+                    lock_auxiliary_model: false,
                     env: Default::default(),
                 };
                 let _ = db.save_agent_plan(&plan);
@@ -61,6 +66,17 @@ impl AppInner {
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
         })
+    }
+
+    /// 测试用：打开指定文件库并走与正式启动相同的方案装载，用来模拟进程重启后的读回。
+    #[cfg(test)]
+    pub fn new_at_path(path: &std::path::Path) -> AppState {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = rusqlite::Connection::open(path).expect("failed to open test database");
+        let db = Db::init_from_connection(conn).expect("failed to init test database");
+        Self::from_db(db)
     }
 
     #[cfg(test)]
@@ -202,6 +218,7 @@ impl AppInner {
                     gateway_port: 18080,
                     bindings: vec![],
                     default_binding: AgentBinding::default(),
+                    lock_auxiliary_model: false,
                     env: Default::default(),
                 });
             }

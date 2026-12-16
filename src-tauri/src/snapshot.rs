@@ -163,6 +163,8 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "installed": installed,
             "enabled": plan.enabled,
             "routeMode": plan.route_mode,
+            "supportsAuxiliaryModelLock": agent.supports_auxiliary_model_lock(),
+            "lockAuxiliaryModel": plan.lock_auxiliary_model,
             "env": plan.env,
             "bindings": bindings,
             "bindingCount": plan.bindings.len(),
