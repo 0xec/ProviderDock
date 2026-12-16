@@ -1,4 +1,3 @@
-use chrono::Timelike;
 use serde_json::{json, Value};
 
 fn parse_num(s: &str) -> f64 {
@@ -231,11 +230,7 @@ pub fn compute_analytics(
 
     let mut bars = vec![];
     let is_hourly = range == "today";
-    let bar_count = if is_hourly {
-        (today.hour() as usize) + 1
-    } else {
-        days.unwrap_or(30) as usize
-    };
+    let bar_count = if is_hourly { 24 } else { days.unwrap_or(30) as usize };
     let mut raw = vec![0.0f64; bar_count];
     let mut labels = vec![];
     let mut formatted = vec![];
