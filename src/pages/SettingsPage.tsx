@@ -24,6 +24,7 @@ import { api, FLOAT_EFFECTS } from "../api";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
+import { initialVersionClickState, nextVersionClicks } from "../versionReveal";
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
@@ -83,7 +84,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
   const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
   const [appVersion, setAppVersion] = useState("");
+  const [showBuildTime, setShowBuildTime] = useState(false);
+  const versionClicks = useRef(initialVersionClickState);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const onVersionClick = () => {
+    const next = nextVersionClicks(versionClicks.current, Date.now());
+    versionClicks.current = next;
+    if (next.revealed) setShowBuildTime(true);
+  };
 
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => setAppVersion(""));
@@ -583,7 +592,13 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             <Paragraph type="secondary">查看已加载的 Agent 适配器、Provider 插件与扩展目录。</Paragraph>
             <SettingRow label="版本">
               <Space>
-                <Text type="secondary">{appVersion ? `v${appVersion}` : ""}</Text>
+                <Text
+                  type="secondary"
+                  onClick={onVersionClick}
+                  style={{ cursor: showBuildTime ? "default" : "pointer", userSelect: "none" }}
+                >
+                  {showBuildTime ? __APP_BUILD_TIME__ : appVersion ? `v${appVersion}` : ""}
+                </Text>
                 <Button
                   size="small"
                   loading={checkingUpdate}

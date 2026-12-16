@@ -2,10 +2,15 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+import { formatBuildTime } from "./src/formatBuildTime.ts";
 const host = process.env.TAURI_DEV_HOST;
+const appBuildTime = formatBuildTime(new Date());
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  define: {
+    __APP_BUILD_TIME__: JSON.stringify(appBuildTime),
+  },
   plugins: [react()],
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
