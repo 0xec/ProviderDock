@@ -27,7 +27,7 @@ import {
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuotaView, useSelection, useSnapshot, useToast } from "../store";
 import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
-import { BrandAvatar, CollapsibleSidebar } from "../components/ui";
+import { BrandAvatar, CollapsibleSidebar, useScrollingScrollbar } from "../components/ui";
 import { formatResetCountdown } from "../utils/format";
 import { api, type ModelSpec, type Subscription } from "../api";
 
@@ -100,6 +100,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const suppressClickRef = useRef(false);
   const [draggingIdx, setDraggingIdx] = useState(-1);
   const [dragOverIdx, setDragOverIdx] = useState(-1);
+  const scrollbarProps = useScrollingScrollbar();
 
   useEffect(() => () => dragCleanup.current?.(), []);
 
@@ -117,7 +118,10 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             borderRight: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
-          <div style={{ flex: 1, overflow: "auto", padding: "6px 4px" }}>
+          <div
+            {...scrollbarProps}
+            style={{ flex: 1, overflow: "auto", padding: "6px 4px" }}
+          >
             <Flex align="center" justify="space-between" style={{ padding: "8px 10px 6px" }}>
               <Text strong style={{ fontSize: 13 }}>
                 已添加的 Plan（{subscriptions.length}）
@@ -270,7 +274,10 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
         </Flex>
       </CollapsibleSidebar>
 
-      <div style={{ flex: 1, overflow: "auto", minWidth: 0 }}>
+      <div
+        {...scrollbarProps}
+        style={{ flex: 1, overflow: "auto", minWidth: 0 }}
+      >
         <Flex
           key={sub?.id ?? "empty"}
           vertical
