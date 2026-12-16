@@ -312,7 +312,7 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
             out.insert("reasoning".into(), json!({"effort": effort}));
         }
     }
-    if let Some(key) = &req.prompt_cache_key {
+    if let Some(key) = cache_affinity_key(req) {
         out.insert("prompt_cache_key".into(), json!(key));
     }
 
