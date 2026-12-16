@@ -20,7 +20,9 @@ pub(super) fn split_route_path(path: &str) -> (String, String) {
     (agent_id, upstream_suffix)
 }
 
-/// Agent-aware session id, falling back to a deterministic hash of the body.
+/// Agent-aware session id: harness-specific extraction first, then generic request
+/// headers/bodies (session_id, conversation_id, …), and finally a deterministic hash
+/// of the body. The result is what usage rows record, so every harness must yield a value.
 pub(super) fn session_seed(
     agent: &dyn Agent,
     agent_id: &str,
@@ -28,12 +30,64 @@ pub(super) fn session_seed(
     req_json: &Value,
     body: &[u8],
 ) -> String {
-    agent
+    let explicit = agent
         .extract_session_id(headers, req_json)
-        .unwrap_or_else(|| {
-            let seed = derive_session_seed(body);
-            format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
+        .or_else(|| generic_session_id(headers));
+    match explicit.filter(|v| !v.is_empty()) {
+        Some(id) => id,
+        // Body fallback only when no session header was sent at all, so a
+        // harness-owned header id is never masked by a body field.
+        None => generic_session_id_from_body(req_json)
+            .filter(|v| !v.is_empty() && !header_session_sent(headers))
+            .unwrap_or_else(|| body_hash_session_id(agent_id, body)),
+    }
+}
+
+/// Header names most harnesses echo their conversation id under (already lowercased by
+/// the HTTP parser). Checked in priority order; client-supplied ids win over derived ones.
+const SESSION_ID_HEADER_CANDIDATES: &[&str] = &[
+    "x-claude-code-session-id",
+    "x-opencode-session",
+    "x-client-session-id",
+    "x-session-id",
+    "x-conversation-id",
+    "x-session-affinity",
+];
+
+fn generic_session_id(headers: &[(String, String)]) -> Option<String> {
+    SESSION_ID_HEADER_CANDIDATES.iter().find_map(|name| {
+        headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Whether the client sent any conventional session header (known or ad-hoc).
+fn header_session_sent(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .any(|(k, _)| k.ends_with("session-id") || k.ends_with("-session"))
+}
+
+/// Top-level body fields carrying a client session/conversation id, across the
+/// OpenAI, Anthropic and Responses wire formats.
+fn generic_session_id_from_body(req_json: &Value) -> Option<String> {
+    ["session_id", "sessionId", "conversation_id", "conversationId"]
+        .iter()
+        .find_map(|key| {
+            req_json
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && !v.starts_with("ses_"))
         })
+}
+
+fn body_hash_session_id(agent_id: &str, body: &[u8]) -> String {
+    let seed = derive_session_seed(body);
+    format!("ses_{}", &sha_hex(&format!("{}:{}", agent_id, seed))[..20])
 }
 
 /// Resolve the route and apply background-probe redirects for opt-in agents.
@@ -144,4 +198,68 @@ fn sha_hex(input: &str) -> String {
     let mut h = Sha256::new();
     h.update(input.as_bytes());
     h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_seed;
+    use crate::agents;
+    use serde_json::json;
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn agent_specific_header_wins() {
+        let oc = agents::registry().get("opencode").unwrap();
+        let h = headers(&[
+            ("x-session-id", "generic_ses"),
+            ("x-opencode-session", "oc_ses_999"),
+        ]);
+        assert_eq!(
+            session_seed(oc.as_ref(), "opencode", &h, &json!({}), b"{}"),
+            "oc_ses_999"
+        );
+    }
+
+    #[test]
+    fn claude_code_session_header_is_extracted() {
+        let cc = agents::registry().get("claude").unwrap();
+        let h = headers(&[("x-claude-code-session-id", "1044fca8-9dfa-4cd6-8c46-a4f88b694dc6")]);
+        assert_eq!(
+            session_seed(cc.as_ref(), "claude", &h, &json!({}), b"{}"),
+            "1044fca8-9dfa-4cd6-8c46-a4f88b694dc6"
+        );
+    }
+
+    #[test]
+    fn generic_session_id_header_fallback() {
+        let codex = agents::registry().get("codex").unwrap();
+        let h = headers(&[("x-client-session-id", " ses_abc ")]);
+        assert_eq!(
+            session_seed(codex.as_ref(), "codex", &h, &json!({}), b"{}"),
+            "ses_abc"
+        );
+    }
+
+    #[test]
+    fn body_session_id_field_fallback() {
+        let agent = agents::registry().get("pi").unwrap();
+        let body = json!({"model": "m", "session_id": "body_ses"});
+        assert_eq!(
+            session_seed(agent.as_ref(), "pi", &headers(&[]), &body, b"{}"),
+            "body_ses"
+        );
+    }
+
+    #[test]
+    fn derived_hash_when_nothing_explicit() {
+        let pi = agents::registry().get("pi").unwrap();
+        let id = session_seed(pi.as_ref(), "pi", &headers(&[]), &json!({}), br#"{"a":1}"#);
+        // Derived id stays the synthetic `ses_` form and is stable for the same body.
+        assert!(id.starts_with("ses_") && id.len() == 24);
+        let again = session_seed(pi.as_ref(), "pi", &headers(&[]), &json!({}), br#"{"a":1}"#);
+        assert_eq!(id, again);
+    }
 }
