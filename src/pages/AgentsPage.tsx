@@ -27,6 +27,9 @@ import {
   DeleteOutlined,
   PlusOutlined,
   UndoOutlined,
+  SearchOutlined,
+  DownOutlined,
+  UpOutlined,
 } from "@ant-design/icons";
 import { useSelection, useSnapshot } from "../store";
 import { BrandAvatar, Pill, SurfaceCard } from "../components/ui";
@@ -34,6 +37,41 @@ import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type AgentInfo, type CurrentConfigView, type Subscription } from "../api";
 
 const { Text, Title } = Typography;
+
+const ENABLED_MODELS_COLLAPSE_LIMIT = 4;
+
+function renderHighlightedText(
+  text: string,
+  query: string,
+  highlightStyle: React.CSSProperties
+) {
+  const q = query.trim();
+  if (!q) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQuery = q.toLowerCase();
+  const firstIdx = lowerText.indexOf(lowerQuery);
+  if (firstIdx === -1) return text;
+
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = firstIdx;
+  while (matchIdx !== -1) {
+    if (matchIdx > cursor) {
+      parts.push(text.slice(cursor, matchIdx));
+    }
+    parts.push(
+      <mark key={matchIdx} style={highlightStyle}>
+        {text.slice(matchIdx, matchIdx + q.length)}
+      </mark>
+    );
+    cursor = matchIdx + q.length;
+    matchIdx = lowerText.indexOf(lowerQuery, cursor);
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return <>{parts}</>;
+}
 
 type EnvRow = { key: string; value: string };
 
@@ -161,6 +199,8 @@ export default function AgentsPage({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [resetHovered, setResetHovered] = useState(false);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
   // Enabled-model ordering is the gateway's routing priority, so the list is
   // reorderable by drag; indices are tracked here to avoid a DnD dependency.
   const dragFrom = useRef(-1);
@@ -171,6 +211,10 @@ export default function AgentsPage({
   const [dragOverIdx, setDragOverIdx] = useState(-1);
 
   useEffect(() => () => dragCleanup.current?.(), []);
+  useEffect(() => {
+    setModelsExpanded(false);
+    setModelSearch("");
+  }, [selectedAgentId]);
 
   const sorted = useMemo(
     () =>
@@ -196,6 +240,34 @@ export default function AgentsPage({
   // No fallback: with nothing selected the content pane shows the empty state.
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const enabled = agent?.enabled ?? false;
+  const trimmedModelSearch = modelSearch.trim();
+  const isSearchingModels = trimmedModelSearch.length > 0;
+  const highlightStyle: React.CSSProperties = {
+    backgroundColor: dark ? "rgba(250, 173, 20, 0.32)" : "#ffe58f",
+    color: "inherit",
+    padding: "0 2px",
+    borderRadius: 3,
+  };
+  const visibleBindings = useMemo(() => {
+    const bindings = agent?.bindings ?? [];
+    if (isSearchingModels) {
+      const q = trimmedModelSearch.toLowerCase();
+      return bindings.filter((b) => {
+        const displayName = (b.modelDisplayName || b.modelId).toLowerCase();
+        return (
+          displayName.includes(q) ||
+          b.modelId.toLowerCase().includes(q) ||
+          b.subName.toLowerCase().includes(q)
+        );
+      });
+    }
+    if (!modelsExpanded && bindings.length > ENABLED_MODELS_COLLAPSE_LIMIT) {
+      return bindings.slice(0, ENABLED_MODELS_COLLAPSE_LIMIT);
+    }
+    return bindings;
+  }, [agent?.bindings, isSearchingModels, trimmedModelSearch, modelsExpanded]);
+  const canCollapseModels = (agent?.bindings.length ?? 0) > ENABLED_MODELS_COLLAPSE_LIMIT;
+  const hiddenModelCount = Math.max(0, (agent?.bindings.length ?? 0) - ENABLED_MODELS_COLLAPSE_LIMIT);
 
   const boundFor = (subId: string) =>
     agent?.bindings.filter((b) => b.subId === subId).map((b) => b.modelId) ?? [];
@@ -382,133 +454,180 @@ export default function AgentsPage({
             <SurfaceCard
               title="已启用模型"
               extra={
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {enabled
-                    ? "拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置"
-                    : "拖拽调整顺序，点 ★ 设为默认，点 × 移除，启用 Agent 后写入配置"}
-                </Text>
+                <Flex align="center" gap={12} wrap>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {enabled
+                      ? "拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置"
+                      : "拖拽调整顺序，点 ★ 设为默认，点 × 移除，启用 Agent 后写入配置"}
+                  </Text>
+                  {agent.bindings.length > 0 && (
+                    <Input
+                      size="small"
+                      allowClear
+                      prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
+                      placeholder="搜索模型..."
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                      style={{ width: 180 }}
+                    />
+                  )}
+                </Flex>
               }
-              styles={agent.bindings.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
+              styles={visibleBindings.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
             >
               {agent.bindings.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未启用任何模型" />
+              ) : visibleBindings.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
               ) : (
-                <List
-                  size="small"
-                  dataSource={agent.bindings}
-                  renderItem={(b, index) => {
-                    const isDragging = draggingIdx === index;
-                    const showTopLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx > index;
-                    const showBottomLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx < index;
-                    return (
-                      <div
-                        ref={(el) => {
-                          rowRefs.current[index] = el;
-                        }}
-                        onMouseDown={(e) => {
-                          if (e.button !== 0 || agent.bindings.length < 2) return;
-                          if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
-                          e.preventDefault();
-                          const startY = e.clientY;
-                          let active = false;
-                          dragCleanup.current?.();
+                <>
+                  <List
+                    size="small"
+                    dataSource={visibleBindings}
+                    renderItem={(b, index) => {
+                      const isDragging = draggingIdx === index;
+                      const showTopLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx > index;
+                      const showBottomLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx < index;
+                      const modelLabel = b.modelDisplayName || b.modelId;
+                      return (
+                        <div
+                          ref={(el) => {
+                            rowRefs.current[index] = el;
+                          }}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0 || isSearchingModels || visibleBindings.length < 2) return;
+                            if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
+                            e.preventDefault();
+                            const startY = e.clientY;
+                            let active = false;
+                            dragCleanup.current?.();
 
-                          const findTargetIndex = (clientY: number) => {
-                            const count = agent.bindings.length;
-                            for (let i = 0; i < count; i++) {
-                              const el = rowRefs.current[i];
-                              if (!el) continue;
-                              const rect = el.getBoundingClientRect();
-                              if (clientY <= rect.bottom) {
-                                return i;
+                            const findTargetIndex = (clientY: number) => {
+                              const count = visibleBindings.length;
+                              for (let i = 0; i < count; i++) {
+                                const el = rowRefs.current[i];
+                                if (!el) continue;
+                                const rect = el.getBoundingClientRect();
+                                if (clientY <= rect.bottom) {
+                                  return i;
+                                }
                               }
-                            }
-                            return count - 1;
-                          };
+                              return count - 1;
+                            };
 
-                          const onMove = (ev: MouseEvent) => {
-                            if (!active) {
-                              if (Math.abs(ev.clientY - startY) <= 4) return;
-                              active = true;
-                              dragFrom.current = index;
-                              dragOver.current = index;
-                              setDraggingIdx(index);
-                              setDragOverIdx(index);
-                            }
-                            const nextIdx = findTargetIndex(ev.clientY);
-                            if (dragOver.current !== nextIdx) {
-                              dragOver.current = nextIdx;
-                              setDragOverIdx(nextIdx);
-                            }
-                          };
-
-                          const teardown = (commit: boolean) => {
-                            window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", onUp);
-                            dragCleanup.current = null;
-                            if (active) {
-                              const from = dragFrom.current;
-                              const to = dragOver.current;
-                              setDraggingIdx(-1);
-                              setDragOverIdx(-1);
-                              dragFrom.current = -1;
-                              dragOver.current = -1;
-                              if (commit && from >= 0 && to >= 0 && from !== to) {
-                                run(() => api.moveModelBinding(agent.id, from, to));
+                            const onMove = (ev: MouseEvent) => {
+                              if (!active) {
+                                if (Math.abs(ev.clientY - startY) <= 4) return;
+                                active = true;
+                                dragFrom.current = index;
+                                dragOver.current = index;
+                                setDraggingIdx(index);
+                                setDragOverIdx(index);
                               }
-                            }
-                          };
-                          const onUp = () => teardown(true);
+                              const nextIdx = findTargetIndex(ev.clientY);
+                              if (dragOver.current !== nextIdx) {
+                                dragOver.current = nextIdx;
+                                setDragOverIdx(nextIdx);
+                              }
+                            };
 
-                          dragCleanup.current = () => teardown(false);
-                          window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", onUp);
-                        }}
-                        style={{
-                          cursor: agent.bindings.length < 2 ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
-                          userSelect: "none",
-                          WebkitUserSelect: "none",
-                          opacity: isDragging ? 0.45 : 1,
-                          boxShadow: showTopLine
-                            ? `inset 0 2px 0 0 ${token.colorPrimary}`
-                            : showBottomLine
-                            ? `inset 0 -2px 0 0 ${token.colorPrimary}`
-                            : undefined,
-                          transition: "opacity 0.12s ease",
-                        }}
-                      >
-                        <List.Item
-                          style={{ padding: "4px 0" }}
-                          actions={[
-                            <Tooltip title={b.isDefault ? "默认模型" : "设为默认"} key="star">
+                            const teardown = (commit: boolean) => {
+                              window.removeEventListener("mousemove", onMove);
+                              window.removeEventListener("mouseup", onUp);
+                              dragCleanup.current = null;
+                              if (active) {
+                                const from = dragFrom.current;
+                                const to = dragOver.current;
+                                setDraggingIdx(-1);
+                                setDragOverIdx(-1);
+                                dragFrom.current = -1;
+                                dragOver.current = -1;
+                                if (commit && from >= 0 && to >= 0 && from !== to) {
+                                  run(() => api.moveModelBinding(agent.id, from, to));
+                                }
+                              }
+                            };
+                            const onUp = () => teardown(true);
+
+                            dragCleanup.current = () => teardown(false);
+                            window.addEventListener("mousemove", onMove);
+                            window.addEventListener("mouseup", onUp);
+                          }}
+                          style={{
+                            cursor: isSearchingModels || visibleBindings.length < 2 ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
+                            userSelect: "none",
+                            WebkitUserSelect: "none",
+                            opacity: isDragging ? 0.45 : 1,
+                            boxShadow: showTopLine
+                              ? `inset 0 2px 0 0 ${token.colorPrimary}`
+                              : showBottomLine
+                              ? `inset 0 -2px 0 0 ${token.colorPrimary}`
+                              : undefined,
+                            transition: "opacity 0.12s ease",
+                          }}
+                        >
+                          <List.Item
+                            style={{ padding: "4px 0" }}
+                            actions={[
+                              <Tooltip title={b.isDefault ? "默认模型" : "设为默认"} key="star">
+                                <Button
+                                  type="text"
+                                  size="small"
+                                  icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
+                                  onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
+                                />
+                              </Tooltip>,
                               <Button
+                                key="rm"
                                 type="text"
                                 size="small"
-                                icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
-                                onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
-                              />
-                            </Tooltip>,
-                            <Button
-                              key="rm"
-                              type="text"
-                              size="small"
-                              danger
-                              icon={<CloseOutlined />}
-                              onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
-                            />,
-                          ]}
-                        >
-                          <Space size={6}>
-                            <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
-                            <Tag style={{ marginInlineEnd: 0 }}>{b.subName}</Tag>
-                            <Text style={{ fontSize: 12 }}>{b.modelDisplayName || b.modelId}</Text>
-                            {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
-                          </Space>
-                        </List.Item>
-                      </div>
-                    );
-                  }}
-                />
+                                danger
+                                icon={<CloseOutlined />}
+                                onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
+                              />,
+                            ]}
+                          >
+                            <Space size={6}>
+                              {!isSearchingModels && (
+                                <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
+                              )}
+                              <Tag style={{ marginInlineEnd: 0 }}>
+                                {isSearchingModels
+                                  ? renderHighlightedText(b.subName, trimmedModelSearch, highlightStyle)
+                                  : b.subName}
+                              </Tag>
+                              <Text style={{ fontSize: 12 }}>
+                                {isSearchingModels
+                                  ? renderHighlightedText(modelLabel, trimmedModelSearch, highlightStyle)
+                                  : modelLabel}
+                              </Text>
+                              {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
+                            </Space>
+                          </List.Item>
+                        </div>
+                      );
+                    }}
+                  />
+                  {canCollapseModels && !isSearchingModels && (
+                    <Flex
+                      justify="center"
+                      style={{
+                        borderTop: `1px solid ${token.colorSplit}`,
+                        padding: "6px 0 4px",
+                      }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={modelsExpanded ? <UpOutlined /> : <DownOutlined />}
+                        onClick={() => setModelsExpanded((v) => !v)}
+                        style={{ color: token.colorTextSecondary, fontSize: 12 }}
+                      >
+                        {modelsExpanded ? "收起" : `展开全部（还有 ${hiddenModelCount} 个）`}
+                      </Button>
+                    </Flex>
+                  )}
+                </>
               )}
             </SurfaceCard>
 
