@@ -21,6 +21,7 @@ import { useSnapshot, useToast } from "../store";
 import { api, type UsageLog } from "../api";
 import { Icon } from "../components/Icon";
 import { SurfaceCard } from "../components/ui";
+import { uiMotionEnabled } from "../theme";
 
 const CountUp =
   ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
@@ -67,6 +68,7 @@ function makeCountUpFormatter(
   prefix: string,
   decimals: number,
   suffix: string,
+  duration: number,
 ): StatisticProps["formatter"] {
   return (value) => (
     <CountUp
@@ -75,7 +77,7 @@ function makeCountUpFormatter(
       prefix={prefix}
       suffix={suffix}
       separator=","
-      duration={0.8}
+      duration={duration}
       preserveValue
     />
   );
@@ -160,7 +162,9 @@ function ResizableTitle(
 }
 
 export default function AnalyticsPage() {
-  const { usageLogs, agents, reload } = useSnapshot();
+  const { settings, usageLogs, agents, reload } = useSnapshot();
+  const motion = uiMotionEnabled(settings);
+  const countUpDuration = motion ? 0.8 : 0;
   const toast = useToast();
   const { modal } = AntApp.useApp();
   const { token } = theme.useToken();
@@ -428,13 +432,13 @@ export default function AnalyticsPage() {
         <Button onClick={clearLogs}>清空统计</Button>
       </Flex>
 
-      <Row gutter={12}>
+      <Row gutter={12} key={`${range}-${agentFilter}`} className="ui-page">
         <Col span={6}>
           <SurfaceCard>
             <Statistic
               title="总成本"
               value={costStat.value}
-              formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix)}
+              formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix, countUpDuration)}
               suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
             />
           </SurfaceCard>
@@ -444,7 +448,7 @@ export default function AnalyticsPage() {
             <Statistic
               title="总请求数"
               value={reqStat.value}
-              formatter={makeCountUpFormatter(reqStat.prefix, reqStat.decimals, reqStat.suffix)}
+              formatter={makeCountUpFormatter(reqStat.prefix, reqStat.decimals, reqStat.suffix, countUpDuration)}
             />
           </SurfaceCard>
         </Col>
@@ -453,7 +457,7 @@ export default function AnalyticsPage() {
             <Statistic
               title="真实消耗 Tokens"
               value={tokenStat.value}
-              formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix)}
+              formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix, countUpDuration)}
               valueStyle={{ color: "#1677ff" }}
             />
           </SurfaceCard>
@@ -463,118 +467,133 @@ export default function AnalyticsPage() {
             <Statistic
               title="平均缓存命中率"
               value={cacheStat.value}
-              formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix)}
+              formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix, countUpDuration)}
             />
           </SurfaceCard>
         </Col>
       </Row>
 
       <SurfaceCard
+        key={chartState.key || "initial"}
+        className="ui-fade-in"
         title={`${METRICS[metricIdx]} · ${range === "today" ? "按小时" : "按天"}`}
         extra={
           <Segmented value={metricIdx} onChange={(v) => setMetricIdx(Number(v))} options={METRICS.map((m, i) => ({ label: m, value: i }))} />
         }
       >
-        {data && data.bars.length > 0 ? (
-          <Column
-            key={chartState.key}
-            data={data.bars}
-            xField="label"
-            yField="ratio"
-            height={168}
-            theme={isDarkBg ? "classicDark" : "classic"}
-            paddingTop={24}
-            paddingBottom={24}
-            paddingLeft={8}
-            paddingRight={8}
-            scale={{ y: { domain: [0, 1.15] } }}
-            style={{
-              radiusTopLeft: 4,
-              radiusTopRight: 4,
-              maxWidth: 40,
-              fill: token.colorPrimary,
-            }}
-            axis={{
-              x: {
-                title: false,
-                tick: false,
-                line: false,
-                labelFill: token.colorTextSecondary,
-                labelFontSize: 11,
-                labelAutoHide: true,
-                labelAutoRotate: false,
-              },
-              y: false,
-            }}
-            label={{
-              text: (d: Analytics["bars"][number]) => (d.hasData ? d.value : ""),
-              position: "top",
-              style: {
-                fill: token.colorTextSecondary,
-                fontSize: 10,
-                textBaseline: "bottom",
-                dy: -4,
-              },
-            }}
-            tooltip={{
-              items: [
-                (d: Analytics["bars"][number]) => ({
-                  name: METRICS[metricIdx],
-                  value: d.hasData ? d.value : "0",
-                }),
-              ],
-            }}
-            animate={{
-              enter: {
-                type: "growInY",
-                duration: 600,
-                easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-              },
-              update: false,
-            }}
-          />
-        ) : (
-          <Flex align="center" justify="center" style={{ height: 168 }}>
-            <Text type="secondary">暂无数据</Text>
-          </Flex>
-        )}
+        <div style={{ height: 168, minHeight: 168 }}>
+          {data && data.bars.length > 0 ? (
+            <Column
+              key={chartState.key}
+              data={data.bars}
+              xField="label"
+              yField="ratio"
+              height={168}
+              theme={isDarkBg ? "classicDark" : "classic"}
+              paddingTop={24}
+              paddingBottom={24}
+              paddingLeft={8}
+              paddingRight={8}
+              scale={{ y: { domain: [0, 1.15] } }}
+              style={{
+                radiusTopLeft: 4,
+                radiusTopRight: 4,
+                maxWidth: 40,
+                fill: token.colorPrimary,
+              }}
+              axis={{
+                x: {
+                  title: false,
+                  tick: false,
+                  line: false,
+                  labelFill: token.colorTextSecondary,
+                  labelFontSize: 11,
+                  labelAutoHide: true,
+                  labelAutoRotate: false,
+                },
+                y: false,
+              }}
+              label={{
+                text: (d: Analytics["bars"][number]) => (d.hasData ? d.value : ""),
+                position: "top",
+                style: {
+                  fill: token.colorTextSecondary,
+                  fontSize: 10,
+                  textBaseline: "bottom",
+                  dy: -4,
+                },
+              }}
+              tooltip={{
+                items: [
+                  (d: Analytics["bars"][number]) => ({
+                    name: METRICS[metricIdx],
+                    value: d.hasData ? d.value : "0",
+                  }),
+                ],
+              }}
+              animate={{
+                enter: {
+                  type: "growInY",
+                  duration: motion ? 600 : 0,
+                  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+                },
+                update: false,
+              }}
+            />
+          ) : (
+            <Flex align="center" justify="center" style={{ height: 168 }}>
+              <Text type="secondary">暂无数据</Text>
+            </Flex>
+          )}
+        </div>
       </SurfaceCard>
 
       <SurfaceCard>
         <Tabs
           defaultActiveKey="logs"
+          destroyOnHidden
           items={[
             {
               key: "logs",
               label: `请求日志 (${logTotal})`,
               children: (
-                <Table
-                  size="small"
-                  rowKey="id"
-                  loading={logsLoading}
-                  dataSource={logItems}
-                  columns={logColumns}
-                  components={{ header: { cell: ResizableTitle } }}
-                  scroll={{ x: logTableWidth }}
-                  pagination={{
-                    current: page,
-                    pageSize: 20,
-                    total: logTotal,
-                    showSizeChanger: false,
-                    onChange: (p) => setPage(p),
-                  }}
-                />
+                <div key={`${range}-${agentFilter}-${page}`} className="ui-fade-in">
+                  <Table
+                    size="small"
+                    rowKey="id"
+                    loading={logsLoading}
+                    dataSource={logItems}
+                    columns={logColumns}
+                    components={{ header: { cell: ResizableTitle } }}
+                    scroll={{ x: logTableWidth }}
+                    pagination={{
+                      current: page,
+                      pageSize: 20,
+                      total: logTotal,
+                      showSizeChanger: false,
+                      onChange: (p) => setPage(p),
+                    }}
+                  />
+                </div>
               ),
             },
             {
               key: "sub",
               label: "按订阅",
-              children: <Table size="small" rowKey="name" dataSource={data?.bySub ?? []} columns={aggColumns} pagination={false} />,
+              children: (
+                <div key={`sub-${range}-${agentFilter}`} className="ui-fade-in">
+                  <Table size="small" rowKey="name" dataSource={data?.bySub ?? []} columns={aggColumns} pagination={false} />
+                </div>
+              ),
             },
             {
               key: "model",
               label: "按模型",
-              children: <Table size="small" rowKey="name" dataSource={data?.byModel ?? []} columns={aggColumns} pagination={false} />,
+              children: (
+                <div key={`model-${range}-${agentFilter}`} className="ui-fade-in">
+                  <Table size="small" rowKey="name" dataSource={data?.byModel ?? []} columns={aggColumns} pagination={false} />
+                </div>
+              ),
             },
           ]}
         />

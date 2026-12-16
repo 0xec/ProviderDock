@@ -31,6 +31,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "lightPreset": get_setting_or(app, "lightPreset", "default"),
         "darkPreset": get_setting_or(app, "darkPreset", "default"),
         "highContrast": get_setting_or(app, "highContrast", "false") == "true",
+        "uiAnimations": get_setting_or(app, "uiAnimations", "true") == "true",
         "customAccent": get_setting_or(app, "customAccent", ""),
         "logDir": crate::paths::logs_dir().to_string_lossy().to_string(),
         "logFile": crate::paths::log_file_path().to_string_lossy().to_string(),
@@ -90,7 +91,12 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     }
     // Theme-affecting settings must refresh every window (float widget lives
     // in a separate webview that never sees the main window's local events).
-    if key.starts_with("theme") || key.contains("Preset") || key == "highContrast" || key == "customAccent" {
+    if key.starts_with("theme")
+        || key.contains("Preset")
+        || key == "highContrast"
+        || key == "customAccent"
+        || key == "uiAnimations"
+    {
         app.emit_theme_changed();
         if let Some(handle) = app.app_handle.get() {
             crate::window::refresh_float_backdrop(handle, app);

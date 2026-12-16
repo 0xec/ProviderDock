@@ -76,6 +76,63 @@ export function Pill({
 }
 
 /**
+ * Sidebar that stays mounted while closed and animates its width between
+ * expanded and collapsed. Closing sets `inert` so hidden controls are not
+ * focusable; the transition duration collapses to 0 when 界面动画 is off.
+ */
+export function CollapsibleSidebar({
+  open,
+  width,
+  children,
+}: {
+  open: boolean;
+  width: number;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="ui-sidebar"
+      style={{ width: open ? width : 0 }}
+      aria-hidden={!open}
+      inert={!open}
+    >
+      <div style={{ width, height: "100%" }}>{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Vertical collapse/expand driven by CSS grid rows (0fr → 1fr), keeping the
+ * children mounted so both directions animate.
+ */
+export function Collapsible({
+  open,
+  children,
+  style,
+}: {
+  open: boolean;
+  children: ReactNode;
+  style?: CSSProperties;
+}) {
+  return (
+    <div
+      className="ui-collapse"
+      data-open={open}
+      aria-hidden={!open}
+      inert={!open}
+      style={style}
+    >
+      <div>{children}</div>
+    </div>
+  );
+}
+
+/** Inline custom property consumed by `.ui-list-item` for its stagger delay. */
+export function staggerDelay(index: number): CSSProperties {
+  return { "--ui-index": Math.min(index, 10) } as CSSProperties;
+}
+
+/**
  * Brand icon avatar backed by the bundled provider/agent SVG, rendered through
  * Ant Design's Avatar so it inherits the design system's sizing and shape.
  */

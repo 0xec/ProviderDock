@@ -24,7 +24,7 @@ import {
 import { useMcpTests, useSnapshot, useToast, type McpTestState } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../components/Icon";
-import { toHex } from "../components/ui";
+import { Collapsible, staggerDelay, toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -211,9 +211,11 @@ export default function McpPage() {
             return (
               <div
                 key={m.id}
+                className="ui-list-item"
                 style={{
                   padding: "14px 16px",
                   borderTop: idx > 0 ? `1px solid ${token.colorSplit}` : undefined,
+                  ...staggerDelay(idx),
                 }}
               >
                 <Flex vertical gap={6}>
@@ -238,6 +240,8 @@ export default function McpPage() {
                               />
                             ) : (
                               <span
+                                key={testState.status}
+                                className="ui-pop-in"
                                 style={{
                                   width: 8,
                                   height: 8,
@@ -358,6 +362,7 @@ export default function McpPage() {
                             <button
                               type="button"
                               aria-label={a.name}
+                              className="ui-toggle-chip"
                               onClick={() => run(() => api.toggleMcpTarget(m.id, a.id))}
                               style={{
                                 display: "inline-flex",
@@ -369,7 +374,6 @@ export default function McpPage() {
                                 borderRadius: 7,
                                 border: "none",
                                 cursor: "pointer",
-                                transition: "background 0.15s ease, opacity 0.15s ease",
                                 background: on ? token.colorPrimary : token.colorFillTertiary,
                                 opacity: on ? 1 : 0.7,
                               }}
@@ -421,7 +425,7 @@ export default function McpPage() {
           <Form.Item name="desc" label="描述">
             <Input placeholder="可选：简短说明该 MCP 的用途" />
           </Form.Item>
-          {!isRemote && (
+          <Collapsible open={!isRemote}>
             <Form.Item
               label="环境变量（可选）"
               extra="以 KEY: VALUE 方式填写，仅本地命令生效，写入各 Agent 的 MCP env 配置"
@@ -472,8 +476,8 @@ export default function McpPage() {
                 </Button>
               </Flex>
             </Form.Item>
-          )}
-          {isRemote && (
+          </Collapsible>
+          <Collapsible open={isRemote}>
             <Form.Item
               label="请求头（可选）"
               extra="以 KEY: VALUE 方式填写，调用该远程 MCP 时会附带这些请求头（如 Authorization: Bearer xxx）"
@@ -524,7 +528,7 @@ export default function McpPage() {
                 </Button>
               </Flex>
             </Form.Item>
-          )}
+          </Collapsible>
           {error && <Alert type="error" showIcon message={error} />}
         </Form>
       </Modal>

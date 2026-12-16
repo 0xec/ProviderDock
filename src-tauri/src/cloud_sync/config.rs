@@ -27,6 +27,7 @@ pub const SYNCED_SETTING_KEYS: &[&str] = &[
     "darkPreset",
     "highContrast",
     "customAccent",
+    "uiAnimations",
     "floatOpacity",
     "floatVisible",
     "floatAlwaysOnTop",

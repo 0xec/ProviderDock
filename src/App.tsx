@@ -22,7 +22,7 @@ import {
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppProvider, useSnapshot, useToast } from "./store";
-import { isDarkMode, useThemeSettings } from "./theme";
+import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings } from "./theme";
 import { api } from "./api";
 import AgentsPage from "./pages/AgentsPage";
 import PoolPage from "./pages/PoolPage";
@@ -280,9 +280,15 @@ function TitleBar({
 }
 
 function Shell() {
+  const { settings } = useSnapshot();
   const [tab, setTab] = useState("0");
   const prevTabRef = useRef("0");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const motion = uiMotionEnabled(settings);
+
+  useEffect(() => {
+    applyUiMotion(motion);
+  }, [motion]);
 
   const hasSidebar = tab === "0" || tab === "1" || tab === "settings";
 
@@ -317,17 +323,23 @@ function Shell() {
         onToggleSettings={toggleSettings}
       />
       <Content style={{ minHeight: 0, minWidth: 0, overflow: "hidden", display: "flex" }}>
-        {tab === "0" && (
-          <AgentsPage
-            sidebarOpen={sidebarOpen}
-            onOpenPool={() => setTab("1")}
-          />
-        )}
-        {tab === "1" && <PoolPage sidebarOpen={sidebarOpen} />}
-        {tab === "2" && <McpPage />}
-        {tab === "3" && <SkillsPage />}
-        {tab === "4" && <AnalyticsPage />}
-        {tab === "settings" && <SettingsPage sidebarOpen={sidebarOpen} />}
+        <div
+          key={tab}
+          className="ui-page"
+          style={{ display: "flex", flex: 1, width: "100%", minWidth: 0, height: "100%" }}
+        >
+          {tab === "0" && (
+            <AgentsPage
+              sidebarOpen={sidebarOpen}
+              onOpenPool={() => setTab("1")}
+            />
+          )}
+          {tab === "1" && <PoolPage sidebarOpen={sidebarOpen} />}
+          {tab === "2" && <McpPage />}
+          {tab === "3" && <SkillsPage />}
+          {tab === "4" && <AnalyticsPage />}
+          {tab === "settings" && <SettingsPage sidebarOpen={sidebarOpen} />}
+        </div>
       </Content>
     </Layout>
   );
