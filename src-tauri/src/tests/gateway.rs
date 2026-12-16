@@ -1550,4 +1550,3 @@ async fn e2e_antigravity_openai_availability_probe_keeps_target_binding() {
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&up).unwrap()["model"], "model-b");
 }
-

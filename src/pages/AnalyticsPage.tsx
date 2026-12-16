@@ -314,6 +314,7 @@ export default function AnalyticsPage() {
     status: 88,
     speed: 84,
     ttft: 58,
+    session: 180,
   });
 
   const baseLogColumns = [
@@ -379,6 +380,32 @@ export default function AnalyticsPage() {
       dataIndex: "ttft",
       align: "right" as const,
       render: (v: string) => v || "—",
+    },
+    {
+      key: "session",
+      title: "会话",
+      dataIndex: "sessionId",
+      ellipsis: true,
+      render: (v: string | undefined) => {
+        const id = (v ?? "").trim();
+        if (!id) return <Text type="secondary">—</Text>;
+        return (
+          <Tooltip title={`点击复制会话 ID：${id}`}>
+            <Text
+              className="ui-session-id"
+              style={{ cursor: "pointer", fontFamily: "Menlo, monospace", fontSize: 12 }}
+              onClick={() => {
+                void navigator.clipboard
+                  .writeText(id)
+                  .then(() => toast("会话 ID 已复制"))
+                  .catch(() => toast("复制失败"));
+              }}
+            >
+              {id}
+            </Text>
+          </Tooltip>
+        );
+      },
     },
   ];
 

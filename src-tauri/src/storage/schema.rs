@@ -35,7 +35,8 @@ impl Db {
                 id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, agent TEXT, sub TEXT, model TEXT,
                 cost TEXT, input TEXT, output TEXT, cache TEXT, cache_pct TEXT, speed TEXT, ttft TEXT,
                 date TEXT, http_status INTEGER, error_body TEXT,
-                source TEXT NOT NULL DEFAULT 'gateway', ext_id TEXT, ts_ms INTEGER NOT NULL DEFAULT 0
+                source TEXT NOT NULL DEFAULT 'gateway', ext_id TEXT, ts_ms INTEGER NOT NULL DEFAULT 0,
+                session_id TEXT
             );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
@@ -81,6 +82,7 @@ impl Db {
             "ALTER TABLE usage_logs ADD COLUMN ts_ms INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN session_id TEXT", []);
         let _ = c.execute(
             "ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0",
             [],

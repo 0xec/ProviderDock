@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 
 const USAGE_LOG_SELECT_COLS: &str =
-    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms";
+    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms, session_id";
 
 /// Usage stats only count traffic proxied by this app; direct-connect clients
 /// never reach the gateway and rows from the removed local-log importer are
@@ -139,12 +139,17 @@ impl Db {
             .or_else(|| e.get("ext_id"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        let session_id: Option<&str> = e
+            .get("sessionId")
+            .or_else(|| e.get("session_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
         let ts_ms = resolve_entry_ts_ms(e, date, time);
         let status = e.get("status").and_then(|v| v.as_i64()).unwrap_or(200);
 
         self.conn.execute(
-            "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ext_id, ts_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+            "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ext_id, ts_ms, session_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 time,
                 e["agent"].as_str().unwrap_or_default(),
@@ -163,6 +168,7 @@ impl Db {
                 source,
                 ext_id,
                 ts_ms,
+                session_id,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -198,6 +204,7 @@ fn row_to_usage_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "errorBody": row.get::<_, Option<String>>(14)?.unwrap_or_default(),
         "source": source,
         "tsMs": row.get::<_, Option<i64>>(16)?.unwrap_or(0),
+        "sessionId": row.get::<_, Option<String>>(17)?.unwrap_or_default(),
     }))
 }
 

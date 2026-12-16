@@ -138,6 +138,8 @@ export type UsageLog = {
   errorBody: string;
   source?: "gateway" | "local" | string;
   tsMs?: number;
+  /** 会话 ID：客户端显式提供或网关按请求体派生（`ses_` 前缀）。 */
+  sessionId?: string;
 };
 
 export const FLOAT_EFFECTS = {
