@@ -571,7 +571,6 @@ public final class QuotaAPIClient: Sendable {
             // 重置时间取最早的桶
             let resetMs = buckets.compactMap { doubleValue($0["resets_at_ms"]) }.filter { $0 > 0 }.min()
             let reset = resetMs.map { Date(timeIntervalSince1970: $0 / 1000) }
-            let resetStr = reset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
             windows.append(QuotaWindow(
                 label: String(localized: "本月"),
                 usedPercent: usedPct,
