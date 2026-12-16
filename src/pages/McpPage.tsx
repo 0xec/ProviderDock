@@ -24,7 +24,7 @@ import {
 import { useMcpTests, useSnapshot, useToast, type McpTestState } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../components/Icon";
-import { Collapsible, staggerDelay, toHex } from "../components/ui";
+import { Collapsible, staggerDelay, toHex, useScrollingScrollbar } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -53,6 +53,7 @@ function formatTestTooltip(state: McpTestState): string {
 }
 
 export default function McpPage() {
+  const scrollbarProps = useScrollingScrollbar();
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
   const { settings, mcpServers, agents, run, reload } = useSnapshot();
@@ -159,7 +160,10 @@ export default function McpPage() {
   };
 
   return (
-    <div style={{ flex: 1, minWidth: 0, height: "100%", overflow: "auto", padding: "16px 20px" }}>
+    <div
+      {...scrollbarProps}
+      style={{ flex: 1, minWidth: 0, height: "100%", overflow: "auto", padding: "16px 20px" }}
+    >
       <Flex vertical gap={16}>
       <Flex align="center" gap={12}>
         <Flex vertical flex={1} gap={2}>

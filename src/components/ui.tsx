@@ -1,8 +1,38 @@
 import { Avatar, Card, theme, type CardProps } from "antd";
-import type { CSSProperties, ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useIcon } from "./Icon";
 import { useSnapshot } from "../store";
 import { cardSurface, isDarkMode, successPill } from "../theme";
+
+/**
+ * Overlay-scrollbar behaviour for a scrollable container: the scrollbar only
+ * becomes visible while the element is actually being scrolled, and hides
+ * again shortly after scrolling stops. Spread the returned props onto the
+ * scroll container and apply the returned className (pairs with the
+ * .ui-auto-scrollbar styles in global.css).
+ */
+export function useScrollingScrollbar() {
+  const timeout = useRef(0);
+  const [scrolling, setScrolling] = useState(false);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(timeout.current);
+    },
+    [],
+  );
+
+  const onScroll = useCallback(() => {
+    setScrolling(true);
+    window.clearTimeout(timeout.current);
+    timeout.current = window.setTimeout(() => setScrolling(false), 800);
+  }, []);
+
+  return {
+    className: scrolling ? "ui-auto-scrollbar is-scrolling" : "ui-auto-scrollbar",
+    onScroll,
+  };
+}
 
 /**
  * Card with the 订阅池 surface — the one card look used across every page.

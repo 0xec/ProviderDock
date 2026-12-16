@@ -20,7 +20,7 @@ import { Column } from "@ant-design/charts";
 import { useSnapshot, useToast } from "../store";
 import { api, type UsageLog } from "../api";
 import { Icon } from "../components/Icon";
-import { SurfaceCard } from "../components/ui";
+import { SurfaceCard, useScrollingScrollbar } from "../components/ui";
 import { uiMotionEnabled } from "../theme";
 
 const CountUp =
@@ -164,6 +164,7 @@ function ResizableTitle(
 export default function AnalyticsPage() {
   const { settings, usageLogs, agents, reload } = useSnapshot();
   const motion = uiMotionEnabled(settings);
+  const scrollbarProps = useScrollingScrollbar();
   const countUpDuration = motion ? 0.8 : 0;
   const toast = useToast();
   const { modal } = AntApp.useApp();
@@ -433,7 +434,12 @@ export default function AnalyticsPage() {
   ];
 
   return (
-    <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 16 }}>
+    <Flex
+      vertical
+      gap={16}
+      {...scrollbarProps}
+      style={{ flex: 1, overflow: "auto", padding: 16 }}
+    >
       <Flex gap={12} align="center" wrap>
         <Segmented
           value={range}
