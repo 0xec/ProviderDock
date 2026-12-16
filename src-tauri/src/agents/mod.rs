@@ -475,12 +475,16 @@ pub trait Agent: Send + Sync {
             .filter(|v| !v.is_empty())
     }
 
+    /// 该 Agent 是否提供「锁定辅助模型」开关。默认没有。
+    fn supports_auxiliary_model_lock(&self) -> bool {
+        false
+    }
+
     /// 是否由网关把“无非空 tools/functions 的单轮小请求”判定为客户端后台探针，
-    /// 并改道到该 Agent 的默认绑定。
+    /// 并改道到该 Agent 的当前活跃模型（默认绑定）。
     ///
-    /// 默认关闭；仅对已知会用列表内其他模型发起后台功能调用（标题生成、内部评审等）
-    /// 的 harness 开启。
-    fn intercept_background_probes(&self) -> bool {
+    /// 默认关闭。支持该特性的 harness 仅在配置里的开关打开时返回 true。
+    fn intercept_background_probes(&self, _plan: Option<&AgentConfigPlan>) -> bool {
         false
     }
 
@@ -503,8 +507,9 @@ pub trait Agent: Send + Sync {
         req_json: &Value,
         body_len: usize,
         protocol: WireProtocol,
+        plan: Option<&AgentConfigPlan>,
     ) -> Option<BackgroundProbeKind> {
-        if !self.intercept_background_probes() {
+        if !self.intercept_background_probes(plan) {
             return None;
         }
         if !probe::is_single_turn_candidate(req_json, body_len) {

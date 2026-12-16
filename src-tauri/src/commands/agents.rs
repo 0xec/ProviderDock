@@ -6,6 +6,15 @@ pub(crate) fn toggle_agent_enabled(app: tauri::State<'_, App>, agent_id: String)
 }
 
 #[tauri::command]
+pub(crate) fn set_lock_auxiliary_model(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    enabled: bool,
+) -> Result<String, String> {
+    crate::ops::agents_ops::set_lock_auxiliary_model(&app.inner().clone(), &agent_id, enabled)
+}
+
+#[tauri::command]
 pub(crate) fn set_agent_route_mode(app: tauri::State<'_, App>, agent_id: String, mode: String) -> String {
     crate::ops::agents_ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode).unwrap_or_default()
 }

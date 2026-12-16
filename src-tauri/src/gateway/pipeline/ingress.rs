@@ -53,7 +53,12 @@ pub(super) fn resolve(
     // 客户端后台通道识别（公共分类逻辑见 Agent::classify_background_probe）：
     // 后台辅助任务（标题生成、内部评审等）改道到该 Agent 的默认绑定；
     // 模型可用性 / 健康检查探针保留按请求模型解析出的路由，避免误改道至默认绑定。
-    if let Some(kind) = agent.classify_background_probe(req_json, body_len, incoming_protocol) {
+    if let Some(kind) = agent.classify_background_probe(
+        req_json,
+        body_len,
+        incoming_protocol,
+        agent_plan,
+    ) {
         match kind {
             BackgroundProbeKind::BackgroundTask => {
                 if let Some(plan) = agent_plan {

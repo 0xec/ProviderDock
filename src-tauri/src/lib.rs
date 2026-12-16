@@ -169,6 +169,7 @@ pub fn run() {
             commands::app::get_snapshot,
             commands::agents::toggle_agent_enabled,
             commands::agents::set_agent_route_mode,
+            commands::agents::set_lock_auxiliary_model,
             commands::agents::toggle_model_binding,
             commands::agents::toggle_all_models_for_sub,
             commands::agents::move_model_binding,

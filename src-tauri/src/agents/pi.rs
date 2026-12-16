@@ -720,6 +720,7 @@ mod tests {
                 sub_id: "sub_chat".into(),
                 model_id: "qwen3.8-27b".into(),
             },
+            lock_auxiliary_model: false,
             env: Default::default(),
         }
     }

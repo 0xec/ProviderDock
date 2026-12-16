@@ -24,6 +24,7 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
             model_id: "deepseek-chat".into(),
         }],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
@@ -86,6 +87,7 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
             sub_id: "sub_zhipu".into(),
             model_id: "glm-5.3".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let dsh = agents::registry().get("dsh").unwrap();
@@ -291,6 +293,7 @@ async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
             model_id: "claude-sonnet-4".into(),
         }],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -392,6 +395,7 @@ async fn e2e_health_probe_keeps_resolved_binding_instead_of_default() {
             sub_id: "sub_default".into(),
             model_id: "model-a".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, probe_sub], vec![plan]);
@@ -456,6 +460,7 @@ async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
             model_id: "step-2-16k".into(),
         }],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -523,6 +528,7 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
             model_id: "claude-sonnet-4".into(),
         }],
         default_binding: AgentBinding::default(),
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -585,6 +591,7 @@ async fn gateway_antigravity_openai_stream_with_image_to_openai_chat() {
             sub_id: "custom_test".into(),
             model_id: "Qwen-Next".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
@@ -705,6 +712,7 @@ async fn gateway_pi_route_chat_and_responses() {
             sub_id: "pi_chat".into(),
             model_id: "qwen3.8-27b".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_chat, sub_resp], vec![plan]);
@@ -815,6 +823,7 @@ async fn e2e_claude_desktop_same_session_model_switch_routes_and_records_new_mod
             sub_id: "sub_a".into(),
             model_id: "qwen4-35b-a3b-fp8".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
@@ -939,6 +948,7 @@ async fn e2e_claude_desktop_single_turn_toolless_probe_redirects_to_default() {
             sub_id: "sub_default".into(),
             model_id: "model-default".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, haiku_sub], vec![plan]);
@@ -1024,6 +1034,7 @@ async fn e2e_opencode_same_session_header_model_switch_is_not_locked() {
             sub_id: "sub_oc_a".into(),
             model_id: "model-a".into(),
         },
+        lock_auxiliary_model: false,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
@@ -1139,6 +1150,7 @@ async fn e2e_antigravity_toolless_small_probe_redirects_to_default_while_model_s
             sub_id: "sub_ag_a".into(),
             model_id: "model-a".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
@@ -1297,6 +1309,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
             sub_id: "sub_zhipu".into(),
             model_id: "glm-5.4".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_default.clone(), sub_target], vec![plan.clone()]);
@@ -1373,6 +1386,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
             sub_id: "sub_zhipu".into(),
             model_id: "glm-5.4".into(),
         },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app2 = crate::state::AppInner::new_in_memory(vec![sub_def_title, sub_haiku], vec![plan2]);
@@ -1443,6 +1457,7 @@ async fn e2e_antigravity_openai_availability_probe_keeps_target_binding() {
             AgentBinding { sub_id: "sub_ag_b".into(), model_id: "model-b".into() },
         ],
         default_binding: AgentBinding { sub_id: "sub_ag_a".into(), model_id: "model-a".into() },
+        lock_auxiliary_model: true,
         env: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);

@@ -68,6 +68,8 @@ export type AgentInfo = {
   installed: boolean;
   enabled: boolean;
   routeMode: string;
+  supportsAuxiliaryModelLock: boolean;
+  lockAuxiliaryModel: boolean;
   env: Record<string, string>;
   bindings: Binding[];
   bindingCount: number;
@@ -272,6 +274,8 @@ export const api = {
     invoke<string>("toggle_agent_enabled", { agentId }),
   setAgentRouteMode: (agentId: string, mode: string) =>
     invoke<string>("set_agent_route_mode", { agentId, mode }),
+  setLockAuxiliaryModel: (agentId: string, enabled: boolean) =>
+    invoke<string>("set_lock_auxiliary_model", { agentId, enabled }),
   toggleModelBinding: (agentId: string, subId: string, modelId: string) =>
     invoke<string>("toggle_model_binding", { agentId, subId, modelId }),
   toggleAllModelsForSub: (agentId: string, subId: string) =>

@@ -659,6 +659,27 @@ export default function AgentsPage({
                 />
               )}
             </SurfaceCard>
+
+            {agent.supportsAuxiliaryModelLock && (
+              <SurfaceCard title="特性">
+                <Flex justify="space-between" align="center" gap={16} style={{ padding: "12px 0" }}>
+                  <Flex vertical gap={2} style={{ minWidth: 0, flex: 1 }}>
+                    <Text>锁定辅助模型为当前活跃模型（BETA）</Text>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      该功能仍在测试中。开启后，如“标题生成”、”模型健康度探测“这一类小请求将锁定到你在Agent中选择的当前模型（Agent默认不一定会使用你选择的模型去处理小请求，所以有时候在「用量」页面可看到即使选择模型A，但可能出现模型B或其他模型的请求量）。
+                    </Text>
+                  </Flex>
+                  <div style={{ flexShrink: 0 }}>
+                    <Switch
+                      checked={agent.lockAuxiliaryModel}
+                      onChange={(checked) =>
+                        run(() => api.setLockAuxiliaryModel(agent.id, checked))
+                      }
+                    />
+                  </div>
+                </Flex>
+              </SurfaceCard>
+            )}
           </>
         )}
       </Flex>

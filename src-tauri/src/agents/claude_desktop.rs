@@ -224,8 +224,12 @@ impl Agent for ClaudeDesktopAgent {
         WireProtocol::Anthropic
     }
 
-    fn intercept_background_probes(&self) -> bool {
+    fn supports_auxiliary_model_lock(&self) -> bool {
         true
+    }
+
+    fn intercept_background_probes(&self, plan: Option<&crate::model::AgentConfigPlan>) -> bool {
+        plan.is_some_and(|p| p.lock_auxiliary_model)
     }
 
     fn public_model_id(&self, index: usize, model_id: &str) -> String {
