@@ -1,5 +1,49 @@
 # Changelog
 
+## [v0.5.0] - 2026-12-16
+
+### 新增功能
+- **新增多款 Agent 适配器**:
+  - 新增 Pi Coding Agent 接入与本地用量导入
+  - 新增 `dsh` 适配器，支持凭据、Profile、模型与 MCP 管理，并改用 CST 保留格式编辑配置
+  - 新增国内 Harness 接入：Qwen、CodeBuddy、Kimi、MiMo Code 与 ZCode
+- **MCP 桥接与连通性探测**:
+  - 新增本地 stdio-to-HTTP MCP 桥接及多 Agent 托管同步（含 Antigravity 与 Claude Desktop 桥接命令配置）
+  - 新增 MCP 服务器连通性与工具列表探测功能
+- **Agent 与界面交互增强**:
+  - 新增辅助模型锁定开关并纳入配置保存与云同步
+  - Agent 已启用模型列表新增折叠开关与搜索高亮
+  - 新增界面动效开关，并刷新各页面与悬浮窗样式
+  - 完善各 Agent 配置生成与含 MCP 预览体验
+  - 设置页支持连续点击版本号显示编译时间（10 秒后自动恢复版本号）
+
+### 问题修复
+- **网关与协议兼容**:
+  - 本地直接响应 Claude Desktop 的 `/api/hello` 探针请求
+  - 完善 OpenAI Responses 请求转换并补充协议测试
+  - 修正流式生成速度估算，避免隐藏推理与缓冲突发导致偏快
+  - 区分同名模型 ID 在不同订阅池之间的路由，并保持 `dsh` 补丁 YAML 合法
+- **Agent、MCP 与云同步**:
+  - 解耦 MCP 同步与 Agent 启用开关，修复已移除 MCP 服务器复活问题并跳过未安装 Agent
+  - 修复 `omp` 模型与配置 YAML 写入（改用 YAML 库序列化）及输入模态过滤
+  - 修复 Claude Code `modelPicker` 配置生成、Claude Desktop 模型别名兼容性及配置中的模型显示名称同步
+  - 云端同步不再同步各 Agent 的本地启用开关状态，并精简 Endpoint 接入点说明
+  - 强化 MCP SSE 探测缓冲上限与多行/BOM 解析
+- **Windows 与桌面托盘**:
+  - 修复 Windows 托盘左键打开主窗口、右键弹出菜单交互及 `cfg` 条件编译门控
+  - 使用全出血应用图标作为 Windows 托盘图标
+- **模型与用量**:
+  - 规范化输入模态与推理等级，增强远端模型定价解析
+  - 用量分析仅统计经由网关产生的有效用量，清理 macOS Widget 中未使用的变量
+
+### 重构与优化
+- **模块化架构重构**:
+  - 将 `lib.rs`、`store.tsx`、`gateway`、`cloud_sync`、`skills`、`storage`、`usage_import`、`mcp_probe`、`config_io`、`protocol` 与 `window` 拆分为职责清晰的子模块，解除模型与配额循环依赖
+  - 移除 Agent 页 MCP 管理入口，移除旧版 `ai-sub-switch` 兼容逻辑与 MCP 标记
+  - 提取 Agent 探针模块，移除网关会话锁定并优化后台健康探测与路由回退
+- **构建优化**:
+  - Release 构建启用 Thin LTO 与 `rust-lld` 加速编译
+
 ## [v0.4.0] - 2026-12-13
 
 ### 新增功能
