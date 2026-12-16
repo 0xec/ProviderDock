@@ -64,7 +64,8 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     let builder = builder
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        // On Windows the menu lives on the right click; the left click opens the main window.
+        .show_menu_on_left_click(!cfg!(windows))
         .tooltip("ProviderDock")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_open" => show_main_window(app),
@@ -80,9 +81,18 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     #[cfg(windows)]
     let builder = builder.on_tray_icon_event(|tray, event| {
-        use tauri::tray::TrayIconEvent;
-        if let TrayIconEvent::DoubleClick { .. } = event {
-            show_main_window(tray.app_handle());
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+        match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => show_main_window(tray.app_handle()),
+            _ => {}
         }
     });
 
