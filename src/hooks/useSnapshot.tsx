@@ -28,6 +28,7 @@ export const EMPTY_SETTINGS: Settings = {
   lightPreset: "default",
   darkPreset: "default",
   highContrast: false,
+  uiAnimations: true,
   customAccent: "",
   logDir: "",
   logFile: "",

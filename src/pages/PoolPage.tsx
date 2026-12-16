@@ -27,7 +27,7 @@ import {
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuotaView, useSelection, useSnapshot, useToast } from "../store";
 import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
-import { BrandAvatar } from "../components/ui";
+import { BrandAvatar, CollapsibleSidebar } from "../components/ui";
 import { formatResetCountdown } from "../utils/format";
 import { api, type ModelSpec, type Subscription } from "../api";
 
@@ -107,13 +107,12 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
-      {sidebarOpen && (
+      <CollapsibleSidebar open={sidebarOpen} width={236}>
         <Flex
           vertical
           style={{
             width: 236,
             height: "100%",
-            flex: "0 0 auto",
             background: sidebarBg,
             borderRight: `1px solid ${token.colorBorderSecondary}`,
           }}
@@ -269,9 +268,16 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             )}
           </div>
         </Flex>
-      )}
+      </CollapsibleSidebar>
 
-      <Flex vertical gap={16} style={{ flex: 1, overflow: "auto", padding: 20, minWidth: 0 }}>
+      <div style={{ flex: 1, overflow: "auto", minWidth: 0 }}>
+        <Flex
+          key={sub?.id ?? "empty"}
+          vertical
+          gap={16}
+          className="ui-page"
+          style={{ padding: 20 }}
+        >
         {!sub ? (
           <div style={{ ...groupStyle, padding: "40px 24px" }}>
             <Empty description="尚未添加任何模型订阅或 API Key">
@@ -512,7 +518,8 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             </MacSection>
           </>
         )}
-      </Flex>
+        </Flex>
+      </div>
 
       <SubEditor open={editorOpen} sub={editSub} onClose={() => setEditorOpen(false)} onSaved={async (msg) => { setEditorOpen(false); toast(msg); await reload(); }} />
       {sub && (

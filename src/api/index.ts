@@ -166,6 +166,7 @@ export type Settings = {
   lightPreset: string;
   darkPreset: string;
   highContrast: boolean;
+  uiAnimations: boolean;
   customAccent: string;
   logDir: string;
   logFile: string;
