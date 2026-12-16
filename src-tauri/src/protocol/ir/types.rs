@@ -2,6 +2,7 @@
 
 use super::usage::Usage;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -90,6 +91,54 @@ pub struct CanonicalRequest {
     pub prompt_cache_key: Option<String>,
     #[allow(dead_code)]
     pub extra: Map<String, Value>,
+}
+
+/// Cache-affinity key for OpenAI-compatible upstreams (Chat Completions / Responses).
+///
+/// A client-supplied `prompt_cache_key` is always passed through untouched. When the client
+/// sends none (e.g. Anthropic-wire harnesses such as Claude Desktop), derive a stable key
+/// from the stable parts of the request — model, system prompt and tools — hashed with
+/// SHA-256. The hash depends only on content, so every turn of one conversation yields the
+/// same upstream cache-sharding bucket while distinct harness configurations shard apart.
+/// Sampling knobs (temperature, stream flags, token caps) are deliberately excluded: they
+/// vary mid-conversation and would needlessly break affinity.
+pub fn cache_affinity_key(req: &CanonicalRequest) -> Option<String> {
+    if let Some(key) = req
+        .prompt_cache_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        return Some(key.to_string());
+    }
+    let system = req
+        .system
+        .iter()
+        .map(|s| s.text.as_str())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if system.is_empty() && req.tools.is_empty() {
+        // Nothing stable left to shard on; leave the field absent rather than inventing one.
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(req.model.as_bytes());
+    hasher.update([0]);
+    hasher.update(system.as_bytes());
+    if !req.tools.is_empty() {
+        hasher.update([1]);
+        for tool in &req.tools {
+            hasher.update(tool.name.as_bytes());
+            hasher.update([0]);
+            hasher.update(tool.description.as_bytes());
+            hasher.update([0]);
+            hasher.update(tool.parameters.to_string().as_bytes());
+        }
+    }
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+    Some(format!("pd-{}", &hex[..24]))
 }
 
 // ---------- Canonical Response IR ----------

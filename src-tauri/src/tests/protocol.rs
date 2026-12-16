@@ -477,5 +477,104 @@ fn openai_responses_encode_clamps_small_max_output_tokens_to_16() {
     assert_eq!(encoded_normal["max_output_tokens"], 4096);
 }
 
+#[test]
+fn openai_encoders_inject_stable_cache_affinity_key_when_absent() {
+    let anth = codec_for(WireProtocol::Anthropic);
+
+    // Same conversation (stable system+tools), different turns and sampling knobs:
+    // the derived affinity key must not change, so upstream sharding stays stable.
+    let turn1 = anth
+        .decode_request(&json!({
+            "model": "step-5",
+            "max_tokens": 4096,
+            "system": "You are a coding agent.",
+            "messages": [{"role": "user", "content": "inspect the repo"}],
+            "tools": [{
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}
+            }]
+        }))
+        .unwrap();
+    let mut turn2 = turn1.clone();
+    turn2.messages = vec![
+        crate::protocol::ir::CanonicalMessage {
+            role: crate::protocol::ir::Role::User,
+            content: vec![crate::protocol::ir::ContentPart::Text {
+                text: "inspect the repo".into(),
+                cache_control: None,
+            }],
+        },
+        crate::protocol::ir::CanonicalMessage {
+            role: crate::protocol::ir::Role::Assistant,
+            content: vec![crate::protocol::ir::ContentPart::Text {
+                text: "ok".into(),
+                cache_control: None,
+            }],
+        },
+        crate::protocol::ir::CanonicalMessage {
+            role: crate::protocol::ir::Role::User,
+            content: vec![crate::protocol::ir::ContentPart::Text {
+                text: "now run the tests".into(),
+                cache_control: None,
+            }],
+        },
+    ];
+    turn2.temperature = Some(0.7);
+    turn2.top_p = Some(0.9);
+
+    for codec in [
+        codec_for(WireProtocol::OpenAiChat),
+        codec_for(WireProtocol::OpenAiResponses),
+    ] {
+        let out1 = codec.encode_request(&turn1).unwrap();
+        let out2 = codec.encode_request(&turn2).unwrap();
+        let key1 = out1["prompt_cache_key"].as_str().expect("key injected");
+        assert!(key1.starts_with("pd-"));
+        assert_eq!(key1, out2["prompt_cache_key"].as_str().unwrap());
+        // Distinct harness config shards to a distinct key.
+        let other = anth
+            .decode_request(&json!({
+                "model": "step-5",
+                "max_tokens": 4096,
+                "system": "You are a writer.",
+                "messages": [{"role": "user", "content": "write prose"}],
+                "tools": [{
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}
+                }]
+            }))
+            .unwrap();
+        let other = codec.encode_request(&other).unwrap();
+        assert_ne!(key1, other["prompt_cache_key"].as_str().unwrap());
+    }
+
+    // A client-supplied key always wins, verbatim.
+    let mut explicit = turn1.clone();
+    explicit.prompt_cache_key = Some("client-key".into());
+    let out = codec_for(WireProtocol::OpenAiChat)
+        .encode_request(&explicit)
+        .unwrap();
+    assert_eq!(out["prompt_cache_key"], "client-key");
+
+    // Nothing stable to shard on (no system, no tools): no invented key.
+    let bare = anth
+        .decode_request(&json!({
+            "model": "step-5",
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+    let out = codec_for(WireProtocol::OpenAiChat)
+        .encode_request(&bare)
+        .unwrap();
+    assert!(out.get("prompt_cache_key").is_none());
+
+    // Anthropic wire never receives the field.
+    let out = anth.encode_request(&turn1).unwrap();
+    assert!(out.get("prompt_cache_key").is_none());
+}
+
 
 
