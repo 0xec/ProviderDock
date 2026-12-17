@@ -1,6 +1,7 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    ThinkingForwardMode,
 };
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
@@ -45,10 +46,7 @@ fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
     build_codex_config_from(&existing, ctx)
 }
 
-pub(crate) fn build_codex_config_from(
-    existing: &str,
-    ctx: &PlanCtx<'_>,
-) -> Result<String, String> {
+pub(crate) fn build_codex_config_from(existing: &str, ctx: &PlanCtx<'_>) -> Result<String, String> {
     let plan = ctx.plan;
     let provider_key = if plan.route_mode == "proxy" {
         "providerdock".to_string()
@@ -72,7 +70,10 @@ pub(crate) fn build_codex_config_from(
             root.remove(key);
         }
     }
-    if let Some(providers) = root.get_mut("model_providers").and_then(|i| i.as_table_mut()) {
+    if let Some(providers) = root
+        .get_mut("model_providers")
+        .and_then(|i| i.as_table_mut())
+    {
         providers.remove(&provider_key);
         providers.remove("providerdock");
     }
@@ -197,6 +198,16 @@ impl Agent for CodexAgent {
             primary_config_path: "~/.codex/config.toml".into(),
             skills_dir: "~/.codex/skills".into(),
         }
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        crate::agents::canonical_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {
@@ -334,10 +345,7 @@ impl Agent for CodexAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists(
-            "codex_catalog",
-            "~/.codex/providerdock-model-catalog.json",
-        )?;
+        restore_backup_if_exists("codex_catalog", "~/.codex/providerdock-model-catalog.json")?;
         restore_backup_if_exists("codex_auth", "~/.codex/auth.json")?;
         restore_backup_if_exists("codex_prompt", "~/.codex/AGENTS.md")?;
         let real = expand_home("~/.codex/config.toml");

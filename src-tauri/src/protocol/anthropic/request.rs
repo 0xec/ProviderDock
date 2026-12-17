@@ -318,10 +318,12 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
         if !is_disabled && !forced_tool_choice {
             let budget = r.budget_tokens.or_else(|| {
                 r.effort.as_deref().and_then(|e| match e {
+                    "minimal" => Some(1024),
                     "low" => Some(2048),
                     "medium" => Some(8192),
                     "high" => Some(16384),
-                    "xhigh" | "max" => Some(32768),
+                    "xhigh" => Some(24576),
+                    "max" => Some(32768),
                     "none" | "off" => None,
                     _ => Some(8192),
                 })

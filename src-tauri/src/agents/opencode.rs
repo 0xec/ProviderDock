@@ -1,7 +1,7 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor,
-    CurrentConfigView, PlanCtx,
+    CurrentConfigView, PlanCtx, ThinkingForwardMode,
 };
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
@@ -174,11 +174,7 @@ impl OpenCodeAgent {
                     plan.default_binding.model_id.clone(),
                 )
             };
-            cst_set_prop(
-                &obj,
-                "model",
-                &json!(format!("{}/{}", prefix, model_key)),
-            );
+            cst_set_prop(&obj, "model", &json!(format!("{}/{}", prefix, model_key)));
         }
         cst_to_string_trailing_nl(&root)
     }
@@ -208,6 +204,16 @@ impl Agent for OpenCodeAgent {
             primary_config_path: "~/.config/opencode/opencode.json".into(),
             skills_dir: "~/.config/opencode/skills".into(),
         }
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        crate::agents::canonical_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {
@@ -287,7 +293,8 @@ impl Agent for OpenCodeAgent {
                             {
                                 cst_remove_prop(&obj, "model");
                             }
-                            let _ = write_atomic(&real, cst_to_string_trailing_nl(&root).as_bytes());
+                            let _ =
+                                write_atomic(&real, cst_to_string_trailing_nl(&root).as_bytes());
                         }
                     }
                 }

@@ -39,6 +39,7 @@ fn make_plan(mode: &str, bindings: Vec<AgentBinding>, default: AgentBinding) -> 
         default_binding: default,
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     }
 }
 

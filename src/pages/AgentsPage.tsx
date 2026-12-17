@@ -35,6 +35,13 @@ import { useSelection, useSnapshot } from "../store";
 import { BrandAvatar, Collapsible, CollapsibleSidebar, Pill, SurfaceCard, useScrollingScrollbar } from "../components/ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type AgentInfo, type Binding, type CurrentConfigView, type Subscription } from "../api";
+import { ThinkingLevelMapper } from "../components/ThinkingLevelMapper";
+import {
+  buildThinkingModels,
+  normalizeMappings,
+  serializeMappings,
+  type MappingItem,
+} from "../utils/thinkingMapping";
 
 const { Text, Title } = Typography;
 
@@ -74,6 +81,66 @@ function renderHighlightedText(
 }
 
 type EnvRow = { key: string; value: string };
+
+/** 思考档位映射编辑区：保留即时编辑状态，并按顺序异步保存，避免刷新快照覆盖新操作。 */
+function AgentThinkingSection({ agent, subscriptions, onOpenPool }: {
+  agent: AgentInfo;
+  subscriptions: Subscription[];
+  onOpenPool: () => void;
+}) {
+  const { run, reload } = useSnapshot();
+  const source = useMemo(() => buildThinkingModels(agent, subscriptions), [agent.bindings, subscriptions]);
+  const snapshotMappings = useMemo(
+    () => normalizeMappings(agent.thinkingLevelMappings),
+    [agent.thinkingLevelMappings],
+  );
+  const [mappings, setMappings] = useState<MappingItem[]>(snapshotMappings);
+  const mappingsRef = useRef(mappings);
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const pendingSaves = useRef(0);
+  const snapshotKey = JSON.stringify(snapshotMappings);
+  const lastSnapshotKey = useRef(snapshotKey);
+
+  useEffect(() => {
+    // 仅在后端快照确实变化且没有排队保存时同步编辑态，避免旧快照覆盖新操作。
+    if (snapshotKey !== lastSnapshotKey.current) {
+      lastSnapshotKey.current = snapshotKey;
+      if (pendingSaves.current === 0) {
+        mappingsRef.current = snapshotMappings;
+        setMappings(snapshotMappings);
+      }
+    }
+  }, [snapshotKey, snapshotMappings]);
+
+  const commit = (next: MappingItem[]) => {
+    mappingsRef.current = next;
+    setMappings(next);
+    const payload = serializeMappings(next);
+    pendingSaves.current += 1;
+    saveQueue.current = saveQueue.current.then(async () => {
+      try {
+        await run(() => api.setThinkingLevelMappings(agent.id, payload), {
+          refresh: false,
+        });
+        await reload();
+      } finally {
+        pendingSaves.current -= 1;
+      }
+    });
+  };
+
+  return (
+    <ThinkingLevelMapper
+      models={source.models}
+      hiddenNoThinkingCount={source.hiddenNoThinkingCount}
+      tiers={agent.thinkingTiers ?? []}
+      mappings={mappings}
+      routeMode={agent.routeMode === "proxy" ? "proxy" : "direct"}
+      onChange={commit}
+      onOpenPool={onOpenPool}
+    />
+  );
+}
 
 function AgentEnvSection({ agent }: { agent: AgentInfo }) {
   const { run } = useSnapshot();
@@ -241,6 +308,8 @@ export default function AgentsPage({
   // No fallback: with nothing selected the content pane shows the empty state.
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const enabled = agent?.enabled ?? false;
+  const hasThinkingMapping = (agent?.thinkingTiers?.length ?? 0) > 0;
+  const showFeaturesCard = !!agent && (agent.supportsAuxiliaryModelLock || hasThinkingMapping);
   const trimmedModelSearch = modelSearch.trim();
   const isSearchingModels = trimmedModelSearch.length > 0;
   const highlightStyle: React.CSSProperties = {
@@ -694,12 +763,18 @@ export default function AgentsPage({
               )}
             </SurfaceCard>
 
-            {agent.supportsAuxiliaryModelLock && (
+            {showFeaturesCard && (
               <SurfaceCard title="特性">
+                {agent.supportsAuxiliaryModelLock && (
                 <Flex justify="space-between" align="center" gap={16} style={{ padding: "12px 0" }}>
-                  <Flex vertical gap={2} style={{ minWidth: 0, flex: 1 }}>
-                    <Text>锁定辅助模型为当前活跃模型（BETA）</Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
+                  <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                    <Text strong style={{ display: "block" }}>
+                      锁定辅助模型为当前活跃模型（BETA）
+                    </Text>
+                    <Text
+                      type="secondary"
+                      style={{ display: "block", marginTop: 4, fontSize: 12, lineHeight: 1.6 }}
+                    >
                       该功能仍在测试中。开启后，如“标题生成”、”模型健康度探测“这一类小请求将锁定到你在Agent中选择的当前模型（Agent默认不一定会使用你选择的模型去处理小请求，所以有时候在「用量」页面可看到即使选择模型A，但可能出现模型B或其他模型的请求量）。
                     </Text>
                   </Flex>
@@ -712,6 +787,13 @@ export default function AgentsPage({
                     />
                   </div>
                 </Flex>
+                )}
+                {agent.supportsAuxiliaryModelLock && hasThinkingMapping && (
+                  <Divider style={{ margin: "12px 0" }} />
+                )}
+                {hasThinkingMapping && (
+                  <AgentThinkingSection agent={agent} subscriptions={subscriptions} onOpenPool={onOpenPool} />
+                )}
               </SurfaceCard>
             )}
           </>

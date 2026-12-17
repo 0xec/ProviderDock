@@ -59,6 +59,42 @@ export type Binding = {
   isDefault: boolean;
 };
 
+/** 模型原生思考档位的规范标识。 */
+export type CanonicalReasoningLevel =
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+/** 思考强度的视觉语义色键。 */
+export type SemanticTone = "off" | "low" | "medium" | "high" | "max";
+
+/** 同一 Agent 下唯一确定一条绑定的复合键：订阅 ID + 模型 ID。 */
+export type BindingKey = `${string}::${string}`;
+
+export interface HarnessThinkingTier {
+  id: string;
+  label: string;
+  desc: string;
+  targetWeight: number;
+  tone: SemanticTone;
+}
+
+export type ThinkingForwardMode =
+  | "canonicalPassthrough"
+  | "privateSchema"
+  | "aliasInherited"
+  | "passthroughIdentity";
+
+/** 持久化映射：bindingKey → tierId → 模型原生档位。 */
+export type ThinkingLevelMappings = Record<
+  BindingKey,
+  Record<string, CanonicalReasoningLevel>
+>;
+
 export type AgentInfo = {
   id: string;
   name: string;
@@ -70,6 +106,9 @@ export type AgentInfo = {
   routeMode: string;
   supportsAuxiliaryModelLock: boolean;
   lockAuxiliaryModel: boolean;
+  thinkingTiers?: HarnessThinkingTier[];
+  thinkingForwardMode?: ThinkingForwardMode;
+  thinkingLevelMappings?: ThinkingLevelMappings;
   env: Record<string, string>;
   bindings: Binding[];
   bindingCount: number;
@@ -279,6 +318,8 @@ export const api = {
     invoke<string>("set_agent_route_mode", { agentId, mode }),
   setLockAuxiliaryModel: (agentId: string, enabled: boolean) =>
     invoke<string>("set_lock_auxiliary_model", { agentId, enabled }),
+  setThinkingLevelMappings: (agentId: string, mappings: ThinkingLevelMappings) =>
+    invoke<string>("set_thinking_level_mappings", { agentId, mappings }),
   toggleModelBinding: (agentId: string, subId: string, modelId: string) =>
     invoke<string>("toggle_model_binding", { agentId, subId, modelId }),
   toggleAllModelsForSub: (agentId: string, subId: string) =>

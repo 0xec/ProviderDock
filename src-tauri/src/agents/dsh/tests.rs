@@ -100,6 +100,7 @@ fn sample_plan(route_mode: &str) -> AgentConfigPlan {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     }
 }
 

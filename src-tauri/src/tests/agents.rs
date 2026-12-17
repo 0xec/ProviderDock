@@ -86,6 +86,7 @@ fn claude_desktop_preview_emits_effort_and_behaves_as() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
     let ctx = agents::PlanCtx {
@@ -146,6 +147,7 @@ fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
     let ctx = agents::PlanCtx {
@@ -255,6 +257,7 @@ fn grok_build_agent_extension() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
         id: "s1".into(),
@@ -436,6 +439,7 @@ url = "https://example.com/mcp"
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
         id: "s1".into(),
@@ -503,6 +507,7 @@ fn pi_agent_extension() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let subs = vec![
         SubscriptionAccount {
@@ -862,6 +867,7 @@ fn opencode_model_capabilities_modalities_and_reasoning() {
         default_binding: AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let dir = std::env::temp_dir().join(format!("providerdock-oc-cap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -982,6 +988,7 @@ fn opencode_jsonc_preserves_comments_and_foreign_entries() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let ctx = agents::PlanCtx {
         plan: &plan,
@@ -1070,6 +1077,7 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let subs = vec![sub.clone()];
     let ctx = agents::PlanCtx {
@@ -1143,7 +1151,7 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
 }
 
 #[test]
-fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
+fn omp_preview_allows_audio_and_replaces_managed_provider() {
     let dir = std::env::temp_dir().join(format!(
         "providerdock-omp-legacy-{}",
         std::process::id()
@@ -1162,13 +1170,6 @@ fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
             "    baseUrl: https://example.com/v1\n",
             "    apiKey: sk-foreign\n",
             "    models: []\n",
-            "  ai-sub-switch:\n",
-            "    api: openai-completions\n",
-            "    baseUrl: \"http://127.0.0.1:18080/route/omp/v1\"\n",
-            "    apiKey: \"local-gateway-token\"\n",
-            "    models:\n",
-            "      - id: \"z-ai/glm-5.3-flash\"\n",
-            "        input: [text, image, video, pdf]\n",
         ),
     )
     .unwrap();
@@ -1203,6 +1204,7 @@ fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let subs = vec![sub];
     let ctx = agents::PlanCtx {
@@ -1214,7 +1216,6 @@ fn omp_preview_allows_audio_and_drops_legacy_ai_sub_switch() {
     let parsed = yml.parse::<yaml_edit::Document>().unwrap();
     let providers = parsed.as_mapping().unwrap().get_mapping("providers").unwrap();
     assert!(providers.contains_key("custom_foreign"), "got:\n{}", yml);
-    assert!(!providers.contains_key("ai-sub-switch"), "got:\n{}", yml);
     assert!(providers.contains_key("providerdock"), "got:\n{}", yml);
 
     let model = providers
@@ -1300,6 +1301,7 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let ctx = agents::PlanCtx {
         plan: &plan,
@@ -1413,6 +1415,7 @@ fn all_agents_preserve_exact_model_display_name() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
 
     // 1. OpenCode (proxy + direct)
@@ -1911,6 +1914,7 @@ fn all_registered_agents_classify_availability_probes_consistently() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: true,
             env: Default::default(),
+            thinking_level_mappings: Default::default(),
         };
         let anth_cls = agent.classify_background_probe(
             &availability_probe,
@@ -1975,6 +1979,10 @@ fn all_registered_agents_classify_availability_probes_consistently() {
 
 #[test]
 fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
+    let dir = std::env::temp_dir().join(format!("providerdock-disambiguate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
     let subs = vec![
         SubscriptionAccount {
             id: "sub_zhipu".into(),
@@ -2014,6 +2022,7 @@ fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
 
     let reg = agents::registry();

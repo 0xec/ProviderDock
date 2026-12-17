@@ -29,6 +29,7 @@ import { useQuotaView, useSelection, useSnapshot, useToast } from "../store";
 import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
 import { BrandAvatar, CollapsibleSidebar, useScrollingScrollbar } from "../components/ui";
 import { formatResetCountdown } from "../utils/format";
+import { REASONING_LEVEL_OPTIONS } from "../utils/thinkingMapping";
 import { api, type ModelSpec, type Subscription } from "../api";
 
 const { Text } = Typography;
@@ -1257,7 +1258,10 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
           <Checkbox.Group
             value={reasoning}
             onChange={(v) => setReasoning(v as string[])}
-            options={["none", "minimal", "low", "medium", "high", "xhigh", "max"]}
+            options={REASONING_LEVEL_OPTIONS.map((option) => ({
+              label: option.label,
+              value: option.id,
+            }))}
           />
         </Form.Item>
       </Form>
