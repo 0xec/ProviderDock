@@ -51,6 +51,7 @@ fn make_test_app() -> AppState {
         },
         lock_auxiliary_model: false,
         env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+        thinking_level_mappings: Default::default(),
     };
 
     let src_app = crate::state::AppInner::new_in_memory(vec![sub.clone()], vec![plan.clone()]);
@@ -184,6 +185,7 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: false,
             env: BTreeMap::new(),
+            thinking_level_mappings: Default::default(),
         };
         db.save_agent_plan(&omp_local).unwrap();
         omp_local.agent_id = "claude".into();
@@ -327,6 +329,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
         },
         lock_auxiliary_model: false,
         env: BTreeMap::new(),
+        thinking_level_mappings: Default::default(),
     };
     let claude_plan = AgentConfigPlan {
         agent_id: "claude".into(),
@@ -343,6 +346,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
         },
         lock_auxiliary_model: false,
         env: BTreeMap::from([("ANTHROPIC_SMALL_FAST_MODEL".into(), "claude-haiku".into())]),
+        thinking_level_mappings: Default::default(),
     };
 
     let src_app = crate::state::AppInner::new_in_memory(
@@ -404,6 +408,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: false,
             env: BTreeMap::new(),
+            thinking_level_mappings: Default::default(),
         })
         .unwrap();
         db.save_agent_plan(&AgentConfigPlan {
@@ -415,6 +420,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: false,
             env: BTreeMap::new(),
+            thinking_level_mappings: Default::default(),
         })
         .unwrap();
     }
@@ -489,6 +495,7 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: lock,
             env: BTreeMap::new(),
+            thinking_level_mappings: Default::default(),
         }
     }
 
@@ -556,4 +563,51 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
     assert!(!dst.find_plan("antigravity").unwrap().lock_auxiliary_model);
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn thinking_level_mappings_roundtrip_through_cloud_payload() {
+    let base = std::env::temp_dir().join(format!("pd-thinking-sync-{}", uuid::Uuid::new_v4()));
+    let src_dir = base.join("src");
+    let dst_dir = base.join("dst");
+    let skills = base.join("skills");
+    let plugins = base.join("plugins");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+    std::fs::create_dir_all(&skills).unwrap();
+    std::fs::create_dir_all(&plugins).unwrap();
+
+    let src = crate::state::AppInner::new_at_path(&src_dir.join("data.db"));
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("low".into(), "low".into());
+    tiers.insert("xhigh".into(), "max".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let mut plan = src.find_plan("antigravity").unwrap();
+    plan.thinking_level_mappings = mappings.clone();
+    let db = src.db.lock().unwrap();
+    db.save_agent_plan(&plan).unwrap();
+    drop(db);
+    src.reload_from_db();
+
+    let (payload, _) = super::payload::export_local_payload_with_dirs(
+        &src, "dev-lock", &skills, &plugins,
+    )
+    .unwrap();
+    let antigravity = payload
+        .agent_plans
+        .iter()
+        .find(|p| p.agent_id == "antigravity")
+        .unwrap();
+    assert_eq!(antigravity.thinking_level_mappings, mappings);
+
+    let dst = crate::state::AppInner::new_at_path(&dst_dir.join("data.db"));
+    crate::cloud_sync::apply::apply_remote_payload_with_dirs(
+        &dst, &payload, &skills, &plugins, &base.join("rollback"), false,
+    )
+    .unwrap();
+    dst.reload_from_db();
+    assert_eq!(dst.find_plan("antigravity").unwrap().thinking_level_mappings, mappings);
+
+    let _ = std::fs::remove_dir_all(&base);
 }

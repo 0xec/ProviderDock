@@ -26,6 +26,7 @@ fn router_resolves_claude_desktop_alias_with_1m_suffix() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
     let route = resolve_route(
@@ -89,6 +90,7 @@ fn router_resolves_disambiguated_duplicate_models_across_subscriptions() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let dsh = agents::registry().get("dsh").unwrap();
 
@@ -295,6 +297,7 @@ async fn e2e_gateway_codex_responses_to_anthropic_upstream() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -397,6 +400,7 @@ async fn e2e_health_probe_keeps_resolved_binding_instead_of_default() {
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, probe_sub], vec![plan]);
 
@@ -467,6 +471,7 @@ async fn e2e_claude_desktop_api_hello_probe_is_answered_locally() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -528,6 +533,7 @@ async fn e2e_gateway_anthropic_client_to_openai_chat_streaming() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -596,6 +602,7 @@ async fn e2e_gateway_same_protocol_anthropic_fast_path_lossless() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -659,6 +666,7 @@ async fn gateway_antigravity_openai_stream_with_image_to_openai_chat() {
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -780,6 +788,7 @@ async fn gateway_pi_route_chat_and_responses() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_chat, sub_resp], vec![plan]);
 
@@ -891,6 +900,7 @@ async fn e2e_claude_desktop_same_session_model_switch_routes_and_records_new_mod
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
 
@@ -1016,6 +1026,7 @@ async fn e2e_claude_desktop_single_turn_toolless_probe_redirects_to_default() {
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![default_sub, haiku_sub], vec![plan]);
 
@@ -1102,6 +1113,7 @@ async fn e2e_opencode_same_session_header_model_switch_is_not_locked() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
 
@@ -1218,6 +1230,7 @@ async fn e2e_antigravity_toolless_small_probe_redirects_to_default_while_model_s
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
 
@@ -1377,6 +1390,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_default.clone(), sub_target], vec![plan.clone()]);
 
@@ -1454,6 +1468,7 @@ async fn e2e_claude_desktop_set_model_probe_keeps_target_when_default_rate_limit
         },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app2 = crate::state::AppInner::new_in_memory(vec![sub_def_title, sub_haiku], vec![plan2]);
     let title_body = json!({
@@ -1525,6 +1540,7 @@ async fn e2e_antigravity_openai_availability_probe_keeps_target_binding() {
         default_binding: AgentBinding { sub_id: "sub_ag_a".into(), model_id: "model-a".into() },
         lock_auxiliary_model: true,
         env: Default::default(),
+        thinking_level_mappings: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub_a, sub_b], vec![plan]);
 
@@ -1549,4 +1565,422 @@ async fn e2e_antigravity_openai_availability_probe_keeps_target_binding() {
         .expect("OpenAI availability probe should stay on model-b")
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&up).unwrap()["model"], "model-b");
+}
+
+// =========================================================================
+// Thinking tier mapping: end-to-end gateway rewrites
+// =========================================================================
+
+fn chat_reply_for_thinking_test() -> String {
+    json!({
+        "id": "chatcmpl_thinking",
+        "object": "chat.completion",
+        "model": "glm-5.4",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 8}
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn e2e_antigravity_thinking_mapping_rewrites_extra_to_model_max() {
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "application/json", chat_reply_for_thinking_test()).await;
+    let sub = SubscriptionAccount {
+        id: "sub_glm".into(),
+        provider_id: "custom".into(),
+        name: "GLM".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "glm-5.4",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("off".into(), "none".into());
+    tiers.insert("low".into(), "low".into());
+    tiers.insert("high".into(), "high".into());
+    tiers.insert("xhigh".into(), "max".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // Antigravity UI 选 Extra(xhigh)，模型只勾了 low/high/max → 网关落点到 max。
+    let body = json!({
+        "model": "glm-5.4",
+        "messages": [{"role": "user", "content": "hi"}],
+        "reasoning_effort": "xhigh",
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up["reasoning_effort"], "xhigh");
+    assert_eq!(up["model"], "glm-5.4");
+}
+
+#[tokio::test]
+async fn e2e_antigravity_thinking_mapping_absent_keeps_body_unchanged() {
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "application/json", chat_reply_for_thinking_test()).await;
+    let sub = SubscriptionAccount {
+        id: "sub_glm".into(),
+        provider_id: "custom".into(),
+        name: "GLM".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "glm-5.4",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("off".into(), "none".into());
+    tiers.insert("high".into(), "high".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // 未携带思考字段且 off 映射为 none：保持原样，不注入任何参数。
+    let body = json!({
+        "model": "glm-5.4",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert!(up.get("reasoning_effort").is_none());
+}
+
+#[tokio::test]
+async fn e2e_antigravity_variant_suffix_is_normalized_before_routing() {
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "application/json", chat_reply_for_thinking_test()).await;
+    let sub = SubscriptionAccount {
+        id: "sub_glm".into(),
+        provider_id: "custom".into(),
+        name: "GLM".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "glm-5.4",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("xhigh".into(), "max".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // 内置模型变体名 glm-5.4-xhigh：路由先剥离后缀匹配裸 ID，思考档位从后缀识别。
+    let body = json!({
+        "model": "glm-5.4-xhigh",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up["model"], "glm-5.4");
+    assert!(up.get("reasoning_effort").is_none());
+}
+
+#[tokio::test]
+async fn e2e_claude_desktop_anthropic_to_chat_mapping_survives_translation() {
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "application/json", chat_reply_for_thinking_test()).await;
+    let sub = SubscriptionAccount {
+        id: "sub_glm".into(),
+        provider_id: "custom".into(),
+        name: "GLM".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "glm-5.4",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high", "max"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("off".into(), "none".into());
+    tiers.insert("high".into(), "high".into());
+    tiers.insert("xhigh".into(), "max".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // Claude Desktop 内部别名 + Anthropic thinking budget（High=16384），跨协议到 OpenAI Chat。
+    let body = json!({
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 4096,
+        "messages": [{"role": "user", "content": "hi"}],
+        "thinking": {"type": "enabled", "budget_tokens": 16384},
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up["reasoning_effort"], "high");
+    assert_eq!(up["model"], "glm-5.4");
+}
+
+#[tokio::test]
+async fn e2e_anthropic_explicit_off_mapping_removes_thinking() {
+    let anth_reply = json!({
+        "id": "msg_off",
+        "type": "message",
+        "role": "assistant",
+        "model": "glm-5.4",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 8, "output_tokens": 2}
+    })
+    .to_string();
+    let (up_port, up_rx) =
+        start_mock_upstream("200 OK", "application/json", anth_reply).await;
+    let sub = SubscriptionAccount {
+        id: "sub_glm".into(),
+        provider_id: "custom".into(),
+        name: "GLM".into(),
+        protocol: "Anthropic".into(),
+        endpoint: format!("http://127.0.0.1:{}", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "glm-5.4",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("off".into(), "none".into());
+    tiers.insert("high".into(), "high".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_glm::glm-5.4".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_glm".into(),
+            model_id: "glm-5.4".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // output_config.effort 明确关闭，但 thinking 仍声称 enabled：关闭映射必须清理两者。
+    let body = json!({
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 8192,
+        "messages": [{"role": "user", "content": "hi"}],
+        "output_config": {"effort": "none"},
+        "thinking": {"type": "enabled", "budget_tokens": 8192},
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/claude-desktop/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert!(up.get("thinking").is_none(), "thinking must be removed: {}", up_body);
+    assert!(up.pointer("/output_config/effort").is_none());
+}
+
+#[tokio::test]
+async fn e2e_antigravity_custom_model_id_ending_in_high_is_not_stripped() {
+    let (up_port, up_rx) = start_mock_upstream(
+        "200 OK",
+        "application/json",
+        chat_reply_for_thinking_test(),
+    )
+    .await;
+    let sub = SubscriptionAccount {
+        id: "sub_custom".into(),
+        provider_id: "custom".into(),
+        name: "Custom".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://127.0.0.1:{}/v1", up_port),
+        api_key: "sk-test".into(),
+        models: vec![ModelSpec::new(
+            "acme-chat-high",
+            128,
+            16,
+            &["text"],
+            &["none", "low", "high"],
+        )],
+        ..Default::default()
+    };
+    let mut tiers = std::collections::BTreeMap::new();
+    tiers.insert("high".into(), "high".into());
+    let mut mappings = std::collections::BTreeMap::new();
+    mappings.insert("sub_custom::acme-chat-high".into(), tiers);
+    let plan = AgentConfigPlan {
+        agent_id: "antigravity".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_custom".into(),
+            model_id: "acme-chat-high".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_custom".into(),
+            model_id: "acme-chat-high".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: mappings,
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // 模型 ID 本身以 -high 结尾，且请求带 High 档：不能把 ID 误剥成 acme-chat。
+    let body = json!({
+        "model": "acme-chat-high",
+        "messages": [{"role": "user", "content": "hi"}],
+        "reasoning_effort": "high",
+        "stream": false,
+    })
+    .to_string();
+    let raw_req = format!(
+        "POST /route/antigravity/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let resp = send_to_gateway_pipeline(app, raw_req.as_bytes()).await;
+    assert!(resp.contains("200 OK"), "{}", resp);
+    let (_, up_body) = up_rx.await.unwrap();
+    let up: Value = serde_json::from_str(&up_body).unwrap();
+    assert_eq!(up["model"], "acme-chat-high");
+    assert_eq!(up["reasoning_effort"], "high");
 }

@@ -1,7 +1,7 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     anthropic_endpoint_for_sub, application_exists, Agent, AgentDescriptor, CurrentConfigView,
-    PlanCtx,
+    PlanCtx, ThinkingForwardMode,
 };
 use crate::model::WireProtocol;
 use crate::paths::backups_dir;
@@ -32,8 +32,7 @@ fn claude_desktop_dir(third_party: bool) -> PathBuf {
             .unwrap_or_default()
             .join("Library/Application Support")
     } else {
-        dirs::config_dir()
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config"))
+        dirs::config_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config"))
     };
     base.join(if third_party { "Claude-3p" } else { "Claude" })
 }
@@ -218,6 +217,17 @@ impl Agent for ClaudeDesktopAgent {
 
     fn display_config_path(&self) -> String {
         profile_path().display().to_string()
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        // 该 harness 的目录不包含 minimal 档；关闭 + low/medium/high/xhigh/max。
+        crate::agents::claude_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::AliasInherited
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {

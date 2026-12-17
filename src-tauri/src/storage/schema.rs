@@ -21,7 +21,8 @@ impl Db {
                 agent_id TEXT PRIMARY KEY, enabled INTEGER, route_mode TEXT,
                 bindings_json TEXT, default_sub_id TEXT, default_model_id TEXT,
                 env_json TEXT NOT NULL DEFAULT '{}',
-                lock_auxiliary_model INTEGER NOT NULL DEFAULT 0
+                lock_auxiliary_model INTEGER NOT NULL DEFAULT 0,
+                thinking_level_mappings_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS mcp_servers (
                 id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT,
@@ -93,6 +94,10 @@ impl Db {
         );
         let _ = c.execute(
             "ALTER TABLE agent_plans ADD COLUMN lock_auxiliary_model INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = c.execute(
+            "ALTER TABLE agent_plans ADD COLUMN thinking_level_mappings_json TEXT NOT NULL DEFAULT '{}'",
             [],
         );
         c.execute_batch(

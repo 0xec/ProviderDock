@@ -7,6 +7,7 @@
 mod body;
 mod ingress;
 mod relay;
+mod thinking;
 mod usage;
 
 use crate::agents;

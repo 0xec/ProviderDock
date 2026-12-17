@@ -1,5 +1,8 @@
 use crate::agents::config_io::*;
-use crate::agents::{application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor,
+    HarnessThinkingTier, PlanCtx, ThinkingForwardMode,
+};
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
@@ -7,7 +10,10 @@ use std::path::Path;
 
 pub struct AntigravityAgent;
 
-pub(crate) fn reset_antigravity_in(config_dir: &Path, backup_root: &Path) -> Result<String, String> {
+pub(crate) fn reset_antigravity_in(
+    config_dir: &Path,
+    backup_root: &Path,
+) -> Result<String, String> {
     let cfg = config_dir.join("config.json");
     if cfg.is_file() {
         atomic_replace(&cfg, "{}\n")?;
@@ -52,6 +58,18 @@ impl Agent for AntigravityAgent {
 
     fn supports_auxiliary_model_lock(&self) -> bool {
         true
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<HarnessThinkingTier> {
+        // Antigravity 当前版本不为自定义网关模型提供思考等级选择器，
+        // 因此不暴露映射 UI，也不参与网关思考档位改写。
+        Vec::new()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::PassthroughIdentity
     }
 
     fn intercept_background_probes(&self, plan: Option<&crate::model::AgentConfigPlan>) -> bool {
@@ -100,6 +118,8 @@ impl Agent for AntigravityAgent {
             } else {
                 ctx.model_display_name(&b.sub_id, &b.model_id)
             };
+            // Antigravity 当前版本不支持自定义网关模型的思考等级选择，
+            // 不再写入任何 reasoning 能力字段，避免残留无效配置。
             model_list.push(json!({
                 "modelId": exposed_id,
                 "displayName": display,
@@ -140,7 +160,10 @@ impl Agent for AntigravityAgent {
             models_obj["defaultModelId"] = json!(default_model_id);
         }
         let gw_url = if is_proxy {
-            format!("http://127.0.0.1:{}/route/antigravity/v1", plan.gateway_port)
+            format!(
+                "http://127.0.0.1:{}/route/antigravity/v1",
+                plan.gateway_port
+            )
         } else {
             match def_sub {
                 Some(s) => {

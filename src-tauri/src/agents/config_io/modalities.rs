@@ -60,6 +60,40 @@ pub(crate) fn normalize_reasoning_levels(raw: &[String]) -> Vec<String> {
     out
 }
 
+/// 思考档位的强度序号（越大越强）；`none` 为 0，未知值返回 `None`。
+/// 与 [`OPENCODE_REASONING_EFFORTS`] 顺序一致，供就近解析与排序共用。
+pub(crate) fn reasoning_level_rank(level: &str) -> Option<usize> {
+    OPENCODE_REASONING_EFFORTS.iter().position(|&k| k == level)
+}
+
+/// 在 `levels` 中按强度就近解析 `target`：优先精确命中；否则取强度距离最近的一档，
+/// 等距时取更高档，避免用户选了高档位却被静默降级（如 `[low, high, max]` 中的
+/// `xhigh` → `max`）。`none` 不作为落点（它是关闭语义，不是档位），除非 `levels`
+/// 里只剩 `none`。
+///
+/// 用于网关运行时映射改写与 harness 子类的配置投影，保证 UI 上选的任何档位
+/// 最终都落到模型实际声明（`ModelSpec.reasoningLevels`）的某一档上。
+pub(crate) fn nearest_reasoning_level<'a>(target: &str, levels: &'a [String]) -> Option<&'a str> {
+    if levels.is_empty() {
+        return None;
+    }
+    let candidates: Vec<&String> = levels
+        .iter()
+        .filter(|l| l.as_str() != "none" && reasoning_level_rank(l).is_some())
+        .collect();
+    if candidates.is_empty() {
+        return levels.iter().find(|l| l.as_str() == "none").map(String::as_str);
+    }
+    let target_rank = reasoning_level_rank(target).unwrap_or(0);
+    candidates
+        .iter()
+        .min_by_key(|l| {
+            let rank = reasoning_level_rank(l).unwrap_or(0);
+            (rank.abs_diff(target_rank), std::cmp::Reverse(rank))
+        })
+        .map(|s| s.as_str())
+}
+
 /// Convert a ModelSpec into OpenCode's model config entry (`Config.Model`).
 /// OpenCode V2 defaults omitted `capabilities.input` to `["text", "image"]`,
 /// so `capabilities` is always emitted explicitly (defaulting to `["text"]`

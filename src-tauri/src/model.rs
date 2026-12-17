@@ -366,6 +366,11 @@ pub struct AgentConfigPlan {
     pub lock_auxiliary_model: bool,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// 思考档位映射：`bindingKey（"subId::modelId"） -> tierId -> optionId`。
+    /// 仅支持思考档位映射的 Agent 消费（见 `Agent::thinking_tiers`）；serde 缺省为空表。
+    #[serde(default)]
+    pub thinking_level_mappings:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 fn default_route_mode() -> String {

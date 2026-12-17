@@ -27,6 +27,7 @@ use self::profiles::{
 use crate::agents::config_io::{clear_agent_backups_in, remove_file_if_exists};
 use crate::agents::{
     application_exists, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    ThinkingForwardMode,
 };
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
@@ -201,6 +202,16 @@ impl Agent for DshAgent {
             primary_config_path,
             skills_dir,
         }
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        crate::agents::canonical_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {

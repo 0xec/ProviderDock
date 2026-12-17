@@ -1,5 +1,7 @@
 use crate::agents::config_io::*;
-use crate::agents::{command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx, ThinkingForwardMode,
+};
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
 use serde_json::Value;
@@ -63,12 +65,7 @@ fn omp_model_value(
     model
 }
 
-fn omp_provider_value(
-    api: &str,
-    base_url: &str,
-    api_key: &str,
-    models: Vec<Mapping>,
-) -> Mapping {
+fn omp_provider_value(api: &str, base_url: &str, api_key: &str, models: Vec<Mapping>) -> Mapping {
     let provider = Mapping::new();
     provider.set("api", api);
     provider.set("baseUrl", base_url);
@@ -206,6 +203,16 @@ impl Agent for OmpAgent {
             primary_config_path: "~/.omp/agent/models.yml".into(),
             skills_dir: "~/.omp/agent/skills".into(),
         }
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        crate::agents::canonical_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {

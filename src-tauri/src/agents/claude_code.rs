@@ -1,5 +1,8 @@
 use crate::agents::config_io::*;
-use crate::agents::{anthropic_endpoint_for_sub, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx};
+use crate::agents::{
+    anthropic_endpoint_for_sub, command_exists, config_dir_exists, Agent, AgentDescriptor, PlanCtx,
+    ThinkingForwardMode,
+};
 use crate::model::WireProtocol;
 use crate::paths::{backups_dir, expand_home};
 use serde_json::{json, Value};
@@ -206,6 +209,17 @@ impl Agent for ClaudeCodeAgent {
             primary_config_path: "~/.claude/settings.json".into(),
             skills_dir: "~/.claude/skills".into(),
         }
+    }
+
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        // 该 harness 的目录不包含 minimal 档；关闭 + low/medium/high/xhigh/max。
+        crate::agents::claude_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::AliasInherited
     }
 
     fn default_ingress_protocol(&self) -> WireProtocol {

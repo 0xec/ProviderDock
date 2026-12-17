@@ -263,6 +263,214 @@ pub struct CurrentConfigView {
     pub content: String,
 }
 
+/// Harness 向用户暴露的思考档位（右侧桑基图列）。
+///
+/// `id` 是 harness 私有命名空间（如 Antigravity 的 `xhigh`、各家的 `off`），
+/// 与 `ModelSpec.reasoningLevels` 的规范七档不要求一一对应。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessThinkingTier {
+    pub id: String,
+    pub label: String,
+    pub desc: String,
+    /// 0.0 ~ 1.0，供前端「智能推荐」按权重就近匹配。
+    pub target_weight: f64,
+    /// 语义色键："off" | "low" | "medium" | "high" | "max"。
+    pub tone: String,
+}
+
+/// Harness 的思考参数转发模式；网关运行时按此分派改写策略。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThinkingForwardMode {
+    /// schema 与 PD 七档同构：按映射改写后原样透传（opencode/omp/codex/kimi/dsh）。
+    CanonicalPassthrough,
+    /// 档位清单是 harness 私有的，但线协议字段与标准同名：按映射改写后写同名字段
+    /// （antigravity：OpenAI Chat + `reasoning_effort`）。
+    PrivateSchema,
+    /// 别名继承架构：配置层无法逐档声明（behavesAs），仅在网关运行时按映射改写
+    /// （claude-desktop / claude）。
+    AliasInherited,
+    /// harness 配置无思考字段：任何情况下不干预请求。
+    PassthroughIdentity,
+}
+
+/// 入站请求携带的思考状态（网关 Step 1 识别产出）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IncomingThinking {
+    /// 未携带任何思考字段——不主动注入，除非 off 档显式映射且目标非 none。
+    Absent,
+    /// 显式关闭（`"none"`/`"off"`/`thinking.type == "disabled"` 等）。
+    ExplicitOff,
+    /// 携带档位（已归一化为 harness 标准档位 ID；Anthropic budget 经桶划分后的桶名）。
+    Tier(String),
+}
+
+/// 与 PD 七档同构的 harness（OpenCode / omp / Codex / DSH / Kimi / Pi 等）的标准档位清单，
+/// 含关闭档。各子类直接复用，避免跨文件硬编码。
+pub fn canonical_thinking_tiers() -> Vec<HarnessThinkingTier> {
+    vec![
+        HarnessThinkingTier {
+            id: "off".into(),
+            label: "Off".into(),
+            desc: "不启用思考，直接输出".into(),
+            target_weight: 0.0,
+            tone: "off".into(),
+        },
+        HarnessThinkingTier {
+            id: "minimal".into(),
+            label: "minimal".into(),
+            desc: "极轻量校验".into(),
+            target_weight: 0.15,
+            tone: "low".into(),
+        },
+        HarnessThinkingTier {
+            id: "low".into(),
+            label: "low".into(),
+            desc: "低预算快速响应".into(),
+            target_weight: 0.3,
+            tone: "low".into(),
+        },
+        HarnessThinkingTier {
+            id: "medium".into(),
+            label: "medium".into(),
+            desc: "标准推理".into(),
+            target_weight: 0.55,
+            tone: "medium".into(),
+        },
+        HarnessThinkingTier {
+            id: "high".into(),
+            label: "high".into(),
+            desc: "高预算深度推理".into(),
+            target_weight: 0.8,
+            tone: "high".into(),
+        },
+        HarnessThinkingTier {
+            id: "xhigh".into(),
+            label: "xhigh".into(),
+            desc: "超高预算".into(),
+            target_weight: 0.92,
+            tone: "high".into(),
+        },
+        HarnessThinkingTier {
+            id: "max".into(),
+            label: "max".into(),
+            desc: "最大思考预算".into(),
+            target_weight: 1.0,
+            tone: "max".into(),
+        },
+    ]
+}
+
+/// Claude Code / Desktop 的 Effort 界面名称（英文标题式）。
+pub fn claude_thinking_tiers() -> Vec<HarnessThinkingTier> {
+    let mut tiers: Vec<HarnessThinkingTier> = canonical_thinking_tiers()
+        .into_iter()
+        .filter(|t| t.id != "minimal")
+        .collect();
+    for tier in &mut tiers {
+        let label = match tier.id.as_str() {
+            "low" => "Low",
+            "medium" => "Medium",
+            "high" => "High",
+            "xhigh" => "Xhigh",
+            "max" => "Max",
+            _ => "Off",
+        };
+        tier.label = label.into();
+    }
+    tiers
+}
+
+/// 父类默认的入站档位识别：按线协议读取字段并归一化为 `IncomingThinking`。
+///
+/// - `OpenAiChat`：`reasoning_effort`；
+/// - `OpenAiResponses`：`reasoning.effort`；
+/// - `Anthropic`：`output_config.effort` → `thinking.budget_tokens`（按桶）→ `thinking.type`。
+///
+/// 子类一般无需覆写；需要私有归档规则（如 Antigravity 剥 model 后缀）时覆写
+/// `Agent::incoming_tier_of` 而非本函数。
+pub fn default_read_incoming_thinking(req: &Value, protocol: WireProtocol) -> IncomingThinking {
+    let off_like = |s: &str| {
+        let l = s.trim().to_ascii_lowercase();
+        l == "none" || l == "off" || l == "disabled"
+    };
+    match protocol {
+        WireProtocol::OpenAiChat => req
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                if off_like(s) {
+                    IncomingThinking::ExplicitOff
+                } else {
+                    IncomingThinking::Tier(s.trim().to_ascii_lowercase())
+                }
+            })
+            .unwrap_or(IncomingThinking::Absent),
+        WireProtocol::OpenAiResponses => req
+            .get("reasoning")
+            .and_then(|r| r.get("effort"))
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                if off_like(s) {
+                    IncomingThinking::ExplicitOff
+                } else {
+                    IncomingThinking::Tier(s.trim().to_ascii_lowercase())
+                }
+            })
+            .unwrap_or(IncomingThinking::Absent),
+        WireProtocol::Anthropic => {
+            if let Some(e) = req
+                .pointer("/output_config/effort")
+                .and_then(|v| v.as_str())
+            {
+                return if off_like(e) {
+                    IncomingThinking::ExplicitOff
+                } else {
+                    IncomingThinking::Tier(e.trim().to_ascii_lowercase())
+                };
+            }
+            let thinking = req.get("thinking");
+            let ty = thinking
+                .and_then(|t| t.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if off_like(ty) {
+                return IncomingThinking::ExplicitOff;
+            }
+            if let Some(b) = thinking
+                .and_then(|t| t.get("budget_tokens"))
+                .and_then(|v| v.as_i64())
+            {
+                // 与 protocol/ir/effort.rs::bucket_budget 同尺：<=1024 minimal，<=3000 low，
+                // <=12000 medium，<=24000 high，其余 xhigh（max 仅在显式 effort 时成立）。
+                let tier = if b <= 1024 {
+                    "minimal"
+                } else if b <= 3000 {
+                    "low"
+                } else if b <= 12000 {
+                    "medium"
+                } else if b <= 24000 {
+                    "high"
+                } else {
+                    "xhigh"
+                };
+                return IncomingThinking::Tier(tier.to_string());
+            }
+            if ty == "adaptive" {
+                // adaptive 且未给 budget/effort：归均衡档；无 medium 档的 harness 由
+                // incoming_tier_of 覆写就近归档。
+                return IncomingThinking::Tier("medium".to_string());
+            }
+            if ty.is_empty() {
+                IncomingThinking::Absent
+            } else {
+                IncomingThinking::Tier(ty.to_ascii_lowercase())
+            }
+        }
+    }
+}
+
 /// 检查命令是否存在于 PATH 或常见安装目录，避免 GUI 应用继承的 PATH 不完整。
 pub fn command_exists(command: &str) -> bool {
     let mut dirs = vec![];
@@ -618,6 +826,27 @@ pub trait Agent: Send + Sync {
 
     /// Optional hook to adjust an incoming raw JSON request before protocol decoding/passthrough.
     fn on_ingress_request(&self, _req: &mut Value, _protocol: WireProtocol) {}
+
+    // ---- Thinking tiers (父类虚函数约定；子类按自身架构实现) ----
+
+    /// 该 harness 暴露给用户的思考档位清单；空 = 不支持思考档位映射（UI 不出现该模块）。
+    fn thinking_tiers(&self) -> Vec<HarnessThinkingTier> {
+        Vec::new()
+    }
+
+    /// 该 harness 的思考参数转发模式（网关运行时按此分派改写策略）。
+    /// 父类默认 `PassthroughIdentity`（不认识思考字段 → 原样透传不干预）。
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::PassthroughIdentity
+    }
+
+    /// 入站思考状态 → 该 harness 标准档位 ID 的识别规则。
+    ///
+    /// 父类按线协议给默认实现；需要私有归档规则的 harness（如 Antigravity 先剥
+    /// model 的 `-<effort>` 后缀变体）覆写本方法。
+    fn incoming_tier_of(&self, req: &Value, protocol: WireProtocol) -> IncomingThinking {
+        default_read_incoming_thinking(req, protocol)
+    }
 }
 
 // ---------- Registry ----------

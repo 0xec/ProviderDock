@@ -73,12 +73,19 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
     }
     plan.route_mode = mode.to_string();
     save_plan(app, &plan);
-    let label = if mode == "proxy" { "本地路由" } else { "直写配置" };
+    let label = if mode == "proxy" {
+        "本地路由"
+    } else {
+        "直写配置"
+    };
     if plan.enabled {
         let _ = setup_copy(app, agent_id, &plan);
         Ok(format!("✓ 已切换为「{}」模式并写入配置", label))
     } else {
-        Ok(format!("✓ 已切换为「{}」模式（启用 Agent 后写入配置）", label))
+        Ok(format!(
+            "✓ 已切换为「{}」模式（启用 Agent 后写入配置）",
+            label
+        ))
     }
 }
 
@@ -126,7 +133,12 @@ pub fn toggle_model_binding(
     // toast 统一展示显示名称，内部仍按模型 ID 匹配。
     let shown = app
         .find_sub(sub_id)
-        .and_then(|s| s.models.iter().find(|m| m.id == model_id).map(|m| m.display_name_for_user().to_string()))
+        .and_then(|s| {
+            s.models
+                .iter()
+                .find(|m| m.id == model_id)
+                .map(|m| m.display_name_for_user().to_string())
+        })
         .unwrap_or_else(|| model_id.to_string());
     let pos = plan
         .bindings
@@ -139,6 +151,9 @@ pub fn toggle_model_binding(
             if plan.default_binding.sub_id == sub_id && plan.default_binding.model_id == model_id {
                 plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
             }
+            // 级联清理该绑定的思考档位映射，避免残留孤儿条目。
+            plan.thinking_level_mappings
+                .remove(&format!("{}::{}", sub_id, model_id));
         }
         None => plan.bindings.push(AgentBinding {
             sub_id: sub_id.to_string(),
@@ -164,6 +179,97 @@ pub fn toggle_model_binding(
     } else {
         format!("✓ 已启用 {} 并写入配置", shown)
     })
+}
+
+/// 保存某 Agent 的思考档位映射（桑基图编辑结果）。
+///
+/// 校验：Agent 存在且声明了思考档位；每个 `bindingKey` 必须对应当前绑定；每个 `tierId` 必须
+/// 在该 Agent 的档位清单内；每个 `optionId` 必须属于目标模型当前的 `reasoningLevels`。
+/// 保存后级联清理失效条目、持久化，并经 `with_refreshed_agents` 触发启用中 Agent 的配置重写，
+/// 使配置投影（如 Antigravity 的能力声明）立即生效。
+pub fn set_thinking_level_mappings(
+    app: &AppState,
+    agent_id: &str,
+    mappings: BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<String, String> {
+    let agent = agents::registry().get(agent_id).ok_or("未知 Agent")?;
+    let tiers = agent.thinking_tiers();
+    if tiers.is_empty() {
+        return Err("该 Agent 不支持思考档位映射".into());
+    }
+    let plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    let valid_tiers: std::collections::HashSet<&str> =
+        tiers.iter().map(|t| t.id.as_str()).collect();
+    let valid_bindings: std::collections::HashSet<String> = plan
+        .bindings
+        .iter()
+        .map(|b| format!("{}::{}", b.sub_id, b.model_id))
+        .collect();
+
+    let mut cleaned: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (binding_key, tier_map) in &mappings {
+        if !valid_bindings.contains(binding_key) {
+            continue; // 已解绑的模型：静默丢弃
+        }
+        let Some((sub_id, model_id)) = binding_key.split_once("::") else {
+            continue;
+        };
+        let Some(sub) = app.find_sub(sub_id) else {
+            continue;
+        };
+        let Some(levels) = sub
+            .models
+            .iter()
+            .find(|m| m.id == model_id)
+            .map(|m| m.reasoning_levels.clone())
+        else {
+            continue;
+        };
+        let mut entry: BTreeMap<String, String> = BTreeMap::new();
+        for (tier_id, option_id) in tier_map {
+            if valid_tiers.contains(tier_id.as_str()) && levels.iter().any(|l| l == option_id) {
+                entry.insert(tier_id.clone(), option_id.clone());
+            }
+        }
+        if !entry.is_empty() {
+            cleaned.insert(binding_key.clone(), entry);
+        }
+    }
+
+    let mut plan = plan;
+    plan.thinking_level_mappings = cleaned;
+    save_plan(app, &plan);
+    Ok(super::common::with_refreshed_agents(
+        app,
+        "✓ 已保存思考档位映射".to_string(),
+    ))
+}
+
+/// 级联清理指向已失效 `optionId` 的映射条目（订阅池移除某档位时调用）。
+/// 返回是否有改动。
+pub fn prune_thinking_mappings_for_level(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+    removed_level: &str,
+) -> bool {
+    let binding_key = format!("{}::{}", sub_id, model_id);
+    let mut changed = false;
+    for plan in app.plans() {
+        let mut p = plan.clone();
+        if let Some(entry) = p.thinking_level_mappings.get_mut(&binding_key) {
+            let before = entry.len();
+            entry.retain(|_, v| v != removed_level);
+            if entry.len() != before {
+                changed = true;
+                if entry.is_empty() {
+                    p.thinking_level_mappings.remove(&binding_key);
+                }
+                save_plan(app, &p);
+            }
+        }
+    }
+    changed
 }
 
 pub fn toggle_all_models_for_sub(
@@ -202,6 +308,8 @@ pub fn toggle_all_models_for_sub(
         }
     } else {
         plan.bindings.retain(|b| b.sub_id != sub_id);
+        plan.thinking_level_mappings
+            .retain(|key, _| key.split_once("::").is_some_and(|(sid, _)| sid != sub_id));
         if plan.default_binding.sub_id == sub_id {
             plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
         }
@@ -272,7 +380,12 @@ pub fn set_default_model(
     save_plan(app, &plan);
     let shown = app
         .find_sub(sub_id)
-        .and_then(|s| s.models.iter().find(|m| m.id == model_id).map(|m| m.display_name_for_user().to_string()))
+        .and_then(|s| {
+            s.models
+                .iter()
+                .find(|m| m.id == model_id)
+                .map(|m| m.display_name_for_user().to_string())
+        })
         .unwrap_or_else(|| model_id.to_string());
     if !plan.enabled {
         return Ok(format!(

@@ -6,7 +6,7 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     anthropic_endpoint_for_sub, command_exists, endpoint_for_sub, protocol_for_sub,
-    sanitize_ascii_slug, Agent, AgentDescriptor, PlanCtx,
+    sanitize_ascii_slug, Agent, AgentDescriptor, PlanCtx, ThinkingForwardMode,
 };
 use crate::model::{AgentBinding, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
@@ -364,6 +364,16 @@ fn strip_file() -> Result<(), String> {
 }
 
 impl Agent for KimiAgent {
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        crate::agents::canonical_thinking_tiers()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
+    }
+
     fn id(&self) -> &str {
         "kimi"
     }
@@ -486,6 +496,7 @@ mod tests {
             default_binding: default,
             lock_auxiliary_model: false,
             env: Default::default(),
+            thinking_level_mappings: Default::default(),
         }
     }
 

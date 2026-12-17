@@ -2,6 +2,7 @@
 //! passthrough patching, and remote-image hydration.
 
 use crate::agents::Agent;
+use crate::gateway::pipeline::thinking;
 use crate::gateway::remote_image;
 use crate::gateway::router::RouteResolution;
 use crate::model::{SubscriptionAccount, WireProtocol};
@@ -51,6 +52,13 @@ pub(super) async fn prepare(
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+
+    // 思考档位映射：在协议解码前识别入站档位并查找绑定映射，供跨协议/同协议两路复用。
+    let mapped_option = if thinking::mode_allows_rewrite(agent.thinking_forward_mode()) {
+        thinking::resolve_mapped_option(&req_json, incoming_protocol, agent, route)
+    } else {
+        None
+    };
     let default_max_out = if route.model_spec.max_output_tokens_k > 0 {
         Some(route.model_spec.max_output_tokens_k as i64 * 1000)
     } else {
@@ -66,6 +74,9 @@ pub(super) async fn prepare(
         if canonical.max_output_tokens.is_none() {
             canonical.max_output_tokens = default_max_out;
         }
+        if let Some(ref mapped) = mapped_option {
+            thinking::apply_to_canonical(&mut canonical, mapped);
+        }
         let encoded = upstream_codec.encode_request(&canonical)?;
         upstream_suffix = upstream_codec.default_path().to_string();
         encoded
@@ -77,6 +88,14 @@ pub(super) async fn prepare(
     } else {
         serde_json::from_slice(raw_body).unwrap_or(Value::Null)
     };
+
+    // 同协议透传：在 patch_passthrough 之后、图片 hydration 之前按上游协议改写思考参数。
+    // 跨协议已在 canonical 阶段处理，不重复改写。
+    if !needs_translation {
+        if let Some(ref mapped) = mapped_option {
+            thinking::apply_passthrough_thinking_override(&mut out_body, upstream_protocol, mapped);
+        }
+    }
 
     // Images referenced by URL (OpenAI `image_url`, Anthropic `source`) cannot reach many
     // upstreams: self-hosted model servers have no route to arbitrary hosts and Google Files

@@ -1,7 +1,7 @@
 use crate::agents::config_io::*;
 use crate::agents::{
     anthropic_endpoint_for_sub, application_exists, command_exists, config_dir_exists,
-    endpoint_for_sub, Agent, AgentDescriptor, PlanCtx,
+    endpoint_for_sub, Agent, AgentDescriptor, PlanCtx, ThinkingForwardMode,
 };
 use crate::model::{AgentBinding, ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::paths::{backups_dir, expand_home};
@@ -429,10 +429,7 @@ fn restore_pi_files_at(
                 if is_managed_provider(obj.get("defaultProvider")) {
                     obj.insert("defaultProvider".into(), Value::Null);
                     obj.insert("defaultModel".into(), Value::Null);
-                    let _ = atomic_replace(
-                        &desktop_settings,
-                        &format!("{}\n", json_pretty(&root)),
-                    );
+                    let _ = atomic_replace(&desktop_settings, &format!("{}\n", json_pretty(&root)));
                 }
             }
         }
@@ -583,6 +580,20 @@ impl Agent for PiAgent {
         }
     }
 
+    // ---- Thinking tiers ----
+
+    fn thinking_tiers(&self) -> Vec<crate::agents::HarnessThinkingTier> {
+        // 该 harness 的目录不包含 minimal 档；关闭 + low/medium/high/xhigh/max。
+        crate::agents::canonical_thinking_tiers()
+            .into_iter()
+            .filter(|t| t.id != "minimal")
+            .collect()
+    }
+
+    fn thinking_forward_mode(&self) -> ThinkingForwardMode {
+        ThinkingForwardMode::CanonicalPassthrough
+    }
+
     fn default_ingress_protocol(&self) -> WireProtocol {
         WireProtocol::OpenAiChat
     }
@@ -722,6 +733,7 @@ mod tests {
             },
             lock_auxiliary_model: false,
             env: Default::default(),
+            thinking_level_mappings: Default::default(),
         }
     }
 
@@ -784,7 +796,8 @@ mod tests {
             plan: &direct_plan,
             subscriptions: &subs,
         };
-        let direct_text = build_models_json(&direct_ctx, serde_json::from_str(&proxy_text).unwrap());
+        let direct_text =
+            build_models_json(&direct_ctx, serde_json::from_str(&proxy_text).unwrap());
         let direct_val: Value = serde_json::from_str(&direct_text).unwrap();
 
         assert!(direct_val["providers"].get("funde").is_some());

@@ -15,6 +15,15 @@ pub(crate) fn set_lock_auxiliary_model(
 }
 
 #[tauri::command]
+pub(crate) fn set_thinking_level_mappings(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    mappings: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+) -> Result<String, String> {
+    crate::ops::agents_ops::set_thinking_level_mappings(&app.inner().clone(), &agent_id, mappings)
+}
+
+#[tauri::command]
 pub(crate) fn set_agent_route_mode(app: tauri::State<'_, App>, agent_id: String, mode: String) -> String {
     crate::ops::agents_ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode).unwrap_or_default()
 }
