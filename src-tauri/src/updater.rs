@@ -1,15 +1,9 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::Emitter;
 use tauri::Manager;
 
 const REPO_OWNER: &str = "0xec";
 const REPO_NAME: &str = "ProviderDock";
-
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    html_url: String,
-}
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +12,34 @@ pub struct UpdateInfo {
     pub latest_version: String,
     pub download_url: String,
     pub has_update: bool,
+}
+
+/// Extract the tag name and release URL of the newest entry from a
+/// GitHub releases Atom feed. The feed is served from github.com and is
+/// not subject to the REST API's per-IP rate limit.
+fn parse_latest_release(xml: &str) -> Option<(String, String)> {
+    let first_entry = xml.split("<entry>").nth(1)?;
+    let title = extract_tag_content(first_entry, "title")?;
+    for line in first_entry.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("<link") else {
+            continue;
+        };
+        let Some(href_rest) = rest.find("href=\"").map(|pos| &rest[pos + 6..]) else {
+            continue;
+        };
+        let Some(end) = href_rest.find('"') else {
+            continue;
+        };
+        return Some((title, href_rest[..end].to_string()));
+    }
+    None
+}
+
+fn extract_tag_content(xml: &str, tag: &str) -> Option<String> {
+    let open = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let rest = &xml[open..];
+    let close = rest.find(&format!("</{tag}>"))?;
+    Some(rest[..close].to_string())
 }
 
 fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
@@ -41,7 +63,7 @@ fn is_newer(latest: &str, current: &str) -> bool {
 
 pub async fn check_latest_version(current_version: &str) -> Option<UpdateInfo> {
     let url = format!(
-        "https://api.github.com/repos/{}/{}/releases/latest",
+        "https://github.com/{}/{}/releases.atom",
         REPO_OWNER, REPO_NAME
     );
 
@@ -61,13 +83,13 @@ pub async fn check_latest_version(current_version: &str) -> Option<UpdateInfo> {
         return None;
     }
 
-    let release: GithubRelease = resp.json().await.ok()?;
-    let latest_tag = release.tag_name;
+    let body = resp.text().await.ok()?;
+    let (latest_tag, download_url) = parse_latest_release(&body)?;
 
     Some(UpdateInfo {
         current_version: current_version.to_string(),
         latest_version: latest_tag.clone(),
-        download_url: release.html_url,
+        download_url,
         has_update: is_newer(&latest_tag, current_version),
     })
 }
@@ -76,12 +98,55 @@ pub fn spawn_check(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let current = app.package_info().version.to_string();
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        if let Some(info) = check_latest_version(&current).await {
-            if info.has_update {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.emit("update-available", &info);
+        let mut last_notified: Option<String> = None;
+        loop {
+            if let Some(info) = check_latest_version(&current).await {
+                let is_new = info.has_update && last_notified.as_deref() != Some(info.latest_version.as_str());
+                if is_new {
+                    last_notified = Some(info.latest_version.clone());
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.emit("update-available", &info);
+                    }
                 }
             }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_latest_release_from_atom_feed() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Releases</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1487341769/v0.5.0</id>
+    <updated>2026-12-16T14:49:53Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/0xec/ProviderDock/releases/tag/v0.5.0"/>
+    <title>v0.5.0</title>
+    <content type="html">&lt;h3&gt;Notes&lt;/h3&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1487341769/v0.4.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/0xec/ProviderDock/releases/tag/v0.4.0"/>
+    <title>v0.4.0</title>
+  </entry>
+</feed>"#;
+        let (tag, url) = parse_latest_release(xml).expect("parse");
+        assert_eq!(tag, "v0.5.0");
+        assert_eq!(url, "https://github.com/0xec/ProviderDock/releases/tag/v0.5.0");
+    }
+
+    #[test]
+    fn returns_none_for_malformed_feed() {
+        assert!(parse_latest_release("<feed></feed>").is_none());
+        assert!(parse_latest_release(
+            "<feed><entry><id>x</id><updated>2026-12-16T14:49:53Z</updated></entry></feed>"
+        )
+        .is_none());
+    }
 }

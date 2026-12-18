@@ -108,6 +108,26 @@ html[data-ui-motion="off"] {
   }
 }
 
+@keyframes ui-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.1);
+  }
+}
+
+.ui-update-dot {
+  animation: ui-breathe 2s ease-in-out infinite;
+}
+
+html[data-ui-motion="off"] .ui-update-dot {
+  animation: none;
+}
+
 .ui-page {
   animation: ui-page-in var(--ui-motion-base) var(--ui-motion-ease) both;
 }

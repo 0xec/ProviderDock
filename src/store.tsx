@@ -1,12 +1,14 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AgentInfo,
   McpServer,
@@ -16,6 +18,7 @@ import type {
   Skill,
   SkillAgent,
   Subscription,
+  UpdateInfo,
   UsageLog,
 } from "./api";
 import { useToastState } from "./hooks/useToast";
@@ -71,6 +74,13 @@ type McpCtxT = {
 
 const McpCtx = createContext<McpCtxT | null>(null);
 
+type UpdateCtxT = {
+  updateInfo: UpdateInfo | null;
+  setUpdateInfo: Dispatch<SetStateAction<UpdateInfo | null>>;
+};
+
+const UpdateCtx = createContext<UpdateCtxT | null>(null);
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const toast = useToastState();
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
@@ -84,6 +94,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     toast,
     mcpServers: snap.mcpServers,
   });
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<UpdateInfo>("update-available", (event) => {
+      const info = event.payload;
+      if (!disposed && info?.hasUpdate) setUpdateInfo(info);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const toastVal = useMemo(() => toast, [toast]);
   const snapVal = useMemo<SnapshotCtxT>(
@@ -111,12 +140,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({ mcpTestStates, testingAllMcp, testMcp, testAllMcp, clearMcpTest }),
     [mcpTestStates, testingAllMcp, testMcp, testAllMcp, clearMcpTest]
   );
+  const updateVal = useMemo<UpdateCtxT>(() => ({ updateInfo, setUpdateInfo }), [updateInfo]);
 
   return (
     <ToastCtx.Provider value={toastVal}>
       <SnapshotCtx.Provider value={snapVal}>
         <SelectionCtx.Provider value={selectionVal}>
-          <McpCtx.Provider value={mcpVal}>{children}</McpCtx.Provider>
+          <McpCtx.Provider value={mcpVal}>
+            <UpdateCtx.Provider value={updateVal}>{children}</UpdateCtx.Provider>
+          </McpCtx.Provider>
         </SelectionCtx.Provider>
       </SnapshotCtx.Provider>
     </ToastCtx.Provider>
@@ -144,6 +176,12 @@ export function useSelection(): SelectionCtxT {
 export function useMcpTests(): McpCtxT {
   const ctx = useContext(McpCtx);
   if (!ctx) throw new Error("useMcpTests must be used inside AppProvider");
+  return ctx;
+}
+
+export function useUpdater(): UpdateCtxT {
+  const ctx = useContext(UpdateCtx);
+  if (!ctx) throw new Error("useUpdater must be used inside AppProvider");
   return ctx;
 }
 

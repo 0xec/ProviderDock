@@ -6,7 +6,6 @@ import {
   FLOAT_EFFECTS,
   type Settings,
   type Snapshot,
-  type UpdateInfo,
   type UsageLog,
 } from "../api";
 
@@ -155,34 +154,6 @@ export function useSnapshotState({
     listen("float-widget-changed", () => {
       reload();
     })
-    // Listen for update-available events from the backend
-    let unlistenUpdate: (() => void) | undefined;
-    listen<UpdateInfo>("update-available", (event) => {
-      const info = event.payload;
-      if (info?.hasUpdate) {
-        message.info({
-          content: (
-            <span>
-              发现新版本 {info.latestVersion}（当前 {info.currentVersion}）
-              <a
-                href={info.downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                style={{ marginLeft: 8, fontWeight: 500 }}
-              >
-                前往下载 →
-              </a>
-            </span>
-          ),
-          duration: 10,
-        });
-      }
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenUpdate = fn;
-      })
-      .catch(() => {});
     // Listen for cloud sync updates to refresh snapshot in UI
     let unlistenCloudSync: (() => void) | undefined;
     listen("cloud-sync-updated", () => {
@@ -198,7 +169,6 @@ export function useSnapshotState({
       window.clearInterval(t);
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       unlisten?.();
-      unlistenUpdate?.();
       unlistenCloudSync?.();
     };
   }, [reload]);
