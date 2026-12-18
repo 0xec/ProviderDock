@@ -1,5 +1,9 @@
 # ProviderDock
 
+[![Release](https://img.shields.io/github/v/release/0xec/ProviderDock)](https://github.com/0xec/ProviderDock/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Build](https://github.com/0xec/ProviderDock/actions/workflows/build.yml/badge.svg)](https://github.com/0xec/ProviderDock/actions/workflows/build.yml)
+
 **[简体中文](#简体中文) | [English](#english)**
 
 桌面应用的统一配置管理平台——一处管理多个 AI 编程 Agent 的模型来源、MCP 服务器、Skills，以及实时本地路由与配额监控。无需各 Agent 应用单独配置，ProviderDock 集中 OpenCode、Claude Code、Codex、omp、Pi (Pi Desktop)、Antigravity 的模型请求，统一管理订阅账号、MCP 工具和技能库。
