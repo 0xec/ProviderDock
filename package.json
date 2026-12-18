@@ -4,7 +4,7 @@
   "version": "0.5.0",
   "description": "Unified desktop configuration, local routing gateway, and quota monitor for AI coding agents",
   "author": "0xec <xec@live.com>",
-  "license": "MIT",
+  "license": "GPL-3.0",
   "homepage": "https://github.com/0xec/ProviderDock#readme",
   "repository": {
     "type": "git",
