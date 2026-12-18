@@ -531,9 +531,9 @@ fn proxy_mode_disambiguates_duplicate_model_ids_across_subscriptions() {
     assert_eq!(
         names,
         vec![
-            "glm-5.3@OpenAI Compatible",
-            "glm-5.3@OpenAI Compatible 2",
-            "glm-5.4"
+            "glm-5.3 (OpenAI Compatible)",
+            "glm-5.3 (OpenAI Compatible 2)",
+            "glm-5.4 (OpenAI Compatible 2)"
         ]
     );
 }

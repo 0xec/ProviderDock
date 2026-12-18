@@ -112,12 +112,9 @@ impl Agent for AntigravityAgent {
             } else {
                 b.model_id.as_str()
             };
-            let display = if is_proxy {
-                info.map(|v| v.display_name.as_str())
-                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
-            } else {
-                ctx.model_display_name(&b.sub_id, &b.model_id)
-            };
+            let display = info
+                .map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
             // Antigravity 当前版本不支持自定义网关模型的思考等级选择，
             // 不再写入任何 reasoning 能力字段，避免残留无效配置。
             model_list.push(json!({

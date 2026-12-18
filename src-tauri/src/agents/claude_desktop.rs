@@ -288,11 +288,21 @@ impl Agent for ClaudeDesktopAgent {
             root["inferenceGatewayApiKey"] = json!(key);
         }
         let ordered = ctx.ordered();
+        let exposed_map = ctx.exposed_model_map();
+        let is_proxy = plan.route_mode == "proxy";
         let mut models = vec![];
         for (i, b) in ordered.iter().enumerate() {
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-            let alias = self.public_model_id(i, &b.model_id);
-            let display = ctx.model_display_name(&b.sub_id, &b.model_id);
+            let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
+            let public_id = self.public_model_id(i, &b.model_id);
+            let alias = if is_proxy && public_id == b.model_id {
+                info.map(|v| v.exposed_id.clone()).unwrap_or(public_id)
+            } else {
+                public_id
+            };
+            let display = info
+                .map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
             let mut m = json!({
                 "name": alias,
                 "labelOverride": display,

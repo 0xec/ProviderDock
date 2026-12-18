@@ -151,7 +151,10 @@ impl OpenCodeAgent {
                     }
                 };
                 let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-                let display_name = ctx.model_display_name(&b.sub_id, &b.model_id);
+                let display_name = exposed_map
+                    .get(&(b.sub_id.clone(), b.model_id.clone()))
+                    .map(|v| v.display_name.as_str())
+                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
                 entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, display_name);
             }
             for (k, v) in built {

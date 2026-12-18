@@ -74,12 +74,9 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
         } else {
             b.model_id.as_str()
         };
-        let display_name = if is_proxy {
-            info.map(|v| v.display_name.as_str())
-                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
-        } else {
-            ctx.model_display_name(&b.sub_id, &b.model_id)
-        };
+        let display_name = info
+            .map(|v| v.display_name.as_str())
+            .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
         table.insert("model", toml_edit::value(exposed_id));
         table.insert("name", toml_edit::value(display_name));
         if is_proxy {

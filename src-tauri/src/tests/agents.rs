@@ -898,7 +898,7 @@ fn opencode_model_capabilities_modalities_and_reasoning() {
     );
     assert_eq!(
         rendered["providers"]["openai-official"]["models"]["gpt-5"]["name"],
-        "GPT 5"
+        "GPT 5 (OpenAI)"
     );
 
     // 6. add_models_to_sub 无缓存时兜底为 ["text"]（不默认带入 image）
@@ -1336,12 +1336,12 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
     let opts = rendered["modelPicker"]["options"].as_array().unwrap();
     assert_eq!(opts.len(), 4);
     assert_eq!(opts[0]["model"], "qwen-next");
-    assert_eq!(opts[0]["label"], "Qwen Next");
+    assert_eq!(opts[0]["label"], "Qwen Next (Provider A)");
     assert_eq!(opts[0]["description"], "Provider A · qwen-next");
     assert_eq!(opts[0]["behavesAs"], "claude-sonnet-4-6");
 
     assert_eq!(opts[1]["model"], "glm-5.4@provider-a");
-    assert_eq!(opts[1]["label"], "glm-5.4@Provider A");
+    assert_eq!(opts[1]["label"], "glm-5.4 (Provider A)");
     assert_eq!(opts[1]["description"], "Provider A · glm-5.4");
     assert!(opts[1].get("behavesAs").is_none());
 
@@ -1349,7 +1349,7 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
     assert!(opts[2].get("behavesAs").is_none());
 
     assert_eq!(opts[3]["model"], "glm-5.4@provider-b");
-    assert_eq!(opts[3]["label"], "glm-5.4@Provider B");
+    assert_eq!(opts[3]["label"], "glm-5.4 (Provider B)");
     assert_eq!(opts[3]["description"], "Provider B · glm-5.4");
     assert!(opts[3].get("behavesAs").is_none());
 
@@ -1425,8 +1425,8 @@ fn all_agents_preserve_exact_model_display_name() {
         let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
         let v: Value = serde_json::from_str(&oc.preview_config(&ctx)).unwrap();
         let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
-        assert_eq!(v["providers"][prov_key]["models"]["qwen-next"]["name"], "qwen4 35b a3b");
-        assert_eq!(v["providers"][prov_key]["models"]["glm-5.4"]["name"], "glm-5.4");
+        assert_eq!(v["providers"][prov_key]["models"]["qwen-next"]["name"], "qwen4 35b a3b (富德数智)");
+        assert_eq!(v["providers"][prov_key]["models"]["glm-5.4"]["name"], "glm-5.4 (富德数智)");
     }
 
     // 2. omp (proxy + direct): 合法 YAML 且保持原样显示名称
@@ -1459,13 +1459,13 @@ fn all_agents_preserve_exact_model_display_name() {
         assert_eq!(
             pairs,
             vec![
-                ("qwen-next".to_string(), "qwen4 35b a3b".to_string()),
-                ("glm-5.4".to_string(), "glm-5.4".to_string()),
+                ("qwen-next".to_string(), "qwen4 35b a3b (富德数智)".to_string()),
+                ("glm-5.4".to_string(), "glm-5.4 (富德数智)".to_string()),
             ],
             "got:\n{}",
             yml
         );
-        assert!(!yml.contains("qwen4 35b a3b (富德数智)"), "got:\n{}", yml);
+        assert!(yml.contains("qwen4 35b a3b (富德数智)"), "got:\n{}", yml);
     }
 
     // 3. Pi (proxy + direct)
@@ -1476,8 +1476,8 @@ fn all_agents_preserve_exact_model_display_name() {
         let v: Value = serde_json::from_str(&pi.preview_config(&ctx)).unwrap();
         let prov_key = if mode == "proxy" { "providerdock" } else { "custom_959e77" };
         let models = v["providers"][prov_key]["models"].as_array().unwrap();
-        assert_eq!(models[0]["name"], "qwen4 35b a3b");
-        assert_eq!(models[1]["name"], "glm-5.4");
+        assert_eq!(models[0]["name"], "qwen4 35b a3b (富德数智)");
+        assert_eq!(models[1]["name"], "glm-5.4 (富德数智)");
     }
 
     // 4. Grok Build (proxy + direct)
@@ -1486,8 +1486,8 @@ fn all_agents_preserve_exact_model_display_name() {
         let plan = mk_plan("grok-build", mode);
         let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
         let doc: toml_edit::DocumentMut = gb.preview_config(&ctx).parse().unwrap();
-        assert_eq!(doc["model"]["providerdock-1-1"]["name"].as_str(), Some("qwen4 35b a3b"));
-        assert_eq!(doc["model"]["providerdock-2-2"]["name"].as_str(), Some("glm-5.4"));
+        assert_eq!(doc["model"]["providerdock-1-1"]["name"].as_str(), Some("qwen4 35b a3b (富德数智)"));
+        assert_eq!(doc["model"]["providerdock-2-2"]["name"].as_str(), Some("glm-5.4 (富德数智)"));
     }
 
     // 5. Antigravity (proxy + direct)
@@ -1497,8 +1497,8 @@ fn all_agents_preserve_exact_model_display_name() {
         let ctx = agents::PlanCtx { plan: &plan, subscriptions: &subs };
         let v: Value = serde_json::from_str(&ag.preview_config(&ctx)).unwrap();
         let list = v["models"]["list"].as_array().unwrap();
-        assert_eq!(list[0]["displayName"], "qwen4 35b a3b");
-        assert_eq!(list[1]["displayName"], "glm-5.4");
+        assert_eq!(list[0]["displayName"], "qwen4 35b a3b (富德数智)");
+        assert_eq!(list[1]["displayName"], "glm-5.4 (富德数智)");
     }
 
     // 6. Claude Desktop
@@ -1506,16 +1506,16 @@ fn all_agents_preserve_exact_model_display_name() {
     let cd_plan = mk_plan("claude-desktop", "proxy");
     let cd_ctx = agents::PlanCtx { plan: &cd_plan, subscriptions: &subs };
     let cd_v: Value = serde_json::from_str(&cd.preview_config(&cd_ctx)).unwrap();
-    assert_eq!(cd_v["inferenceModels"][0]["labelOverride"], "qwen4 35b a3b");
-    assert_eq!(cd_v["inferenceModels"][1]["labelOverride"], "glm-5.4");
+    assert_eq!(cd_v["inferenceModels"][0]["labelOverride"], "qwen4 35b a3b (富德数智)");
+    assert_eq!(cd_v["inferenceModels"][1]["labelOverride"], "glm-5.4 (富德数智)");
 
     // 7. Claude Code
     let cc = agents::registry().get("claude").unwrap();
     let cc_plan = mk_plan("claude", "proxy");
     let cc_ctx = agents::PlanCtx { plan: &cc_plan, subscriptions: &subs };
     let cc_v: Value = serde_json::from_str(&cc.preview_config(&cc_ctx)).unwrap();
-    assert_eq!(cc_v["modelPicker"]["options"][0]["label"], "qwen4 35b a3b");
-    assert_eq!(cc_v["modelPicker"]["options"][1]["label"], "glm-5.4");
+    assert_eq!(cc_v["modelPicker"]["options"][0]["label"], "qwen4 35b a3b (富德数智)");
+    assert_eq!(cc_v["modelPicker"]["options"][1]["label"], "glm-5.4 (富德数智)");
 
     // 8. Codex model catalog
     let codex = agents::registry().get("codex").unwrap();
@@ -1526,16 +1526,16 @@ fn all_agents_preserve_exact_model_display_name() {
         &std::fs::read_to_string(dir.join(".codex/providerdock-model-catalog.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(catalog["models"][0]["display_name"], "qwen4 35b a3b");
-    assert_eq!(catalog["models"][1]["display_name"], "glm-5.4");
+    assert_eq!(catalog["models"][0]["display_name"], "qwen4 35b a3b (富德数智)");
+    assert_eq!(catalog["models"][1]["display_name"], "glm-5.4 (富德数智)");
 
     // 9. Gateway /v1/models
     let local_resp = oc
         .handle_local_endpoint("GET", "/v1/models", b"", &subs, Some(&mk_plan("opencode", "proxy")))
         .unwrap();
     let local_json: Value = serde_json::from_slice(&local_resp.body).unwrap();
-    assert_eq!(local_json["data"][0]["display_name"], "qwen4 35b a3b");
-    assert_eq!(local_json["data"][1]["display_name"], "glm-5.4");
+    assert_eq!(local_json["data"][0]["display_name"], "qwen4 35b a3b (富德数智)");
+    assert_eq!(local_json["data"][1]["display_name"], "glm-5.4 (富德数智)");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2080,4 +2080,99 @@ fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
     });
     assert!(omp_text.contains("glm-5.3@zhipu"), "{omp_text}");
     assert!(omp_text.contains("glm-5.3@openrouter"), "{omp_text}");
+}
+
+#[test]
+fn claude_desktop_disambiguates_same_model_across_providers() {
+    let dir = std::env::temp_dir().join(format!(
+        "providerdock-cd-disambiguate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = TempHomeGuard::set(&dir);
+
+    let subs = vec![
+        SubscriptionAccount {
+            id: "sub_a".into(),
+            provider_id: "anthropic".into(),
+            name: "Relay A".into(),
+            endpoint: "https://a.example.com".into(),
+            api_key: "sk-a".into(),
+            models: vec![
+                ModelSpec::new("claude-sonnet-4-6", 200, 16, &["text"], &["low", "high"]),
+                ModelSpec::new("deepseek-chat", 128, 16, &["text"], &[]),
+            ],
+            ..Default::default()
+        },
+        SubscriptionAccount {
+            id: "sub_b".into(),
+            provider_id: "anthropic".into(),
+            name: "Relay B".into(),
+            endpoint: "https://b.example.com".into(),
+            api_key: "sk-b".into(),
+            models: vec![
+                ModelSpec::new("claude-sonnet-4-6", 200, 16, &["text"], &["low", "high"]),
+                ModelSpec::new("deepseek-chat", 128, 16, &["text"], &[]),
+            ],
+            ..Default::default()
+        },
+    ];
+
+    let plan = AgentConfigPlan {
+        agent_id: "claude-desktop".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![
+            AgentBinding {
+                sub_id: "sub_a".into(),
+                model_id: "claude-sonnet-4-6".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_b".into(),
+                model_id: "claude-sonnet-4-6".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_a".into(),
+                model_id: "deepseek-chat".into(),
+            },
+            AgentBinding {
+                sub_id: "sub_b".into(),
+                model_id: "deepseek-chat".into(),
+            },
+        ],
+        default_binding: AgentBinding {
+            sub_id: "sub_a".into(),
+            model_id: "claude-sonnet-4-6".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: Default::default(),
+    };
+
+    let cd = agents::registry().get("claude-desktop").unwrap();
+    let ctx = agents::PlanCtx {
+        plan: &plan,
+        subscriptions: &subs,
+    };
+    let v: Value = serde_json::from_str(&cd.preview_config(&ctx)).unwrap();
+    let models = v["inferenceModels"].as_array().unwrap();
+    assert_eq!(models.len(), 4);
+
+    assert_eq!(models[0]["name"], "claude-sonnet-4-6@relay-a");
+    assert_eq!(models[0]["labelOverride"], "claude-sonnet-4-6 (Relay A)");
+    assert_eq!(models[0]["behavesAs"], "claude-sonnet-5-5");
+
+    assert_eq!(models[1]["name"], "claude-sonnet-4-6@relay-b");
+    assert_eq!(models[1]["labelOverride"], "claude-sonnet-4-6 (Relay B)");
+    assert_eq!(models[1]["behavesAs"], "claude-sonnet-5-5");
+
+    assert_eq!(models[2]["name"], "claude-haiku-5-5");
+    assert_eq!(models[2]["labelOverride"], "deepseek-chat (Relay A)");
+
+    assert_eq!(models[3]["name"], "claude-sonnet-5-5-providerdock-3");
+    assert_eq!(models[3]["labelOverride"], "deepseek-chat (Relay B)");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -250,8 +250,8 @@ impl Agent for OmpAgent {
             Mapping::new()
         };
 
+        let exposed_map = ctx.exposed_model_map();
         if plan.route_mode == "proxy" {
-            let exposed_map = ctx.exposed_model_map();
             let mut seen = HashSet::new();
             let mut models = Vec::new();
             for b in &ordered {
@@ -305,7 +305,10 @@ impl Agent for OmpAgent {
                             .iter()
                             .map(|b| {
                                 let spec = ctx.find_spec(&sid, &b.model_id);
-                                let display_name = ctx.model_display_name(&sid, &b.model_id);
+                                let display_name = exposed_map
+                                    .get(&(sid.clone(), b.model_id.clone()))
+                                    .map(|v| v.display_name.as_str())
+                                    .unwrap_or_else(|| ctx.model_display_name(&sid, &b.model_id));
                                 omp_model_value(&b.model_id, display_name, spec, "")
                             })
                             .collect()
