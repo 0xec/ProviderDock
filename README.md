@@ -181,7 +181,7 @@ src-tauri/              Rust 后端
 
 ### 许可证
 
-本项目暂未声明开源许可证。
+本项目基于 [GNU General Public License v3.0](LICENSE) 开源。
 
 ---
 
@@ -350,4 +350,4 @@ src-tauri/             Rust backend
 
 ### License
 
-No open-source license has been declared for this project yet.
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
