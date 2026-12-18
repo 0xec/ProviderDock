@@ -92,6 +92,11 @@ fn remove_managed_providers(providers: &Mapping, managed_keys: &HashSet<String>)
 fn providers_mapping_from_text(text: &str, managed_keys: &HashSet<String>) -> Mapping {
     if let Some(providers) = parse_providers(text) {
         remove_managed_providers(&providers, managed_keys);
+        // `providers: {}` parses as a flow mapping in `yaml_edit`; inserting block
+        // entries into it produces broken YAML, so rebuild as a fresh block mapping.
+        if providers.is_empty() {
+            return Mapping::new();
+        }
         return providers;
     }
     // 旧版本按 2 空格缩进追加托管项，而 omp 自己写 3 空格；同级缩进不一致会让整份文件
@@ -104,27 +109,6 @@ fn providers_mapping_from_text(text: &str, managed_keys: &HashSet<String>) -> Ma
     let providers = parse_providers(&fragment).unwrap_or_default();
     remove_managed_providers(&providers, managed_keys);
     providers
-}
-
-fn replace_yaml_default(text: &str, new_ref: &str) -> String {
-    let Ok(doc) = text.parse::<Document>() else {
-        return text.to_string();
-    };
-    let mut replaced = false;
-    for section in ["modelRoles", "defaultModels", "models"] {
-        let Some(entries) = doc.get_mapping(section) else {
-            continue;
-        };
-        if entries.contains_key("default") {
-            entries.set("default", new_ref);
-            replaced = true;
-            break;
-        }
-    }
-    if !replaced {
-        return text.to_string();
-    }
-    doc.to_string()
 }
 
 fn preserve_foreign_omp_providers(
@@ -169,15 +153,11 @@ pub(crate) fn reset_omp_in(agent_dir: &Path, backup_root: &Path) -> Result<Strin
     if models_yml.is_file() || had_alt {
         atomic_replace(&models_yml, "providers: {}\n")?;
     }
-    let cfg_yml = agent_dir.join("config.yml");
-    if cfg_yml.is_file() {
-        atomic_replace(&cfg_yml, "")?;
-    }
     let mcp_json = agent_dir.join("mcp.json");
     if mcp_json.is_file() {
         atomic_replace(&mcp_json, "{\n  \"mcpServers\": {}\n}\n")?;
     }
-    clear_agent_backups_in(backup_root, &["omp", "omp_cfg", "omp_prompt"]);
+    clear_agent_backups_in(backup_root, &["omp", "omp_prompt"]);
     Ok("已重置 omp 为官方默认配置".into())
 }
 
@@ -347,36 +327,6 @@ impl Agent for OmpAgent {
             "~/.omp/agent/models.yml",
             &self.preview_config(ctx),
         )?;
-        if !plan.default_binding.model_id.is_empty() {
-            let cfg_path = expand_home("~/.omp/agent/config.yml");
-            if cfg_path.exists() {
-                if let Ok(text) = fs::read_to_string(&cfg_path) {
-                    let (prefix, model_key) = if plan.route_mode == "proxy" {
-                        let exposed_map = ctx.exposed_model_map();
-                        let exposed = exposed_map
-                            .get(&(
-                                plan.default_binding.sub_id.clone(),
-                                plan.default_binding.model_id.clone(),
-                            ))
-                            .map(|v| v.exposed_id.clone())
-                            .unwrap_or_else(|| plan.default_binding.model_id.clone());
-                        ("providerdock".to_string(), exposed)
-                    } else {
-                        (
-                            plan.default_binding.sub_id.clone(),
-                            plan.default_binding.model_id.clone(),
-                        )
-                    };
-                    let new_default = format!("{}/{}", prefix, model_key);
-                    let updated = replace_yaml_default(&text, &new_default);
-                    atomic_write(
-                        &format!("{}_cfg", plan.agent_id),
-                        &cfg_path.to_string_lossy(),
-                        &updated,
-                    )?;
-                }
-            }
-        }
         Ok(format!(
             "已写入 {}",
             expand_home("~/.omp/agent/models.yml").display()
@@ -384,7 +334,6 @@ impl Agent for OmpAgent {
     }
 
     fn restore(&self) -> Result<(), String> {
-        restore_backup_if_exists("omp_cfg", "~/.omp/agent/config.yml")?;
         restore_backup_if_exists("omp_prompt", "~/.omp/agent/SYSTEM.md")?;
         restore_backup("omp", "~/.omp/agent/models.yml")
     }
@@ -413,44 +362,6 @@ impl Agent for OmpAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn replace_yaml_default_handles_block_and_inline_flow_syntax() {
-        let block = "modelRoles:\n  default: fundeai/qwen4-35b-a3b-fp8\n  small: a/b\n";
-        let updated = replace_yaml_default(block, "custom_959e77/Qwen-Next");
-        let parsed: Document = updated.parse().unwrap();
-        assert_eq!(
-            parsed
-                .get_mapping("modelRoles")
-                .unwrap()
-                .get("default")
-                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
-            Some("custom_959e77/Qwen-Next".into())
-        );
-        assert_eq!(
-            parsed
-                .get_mapping("modelRoles")
-                .unwrap()
-                .get("small")
-                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
-            Some("a/b".into())
-        );
-
-        let flow = "modelRoles: { default: fundeai/qwen4-35b-a3b-fp8 }\n";
-        let updated = replace_yaml_default(flow, "custom_959e77/Qwen-Next");
-        let parsed: Document = updated.parse().unwrap();
-        assert_eq!(
-            parsed
-                .get_mapping("modelRoles")
-                .unwrap()
-                .get("default")
-                .and_then(|v| v.as_scalar().map(|s| s.as_string())),
-            Some("custom_959e77/Qwen-Next".into())
-        );
-
-        let untouched = "theme:\n  dark: dark\n";
-        assert_eq!(replace_yaml_default(untouched, "a/b"), untouched);
-    }
 
     #[test]
     fn providers_mapping_salvages_foreign_entries_from_mixed_indentation() {
@@ -485,5 +396,32 @@ mod tests {
         let providers = providers_mapping_from_text(existing, &managed);
         assert!(providers.contains_key("fundai"));
         assert!(!providers.contains_key("providerdock"));
+    }
+
+    #[test]
+    fn providers_mapping_replaces_flow_empty_with_block_mapping() {
+        let managed = HashSet::from(["providerdock".to_string()]);
+        let providers = providers_mapping_from_text("providers: {}\n", &managed);
+        providers.set(
+            "providerdock",
+            omp_provider_value(
+                "openai-completions",
+                "http://127.0.0.1:18080/route/omp/v1",
+                "local-gateway-token",
+                vec![omp_model_value("demo-model", "Demo", None, "")],
+            ),
+        );
+
+        let doc = Document::new_mapping();
+        doc.set("providers", providers);
+        let output = format!("{}\n", doc.to_string().trim_end());
+        assert!(
+            !output.contains('{') && !output.contains('}'),
+            "expected block YAML without flow braces, got:\n{output}"
+        );
+
+        let reparsed: Document = output.parse().expect("generated YAML must re-parse");
+        let reparsed_providers = reparsed.get_mapping("providers").unwrap();
+        assert!(reparsed_providers.contains_key("providerdock"));
     }
 }
