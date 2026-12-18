@@ -679,7 +679,10 @@ fn all_agents_reset_to_factory_default_in_temp_dirs() {
     agents::omp::reset_omp_in(&omp, &backups).unwrap();
     assert!(!omp.join("models.yaml").exists());
     assert_eq!(std::fs::read_to_string(omp.join("models.yml")).unwrap(), "providers: {}\n");
-    assert_eq!(std::fs::read_to_string(omp.join("config.yml")).unwrap(), "");
+    assert_eq!(
+        std::fs::read_to_string(omp.join("config.yml")).unwrap(),
+        "modelRoles:\n  default: a/b\n"
+    );
     let omp_mcp: Value = serde_json::from_str(&std::fs::read_to_string(omp.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(omp_mcp, json!({ "mcpServers": {} }));
     assert!(!backups.join("omp").exists());
