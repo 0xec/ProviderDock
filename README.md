@@ -1,7 +1,7 @@
 # ProviderDock
 
 [![Release](https://img.shields.io/github/v/release/0xec/ProviderDock)](https://github.com/0xec/ProviderDock/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Build](https://github.com/0xec/ProviderDock/actions/workflows/build.yml/badge.svg)](https://github.com/0xec/ProviderDock/actions/workflows/build.yml)
 
 **[简体中文](#简体中文) | [English](#english)**
@@ -185,7 +185,7 @@ src-tauri/              Rust 后端
 
 ### 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [GNU General Public License v3.0](LICENSE) 开源。
 
 ---
 
@@ -354,4 +354,4 @@ src-tauri/             Rust backend
 
 ### License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
