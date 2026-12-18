@@ -14,43 +14,20 @@ body,
   box-sizing: border-box;
 }
 
-/* Ant Design does not tokenise native scrollbars; match its subtle look. */
+/* Ant Design does not tokenise native scrollbars; keep a thin, subtle thumb
+   that works cleanly on both light and dark surfaces. */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: rgba(128, 128, 128, 0.35);
-  border-radius: 4px;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.55);
-}
-
-/* Overlay-style scrollbar: hidden until the element is actually scrolled.
-   Add .ui-auto-scrollbar plus the .is-scrolling class while scroll is active. */
-.ui-auto-scrollbar {
-  scrollbar-width: none;
-}
-.ui-auto-scrollbar::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-  background: transparent;
-}
-.ui-auto-scrollbar::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 4px;
-}
-.ui-auto-scrollbar.is-scrolling {
-  scrollbar-width: thin;
-}
-.ui-auto-scrollbar.is-scrolling::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.35);
-}
-.ui-auto-scrollbar.is-scrolling::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.55);
 }
 

@@ -27,7 +27,7 @@ import {
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuotaView, useSelection, useSnapshot, useToast } from "../store";
 import { CARD_DARK_BORDER, CARD_LIGHT_BORDER, SIDEBAR_DARK_BG, cardSurface, isDarkMode, successPill } from "../theme";
-import { BrandAvatar, CollapsibleSidebar, useScrollingScrollbar } from "../components/ui";
+import { BrandAvatar, CollapsibleSidebar } from "../components/ui";
 import { formatResetCountdown } from "../utils/format";
 import { REASONING_LEVEL_OPTIONS } from "../utils/thinkingMapping";
 import { api, type ModelSpec, type Subscription } from "../api";
@@ -101,7 +101,6 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const suppressClickRef = useRef(false);
   const [draggingIdx, setDraggingIdx] = useState(-1);
   const [dragOverIdx, setDragOverIdx] = useState(-1);
-  const scrollbarProps = useScrollingScrollbar();
 
   useEffect(() => () => dragCleanup.current?.(), []);
 
@@ -120,7 +119,6 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
           }}
         >
           <div
-            {...scrollbarProps}
             style={{ flex: 1, overflow: "auto", padding: "6px 4px" }}
           >
             <Flex align="center" justify="space-between" style={{ padding: "8px 10px 6px" }}>
@@ -276,7 +274,6 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
       </CollapsibleSidebar>
 
       <div
-        {...scrollbarProps}
         style={{ flex: 1, overflow: "auto", minWidth: 0 }}
       >
         <Flex

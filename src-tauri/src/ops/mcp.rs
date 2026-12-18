@@ -14,13 +14,6 @@ fn mcp_list(app: &AppState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(crate) fn agent_installed(agent_id: &str) -> bool {
-    agents::registry()
-        .get(agent_id)
-        .map(|a| a.is_installed())
-        .unwrap_or(false)
-}
-
 pub fn mcp_servers(app: &AppState) -> Vec<Value> {
     mcp_list(app)
 }
@@ -125,11 +118,10 @@ pub fn save_mcp_server(
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
             let mut sync_errs = vec![];
             for plan in app.plans() {
-                if !agent_installed(&plan.agent_id)
-                    || !targets
-                        .get(&plan.agent_id)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                if !targets
+                    .get(&plan.agent_id)
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
                 {
                     continue;
                 }
@@ -167,11 +159,10 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
     let mut sync_errs = vec![];
     for plan in app.plans() {
-        if !agent_installed(&plan.agent_id)
-            || !targets
-                .get(&plan.agent_id)
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
+        if !targets
+            .get(&plan.agent_id)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
         {
             continue;
         }
@@ -333,7 +324,7 @@ pub fn sync_all_mcp(app: &AppState) -> String {
     let mut synced = 0;
     let mut errs = vec![];
     for plan in app.plans() {
-        if !agent_installed(&plan.agent_id) || enabled_mcp_for(app, &plan.agent_id).is_empty() {
+        if enabled_mcp_for(app, &plan.agent_id).is_empty() {
             continue;
         }
         match sync_mcp_to_agent(app, &plan.agent_id) {
@@ -475,7 +466,7 @@ pub fn refresh_claude_desktop_bridge_if_needed(app: &AppState) {
     let has_remote = enabled_mcp_for(app, "claude-desktop")
         .iter()
         .any(|m| is_remote_mcp_transport(&str_field(m, "transport")));
-    if !has_remote || !agent_installed("claude-desktop") {
+    if !has_remote {
         return;
     }
 
