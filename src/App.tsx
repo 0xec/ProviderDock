@@ -21,9 +21,10 @@ import {
   AppstoreOutlined,
 } from "@ant-design/icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppProvider, useSnapshot, useToast } from "./store";
+import { AppProvider, useSnapshot, useToast, useUpdater } from "./store";
 import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings } from "./theme";
 import { api } from "./api";
+import { openReleasePage } from "./utils/openRelease";
 import AgentsPage from "./pages/AgentsPage";
 import PoolPage from "./pages/PoolPage";
 import McpPage from "./pages/McpPage";
@@ -58,6 +59,7 @@ function TitleBar({
 }) {
   const { settings, reload } = useSnapshot();
   const toast = useToast();
+  const { updateInfo } = useUpdater();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
   const gatewayRunning = settings.gatewayRunning ?? settings.gatewayAutoStart;
@@ -139,6 +141,46 @@ function TitleBar({
             style={{ opacity: hasSidebar ? 1 : 0.35 }}
           />
         </Tooltip>
+        {updateInfo?.hasUpdate && (
+          <Tooltip
+            title={`发现新版本 ${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}），点击前往下载`}
+          >
+            <Button
+              size="small"
+              type="text"
+              onClick={() => openReleasePage(updateInfo)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                height: 24,
+                padding: "0 10px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 500,
+                flex: "0 0 auto",
+                background: dark ? "rgba(59, 130, 246, 0.14)" : "rgba(59, 130, 246, 0.10)",
+                border: `1px solid ${
+                  dark ? "rgba(96, 165, 250, 0.35)" : "rgba(37, 99, 235, 0.30)"
+                }`,
+                color: dark ? "#60A5FA" : "#1D4ED8",
+              }}
+            >
+              <span
+                className="ui-update-dot"
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: "#3B82F6",
+                  boxShadow: "0 0 0 3px rgba(59, 130, 246, 0.22)",
+                  flex: "0 0 auto",
+                }}
+              />
+              <span>有新版本</span>
+            </Button>
+          </Tooltip>
+        )}
         <div data-tauri-drag-region style={{ flex: 1, height: "100%" }} />
       </div>
 

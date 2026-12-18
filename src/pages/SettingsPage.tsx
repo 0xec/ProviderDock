@@ -9,6 +9,7 @@ import {
   Layout,
   List,
   Menu,
+  Modal,
   Segmented,
   Select,
   Slider,
@@ -19,8 +20,9 @@ import {
   theme,
 } from "antd";
 import { HolderOutlined } from "@ant-design/icons";
-import { useSnapshot, useToast } from "../store";
+import { useSnapshot, useToast, useUpdater } from "../store";
 import { api, FLOAT_EFFECTS } from "../api";
+import { openReleasePage } from "../utils/openRelease";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
 import { CollapsibleSidebar, SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
@@ -83,6 +85,7 @@ function SettingRow({
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { settings, agents, subscriptions, run, reload } = useSnapshot();
   const toast = useToast();
+  const { updateInfo, setUpdateInfo } = useUpdater();
   const { token } = theme.useToken();
   const [category, setCategory] = useState("0");
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
@@ -630,24 +633,38 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 <Button
                   size="small"
                   loading={checkingUpdate}
-                  onClick={async () => {
-                    setCheckingUpdate(true);
-                    try {
-                      const info = await api.checkForUpdates();
-                      if (info.hasUpdate) {
-                        toast(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
-                        window.open(info.downloadUrl, "_blank");
-                      } else {
-                        toast("当前已是最新版本");
-                      }
-                    } catch {
-                      toast("⚠ 检查更新失败");
-                    } finally {
-                      setCheckingUpdate(false);
+                  onClick={() => {
+                    if (updateInfo?.hasUpdate) {
+                      void openReleasePage(updateInfo);
+                      return;
                     }
+                    void (async () => {
+                      setCheckingUpdate(true);
+                      try {
+                        const info = await api.checkForUpdates();
+                        if (info.hasUpdate) {
+                          setUpdateInfo(info);
+                          toast(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
+                          Modal.confirm({
+                            title: "发现新版本",
+                            content: `发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}），是否前往下载？`,
+                            okText: "前往下载",
+                            cancelText: "取消",
+                            onOk: () => openReleasePage(info),
+                          });
+                        } else {
+                          setUpdateInfo(null);
+                          toast("当前已是最新版本");
+                        }
+                      } catch {
+                        toast("⚠ 检查更新失败");
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    })();
                   }}
                 >
-                  检查更新
+                  {updateInfo?.hasUpdate ? "下载更新" : "检查更新"}
                 </Button>
               </Space>
             </SettingRow>
