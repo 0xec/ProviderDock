@@ -1984,3 +1984,110 @@ async fn e2e_antigravity_custom_model_id_ending_in_high_is_not_stripped() {
     assert_eq!(up["model"], "acme-chat-high");
     assert_eq!(up["reasoning_effort"], "high");
 }
+
+#[tokio::test]
+async fn gateway_command_provider_always_sends_commandcode_session_id() {
+    let resp_body = r#"{"id":"cmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#.to_string();
+    let (port, mut rx) =
+        start_mock_upstream_multi(3, "200 OK", "application/json", resp_body).await;
+
+    let sub = SubscriptionAccount {
+        id: "sub_cmd".into(),
+        provider_id: "command".into(),
+        name: "Command Code".into(),
+        protocol: "OpenAI".into(),
+        endpoint: format!("http://127.0.0.1:{}/provider/v1", port),
+        api_key: "cmd_test".into(),
+        models: vec![ModelSpec::new("gpt-5-codex", 200, 32, &["text"], &[])],
+        ..Default::default()
+    };
+    let plan = AgentConfigPlan {
+        agent_id: "pi".into(),
+        enabled: true,
+        route_mode: "proxy".into(),
+        gateway_port: 18080,
+        bindings: vec![AgentBinding {
+            sub_id: "sub_cmd".into(),
+            model_id: "gpt-5-codex".into(),
+        }],
+        default_binding: AgentBinding {
+            sub_id: "sub_cmd".into(),
+            model_id: "gpt-5-codex".into(),
+        },
+        lock_auxiliary_model: false,
+        env: Default::default(),
+        thinking_level_mappings: Default::default(),
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
+
+    // Turn 1 & Turn 2 without any client session header: gateway derives a stable session ID.
+    let turn1 = json!({
+        "model": "gpt-5-codex",
+        "messages": [{"role": "user", "content": "hello world"}]
+    })
+    .to_string();
+    let req1 = format!(
+        "POST /route/pi/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        turn1.len(),
+        turn1
+    );
+    let resp1 = send_to_gateway_pipeline(app.clone(), req1.as_bytes()).await;
+    assert!(resp1.starts_with("HTTP/1.1 200"), "got: {resp1}");
+    let (head1, _) = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let turn2 = json!({
+        "model": "gpt-5-codex",
+        "messages": [
+            {"role": "user", "content": "hello world"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "follow up"}
+        ]
+    })
+    .to_string();
+    let req2 = format!(
+        "POST /route/pi/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        turn2.len(),
+        turn2
+    );
+    let resp2 = send_to_gateway_pipeline(app.clone(), req2.as_bytes()).await;
+    assert!(resp2.starts_with("HTTP/1.1 200"), "got: {resp2}");
+    let (head2, _) = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let extract_hdr = |head: &str| -> Option<String> {
+        head.lines().find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("commandcode-session-id") {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+    };
+    let sid1 = extract_hdr(&head1).expect("CommandCode-Session-Id missing on turn 1");
+    let sid2 = extract_hdr(&head2).expect("CommandCode-Session-Id missing on turn 2");
+    assert_eq!(sid1, sid2, "session ID should remain stable across turns");
+    assert!(sid1.starts_with("ses_"));
+
+    // Turn with explicit CommandCode-Session-Id header: preserved upstream.
+    let req3 = format!(
+        "POST /route/pi/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nCommandCode-Session-Id: explicit-cmd-ses-99\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        turn1.len(),
+        turn1
+    );
+    let resp3 = send_to_gateway_pipeline(app, req3.as_bytes()).await;
+    assert!(resp3.starts_with("HTTP/1.1 200"), "got: {resp3}");
+    let (head3, _) = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        extract_hdr(&head3).as_deref(),
+        Some("explicit-cmd-ses-99")
+    );
+}
