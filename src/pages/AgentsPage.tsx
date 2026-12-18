@@ -32,7 +32,7 @@ import {
   UpOutlined,
 } from "@ant-design/icons";
 import { useSelection, useSnapshot } from "../store";
-import { BrandAvatar, Collapsible, CollapsibleSidebar, Pill, SurfaceCard, useScrollingScrollbar } from "../components/ui";
+import { BrandAvatar, Collapsible, CollapsibleSidebar, Pill, SurfaceCard } from "../components/ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type AgentInfo, type Binding, type CurrentConfigView, type Subscription } from "../api";
 import { ThinkingLevelMapper } from "../components/ThinkingLevelMapper";
@@ -260,7 +260,6 @@ export default function AgentsPage({
   const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
-  const scrollbarProps = useScrollingScrollbar();
   const [previewTab, setPreviewTab] = useState<"current" | "generated">("generated");
   const [currentConfig, setCurrentConfig] = useState<CurrentConfigView | null>(null);
   const [generatedPreview, setGeneratedPreview] = useState("");
@@ -528,7 +527,6 @@ export default function AgentsPage({
     <Flex style={{ height: "100%", width: "100%" }}>
       <CollapsibleSidebar open={sidebarOpen} width={236}>
         <div
-          {...scrollbarProps}
           style={{
             width: 236,
             height: "100%",
@@ -576,7 +574,6 @@ export default function AgentsPage({
       </CollapsibleSidebar>
 
       <div
-        {...scrollbarProps}
         style={{ flex: 1, overflow: "auto", minWidth: 0 }}
       >
         <Flex

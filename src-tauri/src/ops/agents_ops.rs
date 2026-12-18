@@ -434,9 +434,6 @@ pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, 
         plan.enabled = false;
         save_plan_local(app, &plan);
     }
-    if !crate::ops::mcp::agent_installed(agent_id) {
-        return Ok(format!("↺ {}", msg));
-    }
     // Reset clears the proxy config (and any MCP merged into it); MCP selections
     // are independent of the proxy switch, so reapply them.
     match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
