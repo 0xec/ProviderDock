@@ -9,22 +9,25 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(super) fn format_error_body(raw: &[u8]) -> String {
+pub(super) fn format_body(raw: &[u8]) -> String {
+    const MAX_LEN: usize = 65536;
     let trimmed = String::from_utf8_lossy(raw).trim().to_string();
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Ok(v) = serde_json::from_str::<Value>(&trimmed) {
-        return serde_json::to_string_pretty(&v).unwrap_or(trimmed);
-    }
-    if trimmed.len() > 16384 {
-        let mut end = 16384;
-        while end > 0 && !trimmed.is_char_boundary(end) {
+    let formatted = if let Ok(v) = serde_json::from_str::<Value>(&trimmed) {
+        serde_json::to_string_pretty(&v).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    if formatted.len() > MAX_LEN {
+        let mut end = MAX_LEN;
+        while end > 0 && !formatted.is_char_boundary(end) {
             end -= 1;
         }
-        return format!("{}\n... [truncated]", &trimmed[..end]);
+        return format!("{}\n... [truncated]", &formatted[..end]);
     }
-    trimmed
+    formatted
 }
 
 /// Compute output tokens/sec.
@@ -95,6 +98,7 @@ pub(super) fn record_usage(
     chunk_count: usize,
     has_reasoning_stream: bool,
     error_body: String,
+    request_body: String,
 ) {
     let total_ms = (start.elapsed().as_millis() as i64).max(1);
     let ttft = if ttft_ms >= 0 { ttft_ms } else { total_ms };
@@ -206,6 +210,7 @@ pub(super) fn record_usage(
             "ttft": format!("≈{:.1}s", ttft as f64 / 1000.0),
             "status": status,
             "errorBody": error_body,
+            "requestBody": request_body,
         });
         app.record_usage(entry);
     }

@@ -11,6 +11,7 @@ import {
   type StatisticProps,
   Table,
   Tabs,
+  Tag,
   Tooltip,
   Typography,
   theme,
@@ -38,7 +39,11 @@ type Analytics = {
   bars: { label: string; ratio: number; value: string; hasData: boolean }[];
 };
 
-const METRICS = ["成本", "请求数", "Tokens", "缓存命中率"];
+const METRICS = [
+  { label: "Tokens", value: 2 },
+  { label: "请求数", value: 1 },
+  { label: "成本", value: 0 },
+] as const;
 
 function formatCompactNumber(val: unknown): string {
   const n = Number(val);
@@ -179,14 +184,20 @@ export default function AnalyticsPage() {
   }, [token.colorBgBase]);
   const [range, setRange] = useState("today");
   const [agentFilter, setAgentFilter] = useState("all");
-  const [metricIdx, setMetricIdx] = useState(0);
+  const [metricIdx, setMetricIdx] = useState(2);
+  const currentMetricLabel = METRICS.find((m) => m.value === metricIdx)?.label ?? "Tokens";
   const [syncSeq, setSyncSeq] = useState(0);
   const [chartState, setChartState] = useState<{ data: Analytics | null; key: string }>({
     data: null,
     key: "",
   });
   const data = chartState.data;
-  const [errorBody, setErrorBody] = useState("");
+  const [errorDetail, setErrorDetail] = useState<{
+    status: number;
+    sub: string;
+    requestBody: string;
+    errorBody: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -306,13 +317,11 @@ export default function AnalyticsPage() {
   const [colWidths, setColWidths] = useState<Record<string, number>>({
     time: 112,
     agent: 104,
-    sub: 92,
+    sub: 124,
     model: 140,
     effort: 110,
-    cost: 70,
     io: 110,
     cache: 118,
-    status: 88,
     speed: 84,
     ttft: 58,
     session: 180,
@@ -336,7 +345,35 @@ export default function AnalyticsPage() {
       ellipsis: true,
       render: (v: string) => agentIndex.get(v?.toLowerCase())?.name ?? v,
     },
-    { key: "sub", title: "订阅", dataIndex: "sub", ellipsis: true },
+    {
+      key: "sub",
+      title: "订阅",
+      dataIndex: "sub",
+      ellipsis: true,
+      render: (v: string, r: UsageLog) => {
+        if (r.status === 200) return v;
+        return (
+          <Flex align="center" gap={6} style={{ minWidth: 0 }}>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v}</span>
+            <Tag
+              color={r.status >= 500 ? "error" : "warning"}
+              variant="solid"
+              style={{ marginInlineEnd: 0, cursor: "pointer", flexShrink: 0 }}
+              onClick={() =>
+                setErrorDetail({
+                  status: r.status,
+                  sub: v,
+                  requestBody: r.requestBody || "（无记录）",
+                  errorBody: r.errorBody || "（无内容）",
+                })
+              }
+            >
+              {r.status}
+            </Tag>
+          </Flex>
+        );
+      },
+    },
     { key: "model", title: "模型", dataIndex: "model", ellipsis: true },
     {
       key: "effort",
@@ -348,7 +385,6 @@ export default function AnalyticsPage() {
         return effort || <Text type="secondary">—</Text>;
       },
     },
-    { key: "cost", title: "成本", dataIndex: "cost", align: "right" as const },
     {
       key: "io",
       title: "输入/输出",
@@ -362,21 +398,6 @@ export default function AnalyticsPage() {
       align: "right" as const,
       ellipsis: true,
       render: (_: unknown, r: UsageLog) => <Text type="success">{formatCompactNumber(r.cache)} ({r.cachePct})</Text>,
-    },
-    {
-      key: "status",
-      title: "状态",
-      dataIndex: "status",
-      align: "right" as const,
-      render: (v: number, r: UsageLog) => {
-        return v >= 400 ? (
-          <Button type="link" size="small" danger onClick={() => setErrorBody(r.errorBody || "（无内容）")}>
-            HTTP {v}
-          </Button>
-        ) : (
-          <Text type="success">HTTP {v}</Text>
-        );
-      },
     },
     {
       key: "speed",
@@ -478,10 +499,10 @@ export default function AnalyticsPage() {
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="总成本"
-              value={costStat.value}
-              formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix, countUpDuration)}
-              suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
+              title="真实消耗 Tokens"
+              value={tokenStat.value}
+              formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix, countUpDuration)}
+              valueStyle={{ color: "#1677ff" }}
             />
           </SurfaceCard>
         </Col>
@@ -497,19 +518,19 @@ export default function AnalyticsPage() {
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="真实消耗 Tokens"
-              value={tokenStat.value}
-              formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix, countUpDuration)}
-              valueStyle={{ color: "#1677ff" }}
+              title="平均缓存命中率"
+              value={cacheStat.value}
+              formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix, countUpDuration)}
             />
           </SurfaceCard>
         </Col>
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="平均缓存命中率"
-              value={cacheStat.value}
-              formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix, countUpDuration)}
+              title="总成本"
+              value={costStat.value}
+              formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix, countUpDuration)}
+              suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
             />
           </SurfaceCard>
         </Col>
@@ -518,9 +539,13 @@ export default function AnalyticsPage() {
       <SurfaceCard
         key={chartState.key || "initial"}
         className="ui-fade-in"
-        title={`${METRICS[metricIdx]} · ${range === "today" ? "按小时" : "按天"}`}
+        title={`${currentMetricLabel} · ${range === "today" ? "按小时" : "按天"}`}
         extra={
-          <Segmented value={metricIdx} onChange={(v) => setMetricIdx(Number(v))} options={METRICS.map((m, i) => ({ label: m, value: i }))} />
+          <Segmented
+            value={metricIdx}
+            onChange={(v) => setMetricIdx(Number(v))}
+            options={METRICS.map((m) => ({ label: m.label, value: m.value }))}
+          />
         }
       >
         <div style={{ height: 168, minHeight: 168 }}>
@@ -568,7 +593,7 @@ export default function AnalyticsPage() {
               tooltip={{
                 items: [
                   (d: Analytics["bars"][number]) => ({
-                    name: METRICS[metricIdx],
+                    name: currentMetricLabel,
                     value: d.hasData ? d.value : "0",
                   }),
                 ],
@@ -641,10 +666,59 @@ export default function AnalyticsPage() {
         />
       </SurfaceCard>
 
-      <Modal open={!!errorBody} title="错误响应" onCancel={() => setErrorBody("")} footer={null} width={640}>
-        <pre style={{ margin: 0, fontFamily: "Menlo, monospace", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: "50vh", overflow: "auto" }}>
-          {errorBody}
-        </pre>
+      <Modal
+        open={!!errorDetail}
+        title={errorDetail ? `错误详情 · ${errorDetail.sub} (HTTP ${errorDetail.status})` : "错误详情"}
+        onCancel={() => setErrorDetail(null)}
+        footer={null}
+        width={720}
+      >
+        {errorDetail && (
+          <Flex vertical gap={12}>
+            <div>
+              <Text type="secondary" style={{ display: "block", marginBottom: 4, fontSize: 12 }}>
+                原始请求
+              </Text>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 10,
+                  borderRadius: 6,
+                  background: token.colorFillAlter,
+                  fontFamily: "Menlo, monospace",
+                  fontSize: 12,
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-all",
+                  maxHeight: "30vh",
+                  overflow: "auto",
+                }}
+              >
+                {errorDetail.requestBody}
+              </pre>
+            </div>
+            <div>
+              <Text type="secondary" style={{ display: "block", marginBottom: 4, fontSize: 12 }}>
+                原始响应
+              </Text>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 10,
+                  borderRadius: 6,
+                  background: token.colorFillAlter,
+                  fontFamily: "Menlo, monospace",
+                  fontSize: 12,
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-all",
+                  maxHeight: "30vh",
+                  overflow: "auto",
+                }}
+              >
+                {errorDetail.errorBody}
+              </pre>
+            </div>
+          </Flex>
+        )}
       </Modal>
     </Flex>
   );

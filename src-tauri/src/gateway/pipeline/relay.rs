@@ -29,6 +29,7 @@ pub(super) struct Relay<'a> {
     pub needs_translation: bool,
     pub status: u16,
     pub start: Instant,
+    pub request_body: &'a [u8],
 }
 
 impl Relay<'_> {
@@ -200,6 +201,11 @@ impl Relay<'_> {
             effective_chunks,
             has_reasoning_stream,
             log_err_body,
+            if log_is_err {
+                super::usage::format_body(self.request_body)
+            } else {
+                String::new()
+            },
         );
     }
 
@@ -293,6 +299,11 @@ impl Relay<'_> {
             chunk_count,
             has_reasoning_stream,
             log_err_body,
+            if log_is_err {
+                super::usage::format_body(self.request_body)
+            } else {
+                String::new()
+            },
         );
     }
 
@@ -334,7 +345,12 @@ impl Relay<'_> {
 
         let total_ms = self.start.elapsed().as_millis() as i64;
         let error_body = if is_http_error {
-            super::usage::format_error_body(&bytes)
+            super::usage::format_body(&bytes)
+        } else {
+            String::new()
+        };
+        let request_body = if is_http_error {
+            super::usage::format_body(self.request_body)
         } else {
             String::new()
         };
@@ -355,6 +371,7 @@ impl Relay<'_> {
             0,
             false,
             error_body,
+            request_body,
         );
     }
 }

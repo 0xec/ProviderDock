@@ -35,7 +35,7 @@ impl Db {
             CREATE TABLE IF NOT EXISTS usage_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, agent TEXT, sub TEXT, model TEXT,
                 cost TEXT, input TEXT, output TEXT, cache TEXT, cache_pct TEXT, speed TEXT, ttft TEXT,
-                date TEXT, http_status INTEGER, error_body TEXT,
+                date TEXT, http_status INTEGER, error_body TEXT, request_body TEXT,
                 source TEXT NOT NULL DEFAULT 'gateway', ext_id TEXT, ts_ms INTEGER NOT NULL DEFAULT 0,
                 session_id TEXT, effort TEXT
             );
@@ -74,6 +74,7 @@ impl Db {
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
+        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN request_body TEXT", []);
         let _ = c.execute(
             "ALTER TABLE usage_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'gateway'",
             [],

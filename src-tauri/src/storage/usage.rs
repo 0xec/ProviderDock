@@ -6,7 +6,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 
 const USAGE_LOG_SELECT_COLS: &str =
-    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms, session_id, effort";
+    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms, session_id, effort, request_body";
 
 /// Usage stats only count traffic proxied by this app; direct-connect clients
 /// never reach the gateway and rows from the removed local-log importer are
@@ -152,8 +152,8 @@ impl Db {
             .filter(|s| !s.is_empty());
 
         self.conn.execute(
-            "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ext_id, ts_ms, session_id, effort)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            "INSERT INTO usage_logs (time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ext_id, ts_ms, session_id, effort, request_body)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             params![
                 time,
                 e["agent"].as_str().unwrap_or_default(),
@@ -174,6 +174,7 @@ impl Db {
                 ts_ms,
                 session_id,
                 effort,
+                e["requestBody"].as_str().unwrap_or_default(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -211,6 +212,7 @@ fn row_to_usage_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "tsMs": row.get::<_, Option<i64>>(16)?.unwrap_or(0),
         "sessionId": row.get::<_, Option<String>>(17)?.unwrap_or_default(),
         "effort": row.get::<_, Option<String>>(18)?.unwrap_or_default(),
+        "requestBody": row.get::<_, Option<String>>(19)?.unwrap_or_default(),
     }))
 }
 
