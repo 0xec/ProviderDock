@@ -201,6 +201,7 @@ pub async fn handle_request(
         needs_translation: prepared.needs_translation,
         status,
         start,
+        request_body: &prepared.out_body_bytes,
     };
 
     // 8. Relay the response: translated stream, passthrough stream, or buffered.
