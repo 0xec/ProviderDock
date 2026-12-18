@@ -309,6 +309,7 @@ export default function AnalyticsPage() {
     agent: 104,
     sub: 92,
     model: 140,
+    effort: 110,
     cost: 70,
     io: 110,
     cache: 118,
@@ -338,6 +339,16 @@ export default function AnalyticsPage() {
     },
     { key: "sub", title: "订阅", dataIndex: "sub", ellipsis: true },
     { key: "model", title: "模型", dataIndex: "model", ellipsis: true },
+    {
+      key: "effort",
+      title: "思考",
+      dataIndex: "effort",
+      ellipsis: true,
+      render: (v: string | undefined) => {
+        const effort = (v ?? "").trim();
+        return effort || <Text type="secondary">—</Text>;
+      },
+    },
     { key: "cost", title: "成本", dataIndex: "cost", align: "right" as const },
     {
       key: "io",

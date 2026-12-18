@@ -179,6 +179,8 @@ export type UsageLog = {
   tsMs?: number;
   /** 会话 ID：客户端显式提供或网关按请求体派生（`ses_` 前缀）。 */
   sessionId?: string;
+  /** 实际发往上游的思考档位（如 `high`、`medium`、`high(16384tok)` 等）。 */
+  effort?: string;
 };
 
 export const FLOAT_EFFECTS = {

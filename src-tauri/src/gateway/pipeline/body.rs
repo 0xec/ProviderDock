@@ -18,6 +18,7 @@ pub(super) struct PreparedUpstream {
     pub upstream_protocol: WireProtocol,
     pub needs_translation: bool,
     pub req_is_stream: bool,
+    pub thinking_effort: String,
 }
 
 /// Prepare the body sent upstream:
@@ -142,10 +143,9 @@ pub(super) async fn prepare(
 
     // Per-request "thinking effort in/out" line — a conversion can silently lose the effort
     // (Anthropic only takes `thinking.budget_tokens`).
-    effort_log::log_effort_round(
-        &effort_log::read_incoming(&req_json),
-        &effort_log::read_outgoing(&out_body),
-    );
+    let effort_in = effort_log::read_incoming(&req_json);
+    let effort_out = effort_log::read_outgoing(&out_body);
+    effort_log::log_effort_round(&effort_in, &effort_out);
 
     Ok(PreparedUpstream {
         out_body_bytes,
@@ -154,5 +154,47 @@ pub(super) async fn prepare(
         upstream_protocol,
         needs_translation,
         req_is_stream,
+        thinking_effort: format_usage_effort(
+            effort_in.level.as_deref(),
+            effort_out.level.as_deref(),
+        ),
     })
+}
+
+fn clean_effort_label(raw: Option<&str>) -> Option<&str> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.split('(').next().unwrap_or(s).trim())
+}
+
+fn format_usage_effort(in_level: Option<&str>, out_level: Option<&str>) -> String {
+    match (clean_effort_label(in_level), clean_effort_label(out_level)) {
+        (None, None) => String::new(),
+        (Some(a), Some(b)) if a == b => a.to_string(),
+        (Some(a), Some(b)) => format!("{a}->{b}"),
+        (None, Some(b)) => format!("none->{b}"),
+        (Some(a), None) => format!("{a}->off"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_usage_effort;
+
+    #[test]
+    fn formats_incoming_to_outgoing_effort_without_token_suffix() {
+        assert_eq!(format_usage_effort(None, None), "");
+        assert_eq!(
+            format_usage_effort(Some("high(16384tok)"), Some("high")),
+            "high"
+        );
+        assert_eq!(
+            format_usage_effort(Some("high(16384tok)"), Some("xhigh(32768tok)")),
+            "high->xhigh"
+        );
+        assert_eq!(format_usage_effort(None, Some("medium")), "none->medium");
+        assert_eq!(format_usage_effort(Some("high"), None), "high->off");
+    }
 }

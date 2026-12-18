@@ -32,19 +32,13 @@ pub(super) fn resolve_mapped_option(
     let binding_key = format!("{}::{}", sub.id, route.model_id);
     let tier_map = mappings.get(&binding_key)?;
 
-    let incoming = agent.incoming_tier_of(req, protocol);
-    let (tier_id, explicit_off) = match incoming {
-        IncomingThinking::Tier(t) => (t, false),
-        IncomingThinking::ExplicitOff => (String::from("off"), true),
-        IncomingThinking::Absent => (String::from("off"), false),
+    let tier_id = match agent.incoming_tier_of(req, protocol) {
+        IncomingThinking::Tier(t) => t,
+        IncomingThinking::ExplicitOff => String::from("off"),
+        // 入站请求未携带任何思考字段时，保持请求原样，不凭空注入思考参数。
+        IncomingThinking::Absent => return None,
     };
     let mapped = tier_map.get(&tier_id)?;
-
-    // Absent + off→none：保持请求原样，避免无故修改普通请求。
-    // ExplicitOff + off→none：仍返回 Some("none")，让协议层执行显式关闭。
-    if tier_id == "off" && mapped == "none" && !explicit_off {
-        return None;
-    }
     if mapped != "none"
         && !route
             .model_spec

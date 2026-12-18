@@ -194,6 +194,7 @@ pub async fn handle_request(
         model_id: &model_id,
         incoming_model: &incoming_model,
         session_id: &session_seed,
+        thinking_effort: &prepared.thinking_effort,
         provider: provider.as_ref(),
         incoming_protocol: prepared.incoming_protocol,
         upstream_protocol: prepared.upstream_protocol,
