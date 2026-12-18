@@ -1673,7 +1673,7 @@ async fn e2e_antigravity_thinking_mapping_absent_keeps_body_unchanged() {
         ..Default::default()
     };
     let mut tiers = std::collections::BTreeMap::new();
-    tiers.insert("off".into(), "none".into());
+    tiers.insert("off".into(), "low".into());
     tiers.insert("high".into(), "high".into());
     let mut mappings = std::collections::BTreeMap::new();
     mappings.insert("sub_glm::glm-5.4".into(), tiers);
@@ -1696,7 +1696,7 @@ async fn e2e_antigravity_thinking_mapping_absent_keeps_body_unchanged() {
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
-    // 未携带思考字段且 off 映射为 none：保持原样，不注入任何参数。
+    // 未携带思考字段时，即使 off 映射为 low，也保持原样，不注入任何参数。
     let body = json!({
         "model": "glm-5.4",
         "messages": [{"role": "user", "content": "hi"}],
@@ -1797,7 +1797,7 @@ async fn e2e_claude_desktop_anthropic_to_chat_mapping_survives_translation() {
         ..Default::default()
     };
     let mut tiers = std::collections::BTreeMap::new();
-    tiers.insert("off".into(), "none".into());
+    tiers.insert("off".into(), "low".into());
     tiers.insert("high".into(), "high".into());
     tiers.insert("xhigh".into(), "max".into());
     let mut mappings = std::collections::BTreeMap::new();

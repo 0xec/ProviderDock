@@ -37,7 +37,7 @@ impl Db {
                 cost TEXT, input TEXT, output TEXT, cache TEXT, cache_pct TEXT, speed TEXT, ttft TEXT,
                 date TEXT, http_status INTEGER, error_body TEXT,
                 source TEXT NOT NULL DEFAULT 'gateway', ext_id TEXT, ts_ms INTEGER NOT NULL DEFAULT 0,
-                session_id TEXT
+                session_id TEXT, effort TEXT
             );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
@@ -84,6 +84,7 @@ impl Db {
             [],
         );
         let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN session_id TEXT", []);
+        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN effort TEXT", []);
         let _ = c.execute(
             "ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0",
             [],
