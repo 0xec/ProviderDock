@@ -159,8 +159,8 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         .cloned()
         .unwrap_or_default();
 
+    let exposed_map = ctx.exposed_model_map();
     if plan.route_mode == "proxy" {
-        let exposed_map = ctx.exposed_model_map();
         let mut seen = HashSet::new();
         let mut models = Vec::with_capacity(ordered.len());
         for b in &ordered {
@@ -232,7 +232,10 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                         .iter()
                         .map(|b| {
                             let spec = ctx.find_spec(&sid, &b.model_id);
-                            let label = ctx.model_display_name(&sid, &b.model_id);
+                            let label = exposed_map
+                                .get(&(sid.clone(), b.model_id.clone()))
+                                .map(|v| v.display_name.as_str())
+                                .unwrap_or_else(|| ctx.model_display_name(&sid, &b.model_id));
                             model_spec_to_pi(&b.model_id, label, spec, None, sub_proto)
                         })
                         .collect()
@@ -777,7 +780,7 @@ mod tests {
 
         // Chat model: filtered input modalities, cost, compat.supportsReasoningEffort
         assert_eq!(models[0]["id"], "qwen3.8-27b");
-        assert_eq!(models[0]["name"], "Qwen 3.8");
+        assert_eq!(models[0]["name"], "Qwen 3.8 (OpenAI Compatible)");
         assert!(models[0].get("api").is_none());
         assert_eq!(models[0]["input"], json!(["text", "image"]));
         assert_eq!(models[0]["contextWindow"], 235_000);

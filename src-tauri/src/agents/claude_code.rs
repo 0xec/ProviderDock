@@ -135,12 +135,9 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
         }
         let sub = ctx.find_sub(&b.sub_id);
         let spec = ctx.find_spec(&b.sub_id, &b.model_id);
-        let shown = if plan.route_mode == "proxy" {
-            info.map(|v| v.display_name.as_str())
-                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
-        } else {
-            ctx.model_display_name(&b.sub_id, &b.model_id)
-        };
+        let shown = info
+            .map(|v| v.display_name.as_str())
+            .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
         let mut entry = json!({
             "model": exposed_id,
             "label": shown,

@@ -263,12 +263,9 @@ impl Agent for CodexAgent {
             } else {
                 b.model_id.as_str()
             };
-            let display_name = if plan.route_mode == "proxy" {
-                info.map(|v| v.display_name.as_str())
-                    .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id))
-            } else {
-                ctx.model_display_name(&b.sub_id, &b.model_id)
-            };
+            let display_name = info
+                .map(|v| v.display_name.as_str())
+                .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
             m["slug"] = json!(exposed_id);
             m["display_name"] = json!(display_name);
             m["description"] = json!(match sub {
