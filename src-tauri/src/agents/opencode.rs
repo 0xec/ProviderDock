@@ -223,8 +223,17 @@ impl Agent for OpenCodeAgent {
     fn extract_session_id(&self, headers: &[(String, String)], _body: &Value) -> Option<String> {
         headers
             .iter()
-            .find(|(k, _)| k == "x-opencode-session")
-            .or_else(|| headers.iter().find(|(k, _)| k == "x-session-id"))
+            .find(|(k, _)| k.eq_ignore_ascii_case("commandcode-session-id"))
+            .or_else(|| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+            })
+            .or_else(|| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("x-session-id"))
+            })
             .map(|(_, v)| v.trim().to_string())
             .filter(|v| !v.is_empty())
     }

@@ -408,6 +408,99 @@ fn opencode_vendor_headers_endpoint_and_cost_extraction() {
     assert_eq!(prov.extract_vendor_cost(&json!({"cost": 0.015})), Some(0.015));
 }
 
+#[test]
+fn command_upstream_request_injects_session_id_header() {
+    let prov = providers::registry().get("command").unwrap();
+    let sub = SubscriptionAccount {
+        id: "sub_cmd".into(),
+        provider_id: "command".into(),
+        name: "Command".into(),
+        endpoint: "https://api.commandcode.ai/provider/v1".into(),
+        api_key: "cmd_test".into(),
+        ..Default::default()
+    };
+
+    for (protocol, path, expected_url) in [
+        (
+            WireProtocol::OpenAiChat,
+            "/v1/chat/completions",
+            "https://api.commandcode.ai/provider/v1/chat/completions",
+        ),
+        (
+            WireProtocol::OpenAiResponses,
+            "/v1/responses",
+            "https://api.commandcode.ai/provider/v1/responses",
+        ),
+        (
+            WireProtocol::Anthropic,
+            "/v1/messages",
+            "https://api.commandcode.ai/provider/v1/messages",
+        ),
+    ] {
+        let req = prov.build_upstream_request(&UpstreamBuildCtx {
+            sub: &sub,
+            client_headers: &[],
+            session_id: "ses_cmd_123",
+            upstream_path: path,
+            body: b"{}",
+            upstream_protocol: protocol,
+        });
+        assert_eq!(req.url, expected_url);
+        assert!(req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "CommandCode-Session-Id" && v == "ses_cmd_123"));
+    }
+
+    // Empty session_id falls back to client_headers or a generated ses_* ID.
+    let from_header = prov.build_upstream_request(&UpstreamBuildCtx {
+        sub: &sub,
+        client_headers: &[("commandcode-session-id".into(), "client-ses-42".into())],
+        session_id: "",
+        upstream_path: "/v1/chat/completions",
+        body: b"{}",
+        upstream_protocol: WireProtocol::OpenAiChat,
+    });
+    assert!(from_header
+        .headers
+        .iter()
+        .any(|(k, v)| k == "CommandCode-Session-Id" && v == "client-ses-42"));
+
+    let generated = prov.build_upstream_request(&UpstreamBuildCtx {
+        sub: &sub,
+        client_headers: &[],
+        session_id: "   ",
+        upstream_path: "/v1/chat/completions",
+        body: b"{}",
+        upstream_protocol: WireProtocol::OpenAiChat,
+    });
+    let gen_val = generated
+        .headers
+        .iter()
+        .find(|(k, _)| k == "CommandCode-Session-Id")
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    assert!(gen_val.starts_with("ses_") && gen_val.len() <= 256);
+
+    // Overlong or non-ASCII session_id is normalized deterministically into <=256 printable ASCII.
+    let long_raw = "x".repeat(300);
+    let normalized = prov.build_upstream_request(&UpstreamBuildCtx {
+        sub: &sub,
+        client_headers: &[],
+        session_id: &long_raw,
+        upstream_path: "/v1/chat/completions",
+        body: b"{}",
+        upstream_protocol: WireProtocol::OpenAiChat,
+    });
+    let norm_val = normalized
+        .headers
+        .iter()
+        .find(|(k, _)| k == "CommandCode-Session-Id")
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    assert!(norm_val.len() <= 256 && norm_val.is_ascii());
+}
+
 
 // =========================================================================
 // 5. Live .env Quota Probe (Run manually via: cargo test -- --ignored --nocapture)

@@ -2,9 +2,26 @@ use crate::model::{ModelSpec, ProviderDescriptor, SubscriptionAccount, WireProto
 use crate::providers::quota_common::{
     js_num_or, parse_generic_quota, parse_reset_value, pct_clamp,
 };
-use crate::providers::{Provider, QuotaRequest};
+use crate::providers::{
+    default_build_upstream_request, Provider, QuotaRequest, UpstreamBuildCtx, UpstreamRequest,
+};
 use crate::quota::*;
 use serde_json::{json, Value};
+
+fn sanitize_command_session_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= 256 && trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Some(trimmed.to_string());
+    }
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(trimmed.as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    Some(format!("ses_{}", &hex[..20]))
+}
 
 pub struct CommandProvider;
 
@@ -79,6 +96,22 @@ impl Provider for CommandProvider {
             return ep.strip_suffix("/v1").unwrap_or(ep).to_string();
         }
         ep.to_string()
+    }
+
+    fn build_upstream_request(&self, ctx: &UpstreamBuildCtx<'_>) -> UpstreamRequest {
+        let base = self.resolve_endpoint(ctx.sub, ctx.upstream_protocol);
+        let mut req = default_build_upstream_request(&base, ctx);
+
+        let session = sanitize_command_session_id(ctx.session_id)
+            .or_else(|| {
+                ctx.client_headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("commandcode-session-id"))
+                    .and_then(|(_, v)| sanitize_command_session_id(v))
+            })
+            .unwrap_or_else(|| format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]));
+        req.headers.push(("CommandCode-Session-Id".into(), session));
+        req
     }
 
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
