@@ -276,7 +276,7 @@ fn strip_managed() -> Result<(), String> {
             }
         }
     }
-    atomic_write_private("qwen", SETTINGS, &cst_to_string_trailing_nl(&root))
+    atomic_replace_private(SETTINGS, &cst_to_string_trailing_nl(&root))
 }
 
 impl Agent for QwenAgent {

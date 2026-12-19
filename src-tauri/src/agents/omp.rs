@@ -335,6 +335,13 @@ impl Agent for OmpAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let plan = ctx.plan;
+        let mut keys = vec!["providerdock".to_string()];
+        for b in ctx.ordered() {
+            if !b.sub_id.is_empty() {
+                keys.push(b.sub_id.clone());
+            }
+        }
+        record_managed_provider_keys(&plan.agent_id, &keys);
         atomic_write(
             &plan.agent_id,
             "~/.omp/agent/models.yml",
@@ -348,7 +355,36 @@ impl Agent for OmpAgent {
 
     fn restore(&self) -> Result<(), String> {
         restore_backup_if_exists("omp_prompt", "~/.omp/agent/SYSTEM.md")?;
-        restore_backup("omp", "~/.omp/agent/models.yml")
+        let real = expand_home("~/.omp/agent/models.yml");
+        if backup_file_path("omp", &real).exists() {
+            let res = restore_backup("omp", "~/.omp/agent/models.yml");
+            if res.is_ok() {
+                clear_managed_provider_keys("omp");
+            }
+            return res;
+        }
+        if real.exists() {
+            let mut managed_keys: HashSet<String> =
+                read_managed_provider_keys("omp").into_iter().collect();
+            managed_keys.insert("providerdock".to_string());
+            if let Ok(text) = fs::read_to_string(&real) {
+                let providers = providers_mapping_from_text(&text, &managed_keys);
+                let out = if providers.is_empty() {
+                    "providers: {}\n".to_string()
+                } else {
+                    let doc = Document::new();
+                    doc.set("providers", providers);
+                    let mut s = doc.to_string();
+                    if !s.ends_with('\n') {
+                        s.push('\n');
+                    }
+                    s
+                };
+                atomic_replace(&real, &out)?;
+            }
+            clear_managed_provider_keys("omp");
+        }
+        Ok(())
     }
 
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {

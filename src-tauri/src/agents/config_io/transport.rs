@@ -77,6 +77,38 @@ pub fn parse_shell_args(input: &str) -> Vec<String> {
     args
 }
 
+pub fn join_shell_args(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|arg| {
+            let needs_quote = arg.is_empty()
+                || arg
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+            if !needs_quote {
+                return arg.clone();
+            }
+            let mut out = String::with_capacity(arg.len() + 2);
+            out.push('"');
+            let mut chars = arg.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => match chars.peek().copied() {
+                        Some('"') | Some('\\') => out.push_str("\\\\"),
+                        None => out.push_str("\\\\"),
+                        _ => out.push('\\'),
+                    },
+                    _ => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn is_remote_mcp_transport(transport: &str) -> bool {
     let lower = transport.trim().to_ascii_lowercase();
     lower.starts_with("http://")

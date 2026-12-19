@@ -360,7 +360,7 @@ fn strip_file() -> Result<(), String> {
     if !rendered.ends_with('\n') {
         rendered.push('\n');
     }
-    atomic_write_private("kimi", &template, &rendered)
+    atomic_replace_private(&template, &rendered)
 }
 
 impl Agent for KimiAgent {
@@ -435,6 +435,8 @@ impl Agent for KimiAgent {
     fn reset_to_factory_default(&self) -> Result<String, String> {
         remove_owned_mcp_entries("kimi_mcp", &mcp_template(), "mcpServers")?;
         self.restore()?;
+        // Also strip managed entries in case a legacy `.orig` backup was polluted.
+        strip_file()?;
         clear_agent_backups_in(&backups_dir(), &["kimi", "kimi_mcp"]);
         Ok("已重置 Kimi Code 的 ProviderDock 配置".into())
     }

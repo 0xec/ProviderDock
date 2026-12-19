@@ -86,7 +86,7 @@ fn profile_id() -> &'static str {
 /// 声明只是承诺，Desktop 会照此发请求，上游接不住 1M 请求就会在长对话中途失败；
 /// 不声明只是按 200K 提前压缩，代价小得多。上限挡掉填错或异常的值。
 const ONE_M_MIN_CTX_K: i32 = 900;
-const CTX_K_SANITY_CEILING: i32 = 1_500_000;
+const CTX_K_SANITY_CEILING: i32 = 2_000;
 
 fn ctx_declares_1m(ctx_k: Option<i32>) -> bool {
     match ctx_k {
