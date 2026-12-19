@@ -127,13 +127,20 @@ function WidgetBody({ dark }: { dark: boolean }) {
       })
       .catch(() => {});
     // Also listen for float-widget-changed to sync visibility
+    let unlistenFloatWidget: (() => void) | undefined;
     listen("float-widget-changed", () => {
       if (!disposed) reload();
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenFloatWidget = fn;
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
       window.removeEventListener(WIDGET_MODE_EVENT, apply);
       unlisten?.();
+      unlistenFloatWidget?.();
     };
   }, [snap?.settings.winWidgetMode, reload]);
 
@@ -144,7 +151,9 @@ function WidgetBody({ dark }: { dark: boolean }) {
     [snap?.settings.widgetSubSelected]
   );
   const visibleSubs = useMemo(() => {
-    const filtered = allSubs.filter((s) => s.showInFloating !== false && !excludedSubs.has(s.id));
+    const filtered = allSubs.filter(
+      (s) => s.showInFloating !== false && s.quotaMode !== "none" && !excludedSubs.has(s.id)
+    );
     if (widgetSubOrder.length === 0) return filtered;
     const orderMap = new Map(widgetSubOrder.map((id, i) => [id, i]));
     return [...filtered].sort(
@@ -168,10 +177,14 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const show = (p: number) => (remaining ? p : 100 - p);
 
   const latestRefresh = useMemo(() => {
+    let best = "";
     for (const s of subs) {
-      if (s.lastQuotaRefreshText) return s.lastQuotaRefreshText;
+      const text = s.lastQuotaRefreshText?.trim();
+      if (text && text > best) {
+        best = text;
+      }
     }
-    return "尚未刷新";
+    return best || "尚未刷新";
   }, [subs]);
 
   const refreshAll = async () => {

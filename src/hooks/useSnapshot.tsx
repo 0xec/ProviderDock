@@ -151,9 +151,15 @@ export function useSnapshotState({
       })
       .catch(() => {});
     // Listen for float widget changes to update settings UI
+    let unlistenFloatWidget: (() => void) | undefined;
     listen("float-widget-changed", () => {
-      reload();
+      if (!disposed) reload();
     })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenFloatWidget = fn;
+      })
+      .catch(() => {});
     // Listen for cloud sync updates to refresh snapshot in UI
     let unlistenCloudSync: (() => void) | undefined;
     listen("cloud-sync-updated", () => {
@@ -169,6 +175,7 @@ export function useSnapshotState({
       window.clearInterval(t);
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       unlisten?.();
+      unlistenFloatWidget?.();
       unlistenCloudSync?.();
     };
   }, [reload]);
