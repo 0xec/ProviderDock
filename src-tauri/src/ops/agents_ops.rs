@@ -72,16 +72,17 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
         return Ok(String::new());
     }
     plan.route_mode = mode.to_string();
-    save_plan(app, &plan);
     let label = if mode == "proxy" {
         "本地路由"
     } else {
         "直写配置"
     };
     if plan.enabled {
-        let _ = setup_copy(app, agent_id, &plan);
+        setup_copy(app, agent_id, &plan)?;
+        save_plan(app, &plan);
         Ok(format!("✓ 已切换为「{}」模式并写入配置", label))
     } else {
+        save_plan(app, &plan);
         Ok(format!(
             "✓ 已切换为「{}」模式（启用 Agent 后写入配置）",
             label

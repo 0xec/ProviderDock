@@ -69,7 +69,17 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                     raw_target
                 };
                 if target.exists() && target.is_dir() {
-                    if !central_path.exists() && !copy_dir_recursive(&target, &central_path) {
+                    if central_path.exists() {
+                        crate::logger::warn(
+                            "providerdock.skills",
+                            &format!(
+                                "跳过迁移 {}：中央目录已存在同名 Skill，保留本地符号链接",
+                                dir_name
+                            ),
+                        );
+                        continue;
+                    }
+                    if !copy_dir_recursive(&target, &central_path) {
                         let _ = std::fs::remove_dir_all(&central_path);
                         continue;
                     }

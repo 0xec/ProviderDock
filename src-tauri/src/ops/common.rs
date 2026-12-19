@@ -18,8 +18,21 @@ pub fn gateway_port(app: &AppState) -> u16 {
 /// Persist an agent plan to disk and refresh the in-memory router state without notifying cloud sync.
 /// Used for device-local enable/disable switches that are excluded from cloud sync.
 pub fn save_plan_local(app: &AppState, plan: &crate::model::AgentConfigPlan) {
-    if let Ok(db) = app.db.lock() {
-        let _ = db.save_agent_plan(plan);
+    match app.db.lock() {
+        Ok(db) => {
+            if let Err(e) = db.save_agent_plan(plan) {
+                crate::logger::warn(
+                    "providerdock.storage",
+                    &format!("保存 Agent 方案 {} 失败: {}", plan.agent_id, e),
+                );
+            }
+        }
+        Err(_) => {
+            crate::logger::warn(
+                "providerdock.storage",
+                &format!("保存 Agent 方案 {} 失败: 数据库锁异常", plan.agent_id),
+            );
+        }
     }
     app.replace_plan(plan.clone());
 }
@@ -32,8 +45,21 @@ pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
 
 /// Persist a subscription to disk and refresh the in-memory router state.
 pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
-    if let Ok(db) = app.db.lock() {
-        let _ = db.save_subscription(sub);
+    match app.db.lock() {
+        Ok(db) => {
+            if let Err(e) = db.save_subscription(sub) {
+                crate::logger::warn(
+                    "providerdock.storage",
+                    &format!("保存订阅 {} 失败: {}", sub.id, e),
+                );
+            }
+        }
+        Err(_) => {
+            crate::logger::warn(
+                "providerdock.storage",
+                &format!("保存订阅 {} 失败: 数据库锁异常", sub.id),
+            );
+        }
     }
     let _ = app.with_routing_mut(|subs, _| {
         if let Some(s) = subs.iter_mut().find(|s| s.id == sub.id) {

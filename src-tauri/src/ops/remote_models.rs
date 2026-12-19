@@ -6,26 +6,34 @@ use crate::providers;
 use serde_json::Value;
 
 pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelSpec>, String> {
+    let proto = crate::agents::protocol_for_sub(Some(sub));
     let base = providers::registry()
         .get(&sub.provider_id)
-        .map(|p| p.resolve_endpoint(sub, WireProtocol::OpenAiChat))
+        .map(|p| p.resolve_endpoint(sub, proto))
         .unwrap_or_else(|| sub.endpoint.trim().trim_end_matches('/').to_string());
     if base.is_empty() || sub.api_key.trim().is_empty() {
         return Err("请先配置 Endpoint 与 API Key".into());
     }
-    let url = format!("{}/models", base.trim_end_matches('/'));
+    let trimmed_base = base.trim_end_matches('/');
+    let url = if proto == WireProtocol::Anthropic && !trimmed_base.ends_with("/v1") {
+        format!("{trimmed_base}/v1/models")
+    } else {
+        format!("{trimmed_base}/models")
+    };
     let client = reqwest::Client::new();
-    let resp = client
+    let stripped_key = providers::strip_bearer(&sub.api_key);
+    let mut req = client
         .get(&url)
         .header("Accept", "application/json")
-        .header(
-            "Authorization",
-            format!("Bearer {}", providers::strip_bearer(&sub.api_key)),
-        )
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+        .timeout(std::time::Duration::from_secs(15));
+    if proto == WireProtocol::Anthropic {
+        req = req
+            .header("x-api-key", stripped_key)
+            .header("anthropic-version", "2023-06-01");
+    } else {
+        req = req.header("Authorization", format!("Bearer {stripped_key}"));
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -48,7 +56,7 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
 }
 
 fn to_k_limit(raw: i64) -> i32 {
-    (if raw >= 1024 { raw / 1000 } else { raw }).max(1) as i32
+    (raw / 1000).max(1) as i32
 }
 
 fn first_positive_i64(candidates: &[Option<&Value>]) -> Option<i64> {
@@ -68,7 +76,7 @@ pub(crate) fn parse_remote_model_spec(item: &Value) -> Option<ModelSpec> {
         return None;
     }
     if let Some(kind) = item.get("type").and_then(|v| v.as_str()) {
-        if !kind.eq_ignore_ascii_case("chat") {
+        if !kind.eq_ignore_ascii_case("chat") && !kind.eq_ignore_ascii_case("model") {
             return None;
         }
     }
