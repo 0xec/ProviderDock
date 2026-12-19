@@ -14,21 +14,33 @@ body,
   box-sizing: border-box;
 }
 
-/* Ant Design does not tokenise native scrollbars; keep a thin, subtle thumb
-   that works cleanly on both light and dark surfaces. */
+/* Ant Design does not tokenise native scrollbars. Vertical scrollbars are
+   5px wide; horizontal scrollbars keep their 6px height. Each scrolling
+   element owns its visibility state: scrollbarAutoHide.ts marks only the
+   element that emitted the scroll event and clears that mark 800ms after its
+   last scroll. Every element gets a transparent default so an active parent
+   cannot leak visibility into nested scrollers through custom-property
+   inheritance. There is deliberately no :hover state. */
+:root,
+* {
+  --ui-scrollbar-thumb: transparent;
+}
+[data-ui-scrolling] {
+  --ui-scrollbar-thumb: rgba(128, 128, 128, 0.35);
+}
 ::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.35);
+  background: var(--ui-scrollbar-thumb);
   border-radius: 3px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.55);
+[data-ui-scrolling]::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.35);
 }
 
 /* Ant Design paints Table with an opaque container fill that has no component
