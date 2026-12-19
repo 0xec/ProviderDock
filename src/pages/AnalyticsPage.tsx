@@ -303,6 +303,7 @@ export default function AnalyticsPage() {
       onOk: async () => {
         const msg = await api.clearLogs();
         if (msg) toast(msg);
+        setPage(1);
         setSyncSeq((s) => s + 1);
         await reload();
       },

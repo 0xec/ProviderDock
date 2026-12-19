@@ -215,6 +215,13 @@ export function useThemeSettings() {
         else unlisten = fn;
       })
       .catch(() => {});
+    let unlistenBackend: (() => void) | undefined;
+    listen("theme-changed", onTheme)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenBackend = fn;
+      })
+      .catch(() => {});
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onMq = () => {
       setDarkPref(mq.matches);
@@ -225,6 +232,7 @@ export function useThemeSettings() {
       disposed = true;
       window.removeEventListener(THEME_EVENT, onTheme);
       unlisten?.();
+      unlistenBackend?.();
       mq.removeEventListener?.("change", onMq);
     };
   }, [refresh]);

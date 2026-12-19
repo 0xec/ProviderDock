@@ -116,36 +116,67 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     setError("");
   }, [agent.id, savedEnvKey]);
 
+  const pendingEnvRef = useRef<{
+    agentId: string;
+    rows: EnvRow[];
+    savedEnvKey: string;
+  } | null>(null);
+
+  const flushEnv = (
+    targetAgentId: string,
+    targetRows: EnvRow[],
+    targetSavedKey: string,
+    reportError: boolean
+  ) => {
+    const env: Record<string, string> = {};
+    for (const row of targetRows) {
+      const key = row.key.trim();
+      if (!key && !row.value) continue;
+      if (!key) {
+        if (reportError) setError("ENV 名称不能为空");
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(env, key)) {
+        if (reportError) setError(`ENV 名称重复：${key}`);
+        return;
+      }
+      env[key] = row.value;
+    }
+    const nextEnvKey = JSON.stringify(
+      Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
+    );
+    if (nextEnvKey === lastSavedKeyRef.current || nextEnvKey === targetSavedKey) return;
+    lastSavedKeyRef.current = nextEnvKey;
+    if (reportError) setError("");
+    run(() => api.saveAgentEnv(targetAgentId, env));
+  };
+
   useEffect(() => {
     if (skipAutoSave.current) {
       skipAutoSave.current = false;
+      pendingEnvRef.current = null;
       return;
     }
+    pendingEnvRef.current = { agentId: agent.id, rows, savedEnvKey };
     const timer = window.setTimeout(() => {
-      const env: Record<string, string> = {};
-      for (const row of rows) {
-        const key = row.key.trim();
-        if (!key && !row.value) continue;
-        if (!key) {
-          setError("ENV 名称不能为空");
-          return;
-        }
-        if (Object.prototype.hasOwnProperty.call(env, key)) {
-          setError(`ENV 名称重复：${key}`);
-          return;
-        }
-        env[key] = row.value;
-      }
-      const nextEnvKey = JSON.stringify(
-        Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
-      );
-      if (nextEnvKey === savedEnvKey) return;
-      lastSavedKeyRef.current = nextEnvKey;
-      setError("");
-      run(() => api.saveAgentEnv(agent.id, env));
+      pendingEnvRef.current = null;
+      flushEnv(agent.id, rows, savedEnvKey, true);
     }, 500);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, agent.id, savedEnvKey, run]);
+
+  useEffect(() => {
+    const currentId = agent.id;
+    return () => {
+      const pending = pendingEnvRef.current;
+      if (pending && pending.agentId === currentId) {
+        pendingEnvRef.current = null;
+        flushEnv(pending.agentId, pending.rows, pending.savedEnvKey, false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id]);
 
   const updateRow = (index: number, patch: Partial<EnvRow>) => {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -299,9 +330,12 @@ export default function AgentsPage({
   const boundFor = (subId: string) =>
     agent?.bindings.filter((b) => b.subId === subId).map((b) => b.modelId) ?? [];
 
+  const previewSeqRef = useRef(0);
   const openPreview = async () => {
     if (!agent) return;
+    const seq = ++previewSeqRef.current;
     const targetId = agent.id;
+    const targetPath = agent.configPath;
     setPreviewTab("generated");
     setPreviewLoading(true);
     setShowPreview(true);
@@ -310,17 +344,21 @@ export default function AgentsPage({
         api.readAgentConfigFile(targetId),
         api.previewAgentConfig(targetId),
       ]);
+      if (seq !== previewSeqRef.current) return;
       setCurrentConfig(cur);
       setGeneratedPreview(gen);
     } catch (e: unknown) {
+      if (seq !== previewSeqRef.current) return;
       setCurrentConfig({
-        path: agent.configPath,
+        path: targetPath,
         exists: false,
         content: "",
       });
       setGeneratedPreview(e instanceof Error ? e.message : String(e));
     } finally {
-      setPreviewLoading(false);
+      if (seq === previewSeqRef.current) {
+        setPreviewLoading(false);
+      }
     }
   };
 

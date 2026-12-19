@@ -195,6 +195,9 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                           dragCleanup.current = null;
                           if (active) {
                             suppressClickRef.current = true;
+                            window.setTimeout(() => {
+                              suppressClickRef.current = false;
+                            }, 0);
                             const from = dragFrom.current;
                             const to = dragOver.current;
                             setDraggingIdx(-1);
@@ -1165,6 +1168,11 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
   const [name, setName] = useState(model.displayName || model.id);
   const [saving, setSaving] = useState(false);
   const nameInputRef = useRef<InputRef>(null);
+  const baselineRef = useRef({
+    displayName: model.displayName || model.id,
+    modalities: new Set(model.inputModalities),
+    reasoning: new Set(model.reasoningLevels),
+  });
 
   // 打开时聚焦显示名称输入框并全选内容，方便直接改名。
   useEffect(() => {
@@ -1186,26 +1194,32 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
     setSaving(true);
     try {
       const trimmedName = name.trim();
+      const base = baselineRef.current;
       let msg = await api.updateModelLimits(sub.id, model.id, finalCtx, finalOut);
       // 显示名称变化时同步保存（留空恢复为模型 ID）。
-      if (trimmedName !== (model.displayName || model.id)) {
+      if (trimmedName !== base.displayName) {
         msg = (await api.updateModelDisplayName(sub.id, model.id, trimmedName)) || msg;
+        base.displayName = trimmedName;
       }
       // Apply modality additions BEFORE removals so backend's "keep at least 1 modality" guard never blocks replacements.
       const allMods = ["text", "image", "audio", "pdf", "video"];
       for (const md of allMods) {
-        if (!model.inputModalities.includes(md) && modalities.includes(md)) {
+        if (!base.modalities.has(md) && modalities.includes(md)) {
           msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
+          base.modalities.add(md);
         }
       }
       for (const md of allMods) {
-        if (model.inputModalities.includes(md) && !modalities.includes(md)) {
+        if (base.modalities.has(md) && !modalities.includes(md)) {
           msg = (await api.toggleModelModality(sub.id, model.id, md)) || msg;
+          base.modalities.delete(md);
         }
       }
       for (const lv of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
-        if (model.reasoningLevels.includes(lv) !== reasoning.includes(lv)) {
+        if (base.reasoning.has(lv) !== reasoning.includes(lv)) {
           msg = (await api.toggleModelReasoning(sub.id, model.id, lv)) || msg;
+          if (reasoning.includes(lv)) base.reasoning.add(lv);
+          else base.reasoning.delete(lv);
         }
       }
       onDone(msg || "已保存参数");

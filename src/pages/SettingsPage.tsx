@@ -121,6 +121,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     }
   }, [settings.gatewayPort]);
 
+  useEffect(() => {
+    if (settings.floatOpacity !== undefined) {
+      setFloatOpacity(settings.floatOpacity);
+    }
+  }, [settings.floatOpacity]);
+
   // Drag-and-drop reorder state for widget subscription order (mirrors AgentsPage).
   const [draggingIdx, setDraggingIdx] = useState(-1);
   const [dragOverIdx, setDragOverIdx] = useState(-1);
@@ -138,18 +144,34 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   }, [settings.widgetSubOrder]);
 
   // 小组件订阅勾选状态：widgetSubSelected 保存被取消勾选（排除）的 id 列表，空数组 = 全部选中
+  const [optimisticExcluded, setOptimisticExcluded] = useState<string[] | null>(null);
+  const pendingExcludedRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!pendingExcludedRef.current) {
+      setOptimisticExcluded(null);
+    }
+  }, [settings.widgetSubSelected]);
+
   const excludedSubs = useMemo(
-    () => new Set(settings.widgetSubSelected ?? []),
-    [settings.widgetSubSelected]
+    () => new Set(optimisticExcluded ?? settings.widgetSubSelected ?? []),
+    [optimisticExcluded, settings.widgetSubSelected]
   );
 
   const toggleWidgetSubSelected = async (id: string, checked: boolean) => {
-    const current = new Set(settings.widgetSubSelected ?? []);
+    const current = new Set(pendingExcludedRef.current ?? settings.widgetSubSelected ?? []);
     if (checked) current.delete(id);
     else current.add(id);
+    pendingExcludedRef.current = current;
     const nextIds = [...current];
+    setOptimisticExcluded(nextIds);
     const ok = await saveSetting("widgetSubSelected", JSON.stringify(nextIds));
-    if (!ok) return;
+    if (pendingExcludedRef.current === current) {
+      pendingExcludedRef.current = null;
+      if (!ok) {
+        setOptimisticExcluded(null);
+      }
+    }
   };
 
   const orderedWidgetSubs = useMemo(() => {
@@ -365,11 +387,15 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               />
             </SettingRow>
             <SettingRow label="当前状态" last>
-              <Text type={settings.gatewayAutoStart ? "success" : "secondary"}>
-                {settings.gatewayAutoStart
-                  ? `运行中 · 127.0.0.1:${settings.gatewayActivePort}`
-                  : "未启动"}
-              </Text>
+              {(() => {
+                const gatewayRunning = settings.gatewayRunning ?? settings.gatewayAutoStart;
+                const activePort = settings.gatewayActivePort ?? settings.gatewayPort;
+                return (
+                  <Text type={gatewayRunning ? "success" : "secondary"}>
+                    {gatewayRunning ? `运行中 · 127.0.0.1:${activePort}` : "未启动"}
+                  </Text>
+                );
+              })()}
             </SettingRow>
           </>
         );
