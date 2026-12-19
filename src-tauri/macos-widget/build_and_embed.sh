@@ -18,12 +18,14 @@ fi
 
 echo "Building QuotaWidgetExtension..."
 xcodebuild \
+  -quiet \
   -project "$SCRIPT_DIR/QuotaWidget.xcodeproj" \
   -target QuotaWidgetExtension \
   -configuration Release \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGNING_ALLOWED=YES \
+  CODE_SIGNING_ALLOWED=NO \
+  DEBUG_INFORMATION_FORMAT=dwarf \
   build \
   SYMROOT="$SCRIPT_DIR/build"
 
