@@ -167,7 +167,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "lockAuxiliaryModel": plan.lock_auxiliary_model,
             "thinkingTiers": agent.thinking_tiers(),
             "thinkingForwardMode": agent.thinking_forward_mode(),
-            "thinkingLevelMappings": plan.thinking_level_mappings,
+            "thinkingFallbackDirection": plan.thinking_fallback_direction,
             "env": plan.env,
             "bindings": bindings,
             "bindingCount": plan.bindings.len(),

@@ -36,12 +36,6 @@ import { BrandAvatar, Collapsible, CollapsibleSidebar, Pill, SurfaceCard } from 
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type AgentInfo, type Binding, type CurrentConfigView, type Subscription } from "../api";
 import { ThinkingLevelMapper } from "../components/ThinkingLevelMapper";
-import {
-  buildThinkingModels,
-  normalizeMappings,
-  serializeMappings,
-  type MappingItem,
-} from "../utils/thinkingMapping";
 
 const { Text, Title } = Typography;
 
@@ -82,62 +76,17 @@ function renderHighlightedText(
 
 type EnvRow = { key: string; value: string };
 
-/** 思考档位映射编辑区：保留即时编辑状态，并按顺序异步保存，避免刷新快照覆盖新操作。 */
-function AgentThinkingSection({ agent, subscriptions, onOpenPool }: {
-  agent: AgentInfo;
-  subscriptions: Subscription[];
-  onOpenPool: () => void;
-}) {
-  const { run, reload } = useSnapshot();
-  const source = useMemo(() => buildThinkingModels(agent, subscriptions), [agent.bindings, subscriptions]);
-  const snapshotMappings = useMemo(
-    () => normalizeMappings(agent.thinkingLevelMappings),
-    [agent.thinkingLevelMappings],
-  );
-  const [mappings, setMappings] = useState<MappingItem[]>(snapshotMappings);
-  const mappingsRef = useRef(mappings);
-  const saveQueue = useRef<Promise<void>>(Promise.resolve());
-  const pendingSaves = useRef(0);
-  const snapshotKey = JSON.stringify(snapshotMappings);
-  const lastSnapshotKey = useRef(snapshotKey);
-
-  useEffect(() => {
-    // 仅在后端快照确实变化且没有排队保存时同步编辑态，避免旧快照覆盖新操作。
-    if (snapshotKey !== lastSnapshotKey.current) {
-      lastSnapshotKey.current = snapshotKey;
-      if (pendingSaves.current === 0) {
-        mappingsRef.current = snapshotMappings;
-        setMappings(snapshotMappings);
-      }
-    }
-  }, [snapshotKey, snapshotMappings]);
-
-  const commit = (next: MappingItem[]) => {
-    mappingsRef.current = next;
-    setMappings(next);
-    const payload = serializeMappings(next);
-    pendingSaves.current += 1;
-    saveQueue.current = saveQueue.current.then(async () => {
-      try {
-        await run(() => api.setThinkingLevelMappings(agent.id, payload), {
-          refresh: false,
-        });
-        await reload();
-      } finally {
-        pendingSaves.current -= 1;
-      }
-    });
-  };
+/** 思考档位自动映射编辑区。 */
+function AgentThinkingSection({ agent }: { agent: AgentInfo }) {
+  const { run } = useSnapshot();
 
   return (
     <ThinkingLevelMapper
-      models={source.models}
-      hiddenNoThinkingCount={source.hiddenNoThinkingCount}
-      tiers={agent.thinkingTiers ?? []}
-      mappings={mappings}
+      direction={agent.thinkingFallbackDirection ?? "up"}
       routeMode={agent.routeMode === "proxy" ? "proxy" : "direct"}
-      onChange={commit}
-      onOpenPool={onOpenPool}
+      onDirectionChange={(direction) =>
+        run(() => api.setThinkingFallbackDirection(agent.id, direction))
+      }
     />
   );
 }
@@ -788,9 +737,7 @@ export default function AgentsPage({
                 {agent.supportsAuxiliaryModelLock && hasThinkingMapping && (
                   <Divider style={{ margin: "12px 0" }} />
                 )}
-                {hasThinkingMapping && (
-                  <AgentThinkingSection agent={agent} subscriptions={subscriptions} onOpenPool={onOpenPool} />
-                )}
+                {hasThinkingMapping && <AgentThinkingSection agent={agent} />}
               </SurfaceCard>
             )}
           </>

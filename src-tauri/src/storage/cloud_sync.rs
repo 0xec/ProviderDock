@@ -99,7 +99,7 @@ impl Db {
         {
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO agent_plans
-                 (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id, env_json, lock_auxiliary_model, thinking_level_mappings_json)
+                 (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id, env_json, lock_auxiliary_model, thinking_fallback_direction)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             )?;
             let mut seen_agents = std::collections::HashSet::new();
@@ -107,8 +107,7 @@ impl Db {
                 seen_agents.insert(p.agent_id.clone());
                 let bindings = serde_json::to_string(&p.bindings).unwrap_or_else(|_| "[]".into());
                 let env = serde_json::to_string(&p.env).unwrap_or_else(|_| "{}".into());
-                let mappings = serde_json::to_string(&p.thinking_level_mappings)
-                    .unwrap_or_else(|_| "{}".into());
+                let direction = p.thinking_fallback_direction.as_str();
                 let keep_enabled = local_enabled.get(&p.agent_id).copied().unwrap_or(false);
                 stmt.execute(params![
                     p.agent_id,
@@ -119,7 +118,7 @@ impl Db {
                     p.default_binding.model_id,
                     env,
                     if p.lock_auxiliary_model { 1 } else { 0 },
-                    mappings,
+                    direction,
                 ])?;
             }
             for ag in crate::agents::registry().all() {
@@ -135,7 +134,7 @@ impl Db {
                         "",
                         "{}",
                         0i64,
-                        "{}",
+                        "up",
                     ])?;
                 }
             }

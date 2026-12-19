@@ -86,7 +86,7 @@ fn claude_desktop_preview_emits_effort_and_behaves_as() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
     let ctx = agents::PlanCtx {
@@ -147,7 +147,7 @@ fn claude_desktop_preview_declares_1m_only_when_upstream_accepts_it() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let cd = agents::registry().get("claude-desktop").unwrap();
     let ctx = agents::PlanCtx {
@@ -257,7 +257,7 @@ fn grok_build_agent_extension() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
         id: "s1".into(),
@@ -439,7 +439,7 @@ url = "https://example.com/mcp"
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let subs = vec![SubscriptionAccount {
         id: "s1".into(),
@@ -507,7 +507,7 @@ fn pi_agent_extension() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let subs = vec![
         SubscriptionAccount {
@@ -870,7 +870,7 @@ fn opencode_model_capabilities_modalities_and_reasoning() {
         default_binding: AgentBinding { sub_id: "anth".into(), model_id: "claude-sonnet-4-6".into() },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let dir = std::env::temp_dir().join(format!("providerdock-oc-cap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -991,7 +991,7 @@ fn opencode_jsonc_preserves_comments_and_foreign_entries() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let ctx = agents::PlanCtx {
         plan: &plan,
@@ -1080,7 +1080,7 @@ fn omp_preview_and_storage_heal_mime_modalities_to_text_image() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let subs = vec![sub.clone()];
     let ctx = agents::PlanCtx {
@@ -1207,7 +1207,7 @@ fn omp_preview_allows_audio_and_replaces_managed_provider() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let subs = vec![sub];
     let ctx = agents::PlanCtx {
@@ -1304,7 +1304,7 @@ fn claude_code_renders_model_picker_and_avoids_anthropic_model_override() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let ctx = agents::PlanCtx {
         plan: &plan,
@@ -1418,7 +1418,7 @@ fn all_agents_preserve_exact_model_display_name() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
 
     // 1. OpenCode (proxy + direct)
@@ -1917,7 +1917,7 @@ fn all_registered_agents_classify_availability_probes_consistently() {
             default_binding: AgentBinding::default(),
             lock_auxiliary_model: true,
             env: Default::default(),
-            thinking_level_mappings: Default::default(),
+            thinking_fallback_direction: Default::default(),
         };
         let anth_cls = agent.classify_background_probe(
             &availability_probe,
@@ -2025,7 +2025,7 @@ fn proxy_mode_disambiguates_duplicate_model_ids_across_agents() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
 
     let reg = agents::registry();
@@ -2151,7 +2151,7 @@ fn claude_desktop_disambiguates_same_model_across_providers() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
 
     let cd = agents::registry().get("claude-desktop").unwrap();

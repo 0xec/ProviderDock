@@ -28,6 +28,7 @@ fn omp_model_value(
     label: &str,
     spec: Option<&ModelSpec>,
     per_model_api: &str,
+    effective_proto: WireProtocol,
 ) -> Mapping {
     let model = Mapping::new();
     model.set("id", model_id);
@@ -45,6 +46,7 @@ fn omp_model_value(
         }
         model.set("input", input_seq);
         let levels = normalize_reasoning_levels(&spec.reasoning_levels);
+        let has_none = levels.iter().any(|l| l.as_str() == "none");
         let efforts_seq = Sequence::new();
         for level in &levels {
             if level.as_str() != "none" {
@@ -57,9 +59,15 @@ fn omp_model_value(
             thinking.set("mode", "effort");
             thinking.set("efforts", efforts_seq);
             model.set("thinking", thinking);
-            let compat = Mapping::new();
-            compat.set("supportsReasoningEffort", true);
-            model.set("compat", compat);
+            if effective_proto == WireProtocol::OpenAiChat {
+                let compat = Mapping::new();
+                compat.set("supportsReasoningEffort", true);
+                compat.set("thinkingFormat", "openai");
+                if has_none {
+                    compat.set("reasoningDisableMode", "none-effort");
+                }
+                model.set("compat", compat);
+            }
         }
     }
     model
@@ -247,12 +255,17 @@ impl Agent for OmpAgent {
                 let label = info
                     .map(|v| v.display_name.as_str())
                     .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
-                let api = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
+                let effective_proto = if resolve_proto(sub) == WireProtocol::OpenAiResponses {
+                    WireProtocol::OpenAiResponses
+                } else {
+                    WireProtocol::OpenAiChat
+                };
+                let api = if effective_proto == WireProtocol::OpenAiResponses {
                     "openai-responses"
                 } else {
                     ""
                 };
-                models.push(omp_model_value(exposed_id, label, spec, api));
+                models.push(omp_model_value(exposed_id, label, spec, api, effective_proto));
             }
             providers.set(
                 "providerdock",
@@ -289,7 +302,7 @@ impl Agent for OmpAgent {
                                     .get(&(sid.clone(), b.model_id.clone()))
                                     .map(|v| v.display_name.as_str())
                                     .unwrap_or_else(|| ctx.model_display_name(&sid, &b.model_id));
-                                omp_model_value(&b.model_id, display_name, spec, "")
+                                omp_model_value(&b.model_id, display_name, spec, "", sub_proto)
                             })
                             .collect()
                     })
@@ -408,7 +421,13 @@ mod tests {
                 "openai-completions",
                 "http://127.0.0.1:18080/route/omp/v1",
                 "local-gateway-token",
-                vec![omp_model_value("demo-model", "Demo", None, "")],
+                vec![omp_model_value(
+                    "demo-model",
+                    "Demo",
+                    None,
+                    "",
+                    WireProtocol::OpenAiChat,
+                )],
             ),
         );
 
@@ -423,5 +442,39 @@ mod tests {
         let reparsed: Document = output.parse().expect("generated YAML must re-parse");
         let reparsed_providers = reparsed.get_mapping("providers").unwrap();
         assert!(reparsed_providers.contains_key("providerdock"));
+    }
+
+    #[test]
+    fn omp_model_sets_openai_thinking_format_for_chat_only() {
+        let spec = ModelSpec::new(
+            "Qwen-Next",
+            512,
+            128,
+            &["text", "image"],
+            &["none", "low", "high", "xhigh"],
+        );
+        let chat_model = omp_model_value(
+            "Qwen-Next",
+            "Qwen-Next (Funde)",
+            Some(&spec),
+            "",
+            WireProtocol::OpenAiChat,
+        );
+        let compat = chat_model.get_mapping("compat").expect("chat model needs compat");
+        assert_eq!(compat.get("supportsReasoningEffort").unwrap().to_bool(), Some(true));
+        assert_eq!(compat.get("thinkingFormat").unwrap().as_scalar().unwrap().as_string(), "openai");
+        assert_eq!(
+            compat.get("reasoningDisableMode").unwrap().as_scalar().unwrap().as_string(),
+            "none-effort"
+        );
+
+        let resp_model = omp_model_value(
+            "gpt-5",
+            "GPT-5",
+            Some(&spec),
+            "openai-responses",
+            WireProtocol::OpenAiResponses,
+        );
+        assert!(resp_model.get("compat").is_none());
     }
 }

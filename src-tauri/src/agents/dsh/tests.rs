@@ -100,7 +100,7 @@ fn sample_plan(route_mode: &str) -> AgentConfigPlan {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     }
 }
 
@@ -173,6 +173,16 @@ fn proxy_mode_splits_protocols_and_respects_pi_ai_schema() {
             .unwrap()
             .to_bool(),
         Some(true)
+    );
+    assert_eq!(
+        m0.get_mapping("compat")
+            .unwrap()
+            .get("thinkingFormat")
+            .unwrap()
+            .as_scalar()
+            .unwrap()
+            .as_string(),
+        "openai"
     );
     let m1 = chat_models.get(1).unwrap().as_mapping().unwrap().clone();
     assert!(m1.get("reasoningEfforts").is_none());

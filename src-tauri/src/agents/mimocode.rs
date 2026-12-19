@@ -295,7 +295,7 @@ mod tests {
             default_binding: default,
             lock_auxiliary_model: false,
             env: Default::default(),
-            thinking_level_mappings: Default::default(),
+            thinking_fallback_direction: Default::default(),
         }
     }
 

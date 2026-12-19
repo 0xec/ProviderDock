@@ -11,6 +11,7 @@ pub(crate) struct EffortReading {
 fn read_effort(body: &Value) -> EffortReading {
     if let Some(effort) = str_at(Some(body), &["output_config", "effort"])
         .or_else(|| str_at(Some(body), &["reasoning", "effort"]))
+        .or_else(|| str_at(Some(body), &["chat_template_kwargs", "reasoning_effort"]))
         .or_else(|| str_at(Some(body), &["reasoning_effort"]))
     {
         return EffortReading {
@@ -18,7 +19,16 @@ fn read_effort(body: &Value) -> EffortReading {
         };
     }
     let Some(thinking) = body.get("thinking") else {
-        return EffortReading { level: None };
+        let enable_thinking = body
+            .get("enable_thinking")
+            .and_then(|v| v.as_bool())
+            .or_else(|| {
+                body.pointer("/chat_template_kwargs/enable_thinking")
+                    .and_then(|v| v.as_bool())
+            });
+        return EffortReading {
+            level: (enable_thinking == Some(true)).then(|| "enabled".to_string()),
+        };
     };
     let budget_bucket = || {
         thinking
@@ -170,4 +180,34 @@ pub(crate) fn context_report(usage_in: i64, usage_out: i64, ctx_limit_k: i32) ->
         (used as f64 * 100.0 / limit as f64).min(100.0),
         (limit - used).max(0)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_openai_compatible_effort_dialects() {
+        assert_eq!(
+            read_incoming(&json!({"enable_thinking": true})).level.as_deref(),
+            Some("enabled")
+        );
+        assert_eq!(
+            read_incoming(&json!({"enable_thinking": false})).level,
+            None
+        );
+        assert_eq!(
+            read_outgoing(&json!({"chat_template_kwargs": {"enable_thinking": true}}))
+                .level
+                .as_deref(),
+            Some("enabled")
+        );
+        assert_eq!(
+            read_incoming(&json!({"chat_template_kwargs": {"reasoning_effort": "high"}}))
+                .level
+                .as_deref(),
+            Some("high")
+        );
+    }
 }

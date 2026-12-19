@@ -1,63 +1,76 @@
-//! 思考档位映射的运行时改写：从入站请求识别 harness 档位，查找该绑定的映射，
-//! 按就近原则落到模型实际声明的档位，再分别改写跨协议 canonical 与同协议透传体。
+//! 思考档位自动映射的运行时改写：从入站请求识别 harness 档位，按用户选择的缺失方向
+//!（向高一档 / 向低一档）落到模型实际声明的档位，再分别改写跨协议 canonical 与同协议透传体。
 //!
 //! 职责分层：
-//! - 识别/查找：本模块负责；
+//! - 识别/自动解析：本模块负责；
 //! - 协议编码：跨协议交给上游 codec，同协议走 `apply_passthrough_thinking_override`；
 //! - Anthropic 强约束：强制工具调用、max_tokens、采样参数统一在本模块处理。
 
-use crate::agents::config_io::nearest_reasoning_level;
+use crate::agents::config_io::resolve_reasoning_level;
 use crate::agents::{Agent, IncomingThinking, ThinkingForwardMode};
 use crate::gateway::router::RouteResolution;
 use crate::model::WireProtocol;
 use crate::protocol::ir::{CanonicalRequest, ReasoningConfig};
 use serde_json::{json, Value};
 
+/// 自动映射解析结果。
+pub(super) struct ResolvedThinking {
+    pub mapped: String,
+    pub fell_back: bool,
+}
+
 /// 为一次请求解析最终应使用的模型思考档位。
 ///
-/// 返回 `None` 表示无需改写（未配置映射、未命中档位、模型无档位等，保持原始请求）。
-/// 返回 `Some("none")` 表示显式关闭，Some(其它) 表示模型原生档位名。
+/// 返回 `None` 表示无需改写（后台探针、入站未带思考参数、模型未声明思考档位或无法识别）。
 pub(super) fn resolve_mapped_option(
     req: &Value,
     protocol: WireProtocol,
     agent: &dyn Agent,
     route: &RouteResolution,
-) -> Option<String> {
+) -> Option<ResolvedThinking> {
     // 仅代理模式的流量会进入网关；后台探针保持轻量，不注入高预算思考。
     if route.probe_redirected {
         return None;
     }
-    let mappings = route.thinking_mappings.as_ref()?;
-    let sub = route.sub.as_ref()?;
-    let binding_key = format!("{}::{}", sub.id, route.model_id);
-    let tier_map = mappings.get(&binding_key)?;
+    if route.model_spec.reasoning_levels.is_empty() {
+        return None;
+    }
 
-    let tier_id = match agent.incoming_tier_of(req, protocol) {
-        IncomingThinking::Tier(t) => t,
-        IncomingThinking::ExplicitOff => String::from("off"),
+    let incoming = match agent.incoming_tier_of(req, protocol) {
+        IncomingThinking::Tier(t) => {
+            if t.eq_ignore_ascii_case("off") {
+                String::from("none")
+            } else {
+                t
+            }
+        }
+        IncomingThinking::ExplicitOff => String::from("none"),
         // 入站请求未携带任何思考字段时，保持请求原样，不凭空注入思考参数。
         IncomingThinking::Absent => return None,
     };
-    let mapped = tier_map.get(&tier_id)?;
-    if mapped != "none"
-        && !route
-            .model_spec
-            .reasoning_levels
-            .iter()
-            .any(|l| l == mapped)
-    {
-        // 配置漂移：映射目标已被模型移除，按就近原则落到模型现存档位。
-        return nearest_reasoning_level(mapped, &route.model_spec.reasoning_levels)
-            .map(str::to_string);
+    let mapped = resolve_reasoning_level(
+        &incoming,
+        &route.model_spec.reasoning_levels,
+        route.thinking_fallback_direction,
+    )?;
+    let fell_back = mapped != incoming;
+    if fell_back {
+        crate::logger::info(
+            "providerdock.gateway",
+            &format!(
+                "思考档位自动映射: agent={} model={} {}->{} (dir={})",
+                route.agent_id,
+                route.model_id,
+                incoming,
+                mapped,
+                route.thinking_fallback_direction.as_str()
+            ),
+        );
     }
-    crate::logger::info(
-        "providerdock.gateway",
-        &format!(
-            "思考档位映射: agent={} binding={} tier={}->{}",
-            route.agent_id, binding_key, tier_id, mapped
-        ),
-    );
-    Some(mapped.clone())
+    Some(ResolvedThinking {
+        mapped: mapped.to_string(),
+        fell_back,
+    })
 }
 
 /// 跨协议路径：把映射结果写入 canonical IR，清空旧 budget，由目标 codec 按目标 effort 重算。
@@ -253,19 +266,104 @@ mod tests {
     }
 
     #[test]
-    fn nearest_level_is_conservative_and_deterministic() {
+    fn resolve_level_respects_direction_and_clamps() {
+        use crate::model::ThinkingFallbackDirection;
         let levels: Vec<String> = ["none", "low", "high", "max"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(nearest_reasoning_level("xhigh", &levels), Some("max")); // 等距取更高，避免 Extra 被降级到 High
-        assert_eq!(nearest_reasoning_level("medium", &levels), Some("high")); // 距离更近，取 High
-        assert_eq!(nearest_reasoning_level("low", &levels), Some("low"));
-        assert_eq!(nearest_reasoning_level("minimal", &levels), Some("low"));
+
+        // 精确命中不受方向影响
         assert_eq!(
-            nearest_reasoning_level("high", &["none".to_string()]),
+            resolve_reasoning_level("low", &levels, ThinkingFallbackDirection::Up),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_reasoning_level("high", &levels, ThinkingFallbackDirection::Down),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_reasoning_level("off", &levels, ThinkingFallbackDirection::Up),
             Some("none")
         );
-        assert_eq!(nearest_reasoning_level("high", &[]), None);
+
+        // 缺失时向高一档映射
+        assert_eq!(
+            resolve_reasoning_level("minimal", &levels, ThinkingFallbackDirection::Up),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_reasoning_level("medium", &levels, ThinkingFallbackDirection::Up),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_reasoning_level("xhigh", &levels, ThinkingFallbackDirection::Up),
+            Some("max")
+        );
+
+        // 缺失时向低一档映射
+        assert_eq!(
+            resolve_reasoning_level("minimal", &levels, ThinkingFallbackDirection::Down),
+            Some("none")
+        );
+        assert_eq!(
+            resolve_reasoning_level("medium", &levels, ThinkingFallbackDirection::Down),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_reasoning_level("xhigh", &levels, ThinkingFallbackDirection::Down),
+            Some("high")
+        );
+
+        // 边界钳制：高于最高档 / 低于最低档
+        let no_none_no_max: Vec<String> = ["low", "high"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            resolve_reasoning_level("max", &no_none_no_max, ThinkingFallbackDirection::Up),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_reasoning_level("off", &no_none_no_max, ThinkingFallbackDirection::Down),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_reasoning_level("off", &no_none_no_max, ThinkingFallbackDirection::Up),
+            Some("low")
+        );
+
+        // 未知档位与空清单
+        assert_eq!(
+            resolve_reasoning_level("unknown", &levels, ThinkingFallbackDirection::Up),
+            None
+        );
+        assert_eq!(
+            resolve_reasoning_level("high", &[], ThinkingFallbackDirection::Up),
+            None
+        );
+    }
+
+    #[test]
+    fn default_incoming_thinking_handles_chat_template_and_enable_thinking() {
+        use crate::agents::default_read_incoming_thinking;
+        assert_eq!(
+            default_read_incoming_thinking(
+                &json!({"chat_template_kwargs": {"reasoning_effort": "xhigh"}}),
+                WireProtocol::OpenAiChat,
+            ),
+            IncomingThinking::Tier("xhigh".into())
+        );
+        assert_eq!(
+            default_read_incoming_thinking(
+                &json!({"enable_thinking": false}),
+                WireProtocol::OpenAiChat,
+            ),
+            IncomingThinking::ExplicitOff
+        );
+        assert_eq!(
+            default_read_incoming_thinking(
+                &json!({"chat_template_kwargs": {"enable_thinking": false}}),
+                WireProtocol::OpenAiChat,
+            ),
+            IncomingThinking::ExplicitOff
+        );
     }
 }

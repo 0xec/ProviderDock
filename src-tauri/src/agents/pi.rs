@@ -140,7 +140,10 @@ fn model_spec_to_pi(
             );
         }
         if has_reasoning && effective_proto == WireProtocol::OpenAiChat {
-            obj.insert("compat".into(), json!({ "supportsReasoningEffort": true }));
+            obj.insert(
+                "compat".into(),
+                json!({ "supportsReasoningEffort": true, "thinkingFormat": "openai" }),
+            );
         }
     }
     Value::Object(obj)
@@ -736,7 +739,7 @@ mod tests {
             },
             lock_auxiliary_model: false,
             env: Default::default(),
-            thinking_level_mappings: Default::default(),
+            thinking_fallback_direction: Default::default(),
         }
     }
 
@@ -787,6 +790,7 @@ mod tests {
         assert_eq!(models[0]["maxTokens"], 10_000);
         assert_eq!(models[0]["cost"]["input"], 0.4);
         assert_eq!(models[0]["compat"]["supportsReasoningEffort"], true);
+        assert_eq!(models[0]["compat"]["thinkingFormat"], "openai");
 
         // Responses model: per-model api=openai-responses and NO compat
         assert_eq!(models[1]["id"], "gpt-5");

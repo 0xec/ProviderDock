@@ -230,7 +230,7 @@ mod tests {
             default_binding: crate::model::AgentBinding::default(),
             lock_auxiliary_model: true,
             env: Default::default(),
-            thinking_level_mappings: Default::default(),
+            thinking_fallback_direction: Default::default(),
         }
     }
 

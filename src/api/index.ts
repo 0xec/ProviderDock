@@ -89,11 +89,8 @@ export type ThinkingForwardMode =
   | "aliasInherited"
   | "passthroughIdentity";
 
-/** 持久化映射：bindingKey → tierId → 模型原生档位。 */
-export type ThinkingLevelMappings = Record<
-  BindingKey,
-  Record<string, CanonicalReasoningLevel>
->;
+/** 思考档位缺失时的自动映射方向：向高一档或向低一档。 */
+export type ThinkingFallbackDirection = "up" | "down";
 
 export type AgentInfo = {
   id: string;
@@ -108,7 +105,7 @@ export type AgentInfo = {
   lockAuxiliaryModel: boolean;
   thinkingTiers?: HarnessThinkingTier[];
   thinkingForwardMode?: ThinkingForwardMode;
-  thinkingLevelMappings?: ThinkingLevelMappings;
+  thinkingFallbackDirection?: ThinkingFallbackDirection;
   env: Record<string, string>;
   bindings: Binding[];
   bindingCount: number;
@@ -321,8 +318,8 @@ export const api = {
     invoke<string>("set_agent_route_mode", { agentId, mode }),
   setLockAuxiliaryModel: (agentId: string, enabled: boolean) =>
     invoke<string>("set_lock_auxiliary_model", { agentId, enabled }),
-  setThinkingLevelMappings: (agentId: string, mappings: ThinkingLevelMappings) =>
-    invoke<string>("set_thinking_level_mappings", { agentId, mappings }),
+  setThinkingFallbackDirection: (agentId: string, direction: ThinkingFallbackDirection) =>
+    invoke<string>("set_thinking_fallback_direction", { agentId, direction }),
   toggleModelBinding: (agentId: string, subId: string, modelId: string) =>
     invoke<string>("toggle_model_binding", { agentId, subId, modelId }),
   toggleAllModelsForSub: (agentId: string, subId: string) =>

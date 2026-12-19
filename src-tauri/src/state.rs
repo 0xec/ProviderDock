@@ -48,7 +48,7 @@ impl AppInner {
                     default_binding: AgentBinding::default(),
                     lock_auxiliary_model: false,
                     env: Default::default(),
-                    thinking_level_mappings: Default::default(),
+                    thinking_fallback_direction: Default::default(),
                 };
                 let _ = db.save_agent_plan(&plan);
                 plans.push(plan);
@@ -221,7 +221,7 @@ impl AppInner {
                     default_binding: AgentBinding::default(),
                     lock_auxiliary_model: false,
                     env: Default::default(),
-                    thinking_level_mappings: Default::default(),
+                    thinking_fallback_direction: Default::default(),
                 });
             }
         }

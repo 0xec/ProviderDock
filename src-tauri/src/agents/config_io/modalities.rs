@@ -66,32 +66,47 @@ pub(crate) fn reasoning_level_rank(level: &str) -> Option<usize> {
     OPENCODE_REASONING_EFFORTS.iter().position(|&k| k == level)
 }
 
-/// 在 `levels` 中按强度就近解析 `target`：优先精确命中；否则取强度距离最近的一档，
-/// 等距时取更高档，避免用户选了高档位却被静默降级（如 `[low, high, max]` 中的
-/// `xhigh` → `max`）。`none` 不作为落点（它是关闭语义，不是档位），除非 `levels`
-/// 里只剩 `none`。
-///
-/// 用于网关运行时映射改写与 harness 子类的配置投影，保证 UI 上选的任何档位
-/// 最终都落到模型实际声明（`ModelSpec.reasoningLevels`）的某一档上。
-pub(crate) fn nearest_reasoning_level<'a>(target: &str, levels: &'a [String]) -> Option<&'a str> {
-    if levels.is_empty() {
+/// 在 `levels` 中按 `direction` 自动解析 `target`：
+/// 1. 规范化 `"off"` → `"none"`；未知档位返回 `None`；
+/// 2. 若模型支持同名档位，直接精确命中；
+/// 3. 缺失时：
+///    - `Up`：取大于 `target_rank` 的最小档位；若高于模型最高档，则钳制到最高档；
+///    - `Down`：取小于 `target_rank` 的最大档位；若低于模型最低档，则钳制到最低档。
+pub(crate) fn resolve_reasoning_level<'a>(
+    target: &str,
+    levels: &'a [String],
+    direction: crate::model::ThinkingFallbackDirection,
+) -> Option<&'a str> {
+    let normalized = if target.eq_ignore_ascii_case("off") {
+        "none"
+    } else {
+        target
+    };
+    let target_rank = reasoning_level_rank(normalized)?;
+    let ranked: Vec<(usize, &'a str)> = levels
+        .iter()
+        .filter_map(|l| reasoning_level_rank(l).map(|rank| (rank, l.as_str())))
+        .collect();
+    if ranked.is_empty() {
         return None;
     }
-    let candidates: Vec<&String> = levels
-        .iter()
-        .filter(|l| l.as_str() != "none" && reasoning_level_rank(l).is_some())
-        .collect();
-    if candidates.is_empty() {
-        return levels.iter().find(|l| l.as_str() == "none").map(String::as_str);
+    if let Some((_, exact)) = ranked.iter().find(|(rank, _)| *rank == target_rank) {
+        return Some(*exact);
     }
-    let target_rank = reasoning_level_rank(target).unwrap_or(0);
-    candidates
-        .iter()
-        .min_by_key(|l| {
-            let rank = reasoning_level_rank(l).unwrap_or(0);
-            (rank.abs_diff(target_rank), std::cmp::Reverse(rank))
-        })
-        .map(|s| s.as_str())
+    match direction {
+        crate::model::ThinkingFallbackDirection::Up => ranked
+            .iter()
+            .filter(|(rank, _)| *rank > target_rank)
+            .min_by_key(|(rank, _)| *rank)
+            .or_else(|| ranked.iter().max_by_key(|(rank, _)| *rank))
+            .map(|(_, level)| *level),
+        crate::model::ThinkingFallbackDirection::Down => ranked
+            .iter()
+            .filter(|(rank, _)| *rank < target_rank)
+            .max_by_key(|(rank, _)| *rank)
+            .or_else(|| ranked.iter().min_by_key(|(rank, _)| *rank))
+            .map(|(_, level)| *level),
+    }
 }
 
 /// Convert a ModelSpec into OpenCode's model config entry (`Config.Model`).

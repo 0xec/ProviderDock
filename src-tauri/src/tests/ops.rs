@@ -14,7 +14,7 @@ fn model_edits_refresh_only_enabled_agent_configs() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(
         vec![],
@@ -48,7 +48,7 @@ fn agent_env_is_persisted_and_normalized() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     plan.env.insert("FOO".into(), "bar".into());
     let db = crate::storage::Db::open_in_memory().unwrap();
@@ -106,7 +106,7 @@ fn disabled_agent_allows_model_binding_edits_without_writing_config() {
         default_binding: AgentBinding::default(),
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
     let cfg_path = dir.join(".config/opencode/opencode.json");
@@ -190,7 +190,7 @@ fn mcp_selection_syncs_even_when_agent_disabled() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
     {
@@ -257,7 +257,7 @@ fn disabled_agent_route_mode_persists_and_applies_on_enable() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
     let cfg_path = dir.join(".config/opencode/opencode.json");
@@ -315,7 +315,7 @@ fn ops_reset_agent_to_default_disables_plan_and_reads_current_file() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
 
@@ -398,7 +398,7 @@ fn preview_agent_config_matches_written_file_with_mcp() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let codex_plan = AgentConfigPlan {
         agent_id: "codex".into(),
@@ -415,7 +415,7 @@ fn preview_agent_config_matches_written_file_with_mcp() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
 
     let app = crate::state::AppInner::new_in_memory(
@@ -714,7 +714,7 @@ fn lock_auxiliary_model_persists_across_restart_and_legacy_rows_default_off() {
 
 
 #[test]
-fn thinking_level_mappings_roundtrip_and_prune() {
+fn thinking_fallback_direction_roundtrip_and_validation() {
     let sub = SubscriptionAccount {
         id: "sub_glm".into(),
         name: "GLM".into(),
@@ -731,7 +731,7 @@ fn thinking_level_mappings_roundtrip_and_prune() {
         ..Default::default()
     };
     let plan = AgentConfigPlan {
-        agent_id: "antigravity".into(),
+        agent_id: "opencode".into(),
         enabled: false,
         route_mode: "proxy".into(),
         gateway_port: 18080,
@@ -745,61 +745,48 @@ fn thinking_level_mappings_roundtrip_and_prune() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: Default::default(),
+        thinking_fallback_direction: Default::default(),
     };
     let db = crate::storage::Db::open_in_memory().unwrap();
     db.save_agent_plan(&plan).unwrap();
     let loaded = db.load_agent_plans().unwrap();
-    assert!(loaded[0].thinking_level_mappings.is_empty());
+    assert_eq!(
+        loaded[0].thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Up
+    );
 
-    let mut mappings = std::collections::BTreeMap::new();
-    let mut tiers = std::collections::BTreeMap::new();
-    tiers.insert("low".into(), "low".into());
-    tiers.insert("xhigh".into(), "max".into());
-    mappings.insert("sub_glm::glm-5.4".into(), tiers);
     db.save_agent_plan(&AgentConfigPlan {
-        thinking_level_mappings: mappings.clone(),
+        thinking_fallback_direction: crate::model::ThinkingFallbackDirection::Down,
         ..plan.clone()
     })
     .unwrap();
     let loaded = db.load_agent_plans().unwrap();
-    assert_eq!(loaded[0].thinking_level_mappings, mappings);
+    assert_eq!(
+        loaded[0].thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Down
+    );
 
-    // 通过 AppInner 校验后保存:非法 tier/option/bindingKey 被静默过滤
     let app = crate::state::AppInner::new_in_memory(vec![sub], vec![plan]);
-    let mut bad = mappings.clone();
-    bad.get_mut("sub_glm::glm-5.4")
-        .unwrap()
-        .insert("bogus".into(), "low".into());
-    bad.get_mut("sub_glm::glm-5.4")
-        .unwrap()
-        .insert("high".into(), "bogus".into());
-    bad.insert("missing::model".into(), std::collections::BTreeMap::new());
-    assert!(crate::ops::agents_ops::set_thinking_level_mappings(&app, "antigravity", bad.clone()).is_err());
-    let app = crate::state::AppInner::new_in_memory(vec![SubscriptionAccount { id: "sub_glm".into(), name: "GLM".into(), provider_id: "custom".into(), endpoint: "https://example.com/v1".into(), api_key: "sk".into(), models: vec![ModelSpec::new("glm-5.4", 128, 16, &["text"], &["none", "low", "high", "max"])], ..Default::default() }], vec![AgentConfigPlan { agent_id: "opencode".into(), enabled: false, route_mode: "proxy".into(), gateway_port: 18080, bindings: vec![AgentBinding { sub_id: "sub_glm".into(), model_id: "glm-5.4".into() }], default_binding: AgentBinding { sub_id: "sub_glm".into(), model_id: "glm-5.4".into() }, lock_auxiliary_model: false, env: Default::default(), thinking_level_mappings: Default::default() }]);
-    crate::ops::agents_ops::set_thinking_level_mappings(&app, "opencode", bad).unwrap();
-    let saved = app.find_plan("opencode").unwrap();
-    assert_eq!(saved.thinking_level_mappings["sub_glm::glm-5.4"].len(), 2);
-    assert!(!saved.thinking_level_mappings.contains_key("missing::model"));
-
-    // 移除模型档位:指向被移除档位的映射被级联清理
-    assert!(crate::ops::agents_ops::prune_thinking_mappings_for_level(
-        &app, "sub_glm", "glm-5.4", "max"
-    ));
-    let pruned = app.find_plan("opencode").unwrap();
-    assert!(!pruned.thinking_level_mappings["sub_glm::glm-5.4"].contains_key("xhigh"));
+    assert!(crate::ops::agents_ops::set_thinking_fallback_direction(&app, "opencode", "down").is_ok());
+    assert_eq!(
+        app.find_plan("opencode").unwrap().thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Down
+    );
+    assert!(crate::ops::agents_ops::set_thinking_fallback_direction(&app, "opencode", "up").is_ok());
+    assert_eq!(
+        app.find_plan("opencode").unwrap().thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Up
+    );
+    // 非法方向被拒绝
+    assert!(crate::ops::agents_ops::set_thinking_fallback_direction(&app, "opencode", "sideways").is_err());
 
     // 不支持思考映射的 Agent 拒绝保存
-    assert!(crate::ops::agents_ops::set_thinking_level_mappings(
-        &app,
-        "grok-build",
-        std::collections::BTreeMap::new()
-    )
-    .is_err());
+    assert!(crate::ops::agents_ops::set_thinking_fallback_direction(&app, "antigravity", "down").is_err());
+    assert!(crate::ops::agents_ops::set_thinking_fallback_direction(&app, "grok-build", "down").is_err());
 }
 
 #[test]
-fn antigravity_config_projects_thinking_mappings() {
+fn antigravity_config_omits_reasoning_fields() {
     let dir = std::env::temp_dir().join(format!("providerdock-agy-mapping-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".gemini/config")).unwrap();
@@ -820,11 +807,6 @@ fn antigravity_config_projects_thinking_mappings() {
         )],
         ..Default::default()
     };
-    let mut tiers = std::collections::BTreeMap::new();
-    tiers.insert("low".into(), "low".into());
-    tiers.insert("xhigh".into(), "max".into());
-    let mut mappings = std::collections::BTreeMap::new();
-    mappings.insert("sub_glm::glm-5.4".into(), tiers);
     let plan = AgentConfigPlan {
         agent_id: "antigravity".into(),
         enabled: true,
@@ -840,7 +822,7 @@ fn antigravity_config_projects_thinking_mappings() {
         },
         lock_auxiliary_model: false,
         env: Default::default(),
-        thinking_level_mappings: mappings,
+        thinking_fallback_direction: Default::default(),
     };
     let ctx = agents::PlanCtx {
         plan: &plan,
@@ -909,7 +891,7 @@ fn antigravity_variant_suffix_takes_precedence_over_effort_field() {
 }
 
 #[test]
-fn thinking_level_mappings_survive_legacy_db_migration() {
+fn thinking_fallback_direction_survives_legacy_db_migration() {
     let dir = std::env::temp_dir().join(format!("pd-thinking-migration-{}", uuid::Uuid::new_v4()));
     let path = dir.join("legacy.db");
     std::fs::create_dir_all(&dir).unwrap();
@@ -922,16 +904,23 @@ fn thinking_level_mappings_survive_legacy_db_migration() {
             );
             INSERT INTO agent_plans
                 (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id)
-            VALUES ('antigravity', 1, 'proxy', '[]', 'sub', 'model');",
+            VALUES ('opencode', 1, 'proxy', '[]', 'sub', 'model');",
         )
         .unwrap();
     }
     let app = crate::state::AppInner::new_at_path(&path);
-    assert!(app.find_plan("antigravity").unwrap().thinking_level_mappings.is_empty());
-    // 重新打开同一路径：若迁移未添加列，load_agent_plans 会失败或返回空映射。
+    assert_eq!(
+        app.find_plan("opencode").unwrap().thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Up
+    );
+    crate::ops::agents_ops::set_thinking_fallback_direction(&app, "opencode", "down").unwrap();
+    // 重新打开同一路径：若迁移未添加列或未持久化，读回会失败或回到默认 Up。
     drop(app);
     let reopened = crate::state::AppInner::new_at_path(&path);
-    assert!(reopened.find_plan("antigravity").unwrap().thinking_level_mappings.is_empty());
+    assert_eq!(
+        reopened.find_plan("opencode").unwrap().thinking_fallback_direction,
+        crate::model::ThinkingFallbackDirection::Down
+    );
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
 }
