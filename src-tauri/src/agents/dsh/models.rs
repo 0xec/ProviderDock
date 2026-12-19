@@ -122,6 +122,7 @@ fn dsh_model_value(
             if effective_proto == WireProtocol::OpenAiChat {
                 let compat = Mapping::new();
                 compat.set("supportsReasoningEffort", true);
+                compat.set("thinkingFormat", "openai");
                 model.set("compat", compat);
             }
         }

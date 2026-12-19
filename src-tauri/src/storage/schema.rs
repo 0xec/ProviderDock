@@ -22,7 +22,7 @@ impl Db {
                 bindings_json TEXT, default_sub_id TEXT, default_model_id TEXT,
                 env_json TEXT NOT NULL DEFAULT '{}',
                 lock_auxiliary_model INTEGER NOT NULL DEFAULT 0,
-                thinking_level_mappings_json TEXT NOT NULL DEFAULT '{}'
+                thinking_fallback_direction TEXT NOT NULL DEFAULT 'up'
             );
             CREATE TABLE IF NOT EXISTS mcp_servers (
                 id TEXT PRIMARY KEY, name TEXT, transport TEXT, desc TEXT, targets_json TEXT,
@@ -99,7 +99,7 @@ impl Db {
             [],
         );
         let _ = c.execute(
-            "ALTER TABLE agent_plans ADD COLUMN thinking_level_mappings_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE agent_plans ADD COLUMN thinking_fallback_direction TEXT NOT NULL DEFAULT 'up'",
             [],
         );
         c.execute_batch(

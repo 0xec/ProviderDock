@@ -15,12 +15,12 @@ pub(crate) fn set_lock_auxiliary_model(
 }
 
 #[tauri::command]
-pub(crate) fn set_thinking_level_mappings(
+pub(crate) fn set_thinking_fallback_direction(
     app: tauri::State<'_, App>,
     agent_id: String,
-    mappings: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    direction: String,
 ) -> Result<String, String> {
-    crate::ops::agents_ops::set_thinking_level_mappings(&app.inner().clone(), &agent_id, mappings)
+    crate::ops::agents_ops::set_thinking_fallback_direction(&app.inner().clone(), &agent_id, &direction)
 }
 
 #[tauri::command]

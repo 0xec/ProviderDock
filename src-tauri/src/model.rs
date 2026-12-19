@@ -347,6 +347,40 @@ pub struct AgentBinding {
     pub model_id: String,
 }
 
+/// 思考档位缺失时的自动映射方向：向高一档或向低一档。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThinkingFallbackDirection {
+    #[default]
+    Up,
+    Down,
+}
+
+impl ThinkingFallbackDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("down") {
+            Self::Down
+        } else {
+            Self::Up
+        }
+    }
+
+    pub fn try_parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            other => Err(format!("无效的思考档位映射方向：{}", other)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConfigPlan {
@@ -366,11 +400,9 @@ pub struct AgentConfigPlan {
     pub lock_auxiliary_model: bool,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// 思考档位映射：`bindingKey（"subId::modelId"） -> tierId -> optionId`。
-    /// 仅支持思考档位映射的 Agent 消费（见 `Agent::thinking_tiers`）；serde 缺省为空表。
+    /// 思考档位缺失时的自动映射方向（仅支持思考档位映射的 Agent 消费）。
     #[serde(default)]
-    pub thinking_level_mappings:
-        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    pub thinking_fallback_direction: ThinkingFallbackDirection,
 }
 
 fn default_route_mode() -> String {

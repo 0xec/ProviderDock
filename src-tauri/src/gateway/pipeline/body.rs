@@ -54,7 +54,7 @@ pub(super) async fn prepare(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    // 思考档位映射：在协议解码前识别入站档位并查找绑定映射，供跨协议/同协议两路复用。
+    // 思考档位自动映射：在协议解码前识别入站档位并按方向解析，供跨协议/同协议两路复用。
     let mapped_option = if thinking::mode_allows_rewrite(agent.thinking_forward_mode()) {
         thinking::resolve_mapped_option(&req_json, incoming_protocol, agent, route)
     } else {
@@ -75,8 +75,8 @@ pub(super) async fn prepare(
         if canonical.max_output_tokens.is_none() {
             canonical.max_output_tokens = default_max_out;
         }
-        if let Some(ref mapped) = mapped_option {
-            thinking::apply_to_canonical(&mut canonical, mapped);
+        if let Some(ref resolved) = mapped_option {
+            thinking::apply_to_canonical(&mut canonical, &resolved.mapped);
         }
         let encoded = upstream_codec.encode_request(&canonical)?;
         upstream_suffix = upstream_codec.default_path().to_string();
@@ -90,11 +90,17 @@ pub(super) async fn prepare(
         serde_json::from_slice(raw_body).unwrap_or(Value::Null)
     };
 
-    // 同协议透传：在 patch_passthrough 之后、图片 hydration 之前按上游协议改写思考参数。
-    // 跨协议已在 canonical 阶段处理，不重复改写。
+    // 同协议透传：仅在发生缺失回退或显式关闭时改写思考参数，
+    // 精确命中且非 none 时保留原始 payload（如 Anthropic adaptive / output_config）。
     if !needs_translation {
-        if let Some(ref mapped) = mapped_option {
-            thinking::apply_passthrough_thinking_override(&mut out_body, upstream_protocol, mapped);
+        if let Some(ref resolved) = mapped_option {
+            if resolved.fell_back || resolved.mapped == "none" {
+                thinking::apply_passthrough_thinking_override(
+                    &mut out_body,
+                    upstream_protocol,
+                    &resolved.mapped,
+                );
+            }
         }
     }
 
