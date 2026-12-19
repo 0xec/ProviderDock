@@ -136,7 +136,20 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
         }
     }
 
-    if let Some(effort) = obj.get("reasoning_effort").and_then(|v| v.as_str()) {
+    if let Some(effort) = obj
+        .get("reasoning_effort")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            obj.get("chat_template_kwargs")
+                .and_then(|k| k.get("reasoning_effort"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            obj.get("reasoning")
+                .and_then(|r| r.get("effort"))
+                .and_then(|v| v.as_str())
+        })
+    {
         req.reasoning = Some(ReasoningConfig {
             effort: Some(effort.to_string()),
             budget_tokens: None,
@@ -176,8 +189,8 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
                     let mut parts = vec![];
                     if let Some(r) = m
                         .get("reasoning_content")
-                        .or_else(|| m.get("reasoning"))
                         .and_then(|v| v.as_str())
+                        .or_else(|| m.get("reasoning").and_then(|v| v.as_str()))
                     {
                         if !r.is_empty() {
                             parts.push(ContentPart::Thinking {

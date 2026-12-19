@@ -12,7 +12,6 @@ pub(super) struct OpenAiChatStreamDecoder {
     next_index: usize,
     active_thinking: Option<usize>,
     active_text: Option<usize>,
-    active_tool: Option<usize>,
     tool_indices: HashMap<i64, usize>,
     closed_tools: std::collections::HashSet<usize>,
     next_synthetic_tool_raw: i64,
@@ -29,7 +28,6 @@ impl OpenAiChatStreamDecoder {
             next_index: 0,
             active_thinking: None,
             active_text: None,
-            active_tool: None,
             tool_indices: HashMap::new(),
             closed_tools: std::collections::HashSet::new(),
             next_synthetic_tool_raw: -1,
@@ -65,6 +63,18 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
         let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
             return out;
         };
+
+        if let Some(err) = obj.get("error").filter(|v| !v.is_null()) {
+            let msg = err
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| err.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| err.to_string());
+            self.finished = true;
+            out.push(CanonicalStreamEvent::Error { message: msg });
+            return out;
+        }
 
         if !self.started {
             self.started = true;
@@ -165,15 +175,9 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
                 let blk = match self.tool_indices.get(&raw_idx) {
                     Some(&i) => i,
                     None => {
-                        if let Some(prev) = self.active_tool.take() {
-                            if self.closed_tools.insert(prev) {
-                                out.push(CanonicalStreamEvent::ToolCallEnd { index: prev });
-                            }
-                        }
                         let i = self.next_index;
                         self.next_index += 1;
                         self.tool_indices.insert(raw_idx, i);
-                        self.active_tool = Some(i);
                         let id = tc
                             .get("id")
                             .and_then(|v| v.as_str())

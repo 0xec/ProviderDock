@@ -80,24 +80,36 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
         }
     }
 
+    let output_effort = obj
+        .get("output_config")
+        .and_then(|o| o.get("effort"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     if let Some(thinking) = obj.get("thinking").and_then(|v| v.as_object()) {
         let ty = thinking.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if ty == "enabled" || ty == "adaptive" {
             let budget = thinking.get("budget_tokens").and_then(|v| v.as_i64());
-            let effort = budget.map(|b| {
-                if b <= 3000 {
-                    "low".to_string()
-                } else if b <= 12000 {
-                    "medium".to_string()
-                } else {
-                    "high".to_string()
-                }
+            let effort = output_effort.or_else(|| {
+                budget.map(|b| {
+                    if b <= 3000 {
+                        "low".to_string()
+                    } else if b <= 12000 {
+                        "medium".to_string()
+                    } else {
+                        "high".to_string()
+                    }
+                })
             });
             req.reasoning = Some(ReasoningConfig {
                 effort,
                 budget_tokens: budget,
             });
         }
+    } else if let Some(effort) = output_effort {
+        req.reasoning = Some(ReasoningConfig {
+            effort: Some(effort),
+            budget_tokens: None,
+        });
     }
 
     if let Some(sys) = obj.get("system") {

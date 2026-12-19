@@ -226,6 +226,20 @@ impl StreamDecoder for AnthropicStreamDecoder {
 
 // ---------- Stream Encoder (CanonicalStreamEvent -> Anthropic SSE) ----------
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum BlockKind {
+    Thinking,
+    Text,
+    ToolCall,
+}
+
+struct PendingTool {
+    id: String,
+    name: String,
+    args: Vec<String>,
+    ended: bool,
+}
+
 pub(super) struct AnthropicStreamEncoder {
     model_id: String,
     msg_id: String,
@@ -233,8 +247,10 @@ pub(super) struct AnthropicStreamEncoder {
     finished: bool,
     saw_tool_use: bool,
     next_block: usize,
-    index_map: HashMap<usize, usize>,
+    index_map: HashMap<(BlockKind, usize), usize>,
     open_blocks: Vec<usize>,
+    active_tool: Option<usize>,
+    pending_tools: Vec<(usize, PendingTool)>,
     last_usage: Usage,
 }
 
@@ -249,6 +265,8 @@ impl AnthropicStreamEncoder {
             next_block: 0,
             index_map: HashMap::new(),
             open_blocks: vec![],
+            active_tool: None,
+            pending_tools: vec![],
             last_usage: Usage::default(),
         }
     }
@@ -283,22 +301,88 @@ impl AnthropicStreamEncoder {
         ));
     }
 
-    fn alloc_block(&mut self, canonical_idx: usize) -> usize {
+    fn close_all_open(&mut self, out: &mut Vec<Vec<u8>>) {
+        let prev_open: Vec<usize> = std::mem::take(&mut self.open_blocks);
+        for prev in prev_open {
+            out.push(Self::event(
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": prev}),
+            ));
+        }
+        self.active_tool = None;
+    }
+
+    fn alloc_block(&mut self, kind: BlockKind, canonical_idx: usize) -> usize {
         let blk = self.next_block;
         self.next_block += 1;
-        self.index_map.insert(canonical_idx, blk);
+        self.index_map.insert((kind, canonical_idx), blk);
         self.open_blocks.push(blk);
         blk
     }
 
-    fn close_block(&mut self, canonical_idx: usize, out: &mut Vec<Vec<u8>>) {
-        if let Some(&blk) = self.index_map.get(&canonical_idx) {
+    fn close_block(&mut self, kind: BlockKind, canonical_idx: usize, out: &mut Vec<Vec<u8>>) {
+        if let Some(&blk) = self.index_map.get(&(kind, canonical_idx)) {
             if let Some(pos) = self.open_blocks.iter().position(|&b| b == blk) {
                 self.open_blocks.remove(pos);
                 out.push(Self::event(
                     "content_block_stop",
                     json!({"type": "content_block_stop", "index": blk}),
                 ));
+            }
+            if kind == BlockKind::ToolCall && self.active_tool == Some(canonical_idx) {
+                self.active_tool = None;
+            }
+        }
+    }
+
+    fn emit_tool_start(
+        &mut self,
+        canonical_idx: usize,
+        id: &str,
+        name: &str,
+        out: &mut Vec<Vec<u8>>,
+    ) -> usize {
+        self.saw_tool_use = true;
+        let blk = self.alloc_block(BlockKind::ToolCall, canonical_idx);
+        let tool_id = if id.is_empty() {
+            format!("toolu_{}", blk)
+        } else {
+            id.to_string()
+        };
+        out.push(Self::event(
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": blk,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": tool_id,
+                    "name": name,
+                    "input": {}
+                }
+            }),
+        ));
+        blk
+    }
+
+    fn flush_pending_tools(&mut self, force_close: bool, out: &mut Vec<Vec<u8>>) {
+        while self.active_tool.is_none() && !self.pending_tools.is_empty() {
+            let (canon_idx, tool) = self.pending_tools.remove(0);
+            let blk = self.emit_tool_start(canon_idx, &tool.id, &tool.name, out);
+            for partial_json in tool.args {
+                out.push(Self::event(
+                    "content_block_delta",
+                    json!({
+                        "type": "content_block_delta",
+                        "index": blk,
+                        "delta": {"type": "input_json_delta", "partial_json": partial_json}
+                    }),
+                ));
+            }
+            if tool.ended || force_close {
+                self.close_block(BlockKind::ToolCall, canon_idx, out);
+            } else {
+                self.active_tool = Some(canon_idx);
             }
         }
     }
@@ -319,7 +403,8 @@ impl StreamEncoder for AnthropicStreamEncoder {
             }
             CanonicalStreamEvent::ThinkingStart { index } => {
                 self.ensure_started(&mut out);
-                let blk = self.alloc_block(*index);
+                self.close_all_open(&mut out);
+                let blk = self.alloc_block(BlockKind::Thinking, *index);
                 out.push(Self::event(
                     "content_block_start",
                     json!({
@@ -331,10 +416,16 @@ impl StreamEncoder for AnthropicStreamEncoder {
             }
             CanonicalStreamEvent::ThinkingDelta { index, text } => {
                 self.ensure_started(&mut out);
-                let blk = match self.index_map.get(index).copied() {
+                let blk = match self
+                    .index_map
+                    .get(&(BlockKind::Thinking, *index))
+                    .copied()
+                    .filter(|b| self.open_blocks.contains(b))
+                {
                     Some(b) => b,
                     None => {
-                        let b = self.alloc_block(*index);
+                        self.close_all_open(&mut out);
+                        let b = self.alloc_block(BlockKind::Thinking, *index);
                         out.push(Self::event(
                             "content_block_start",
                             json!({
@@ -356,7 +447,11 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 ));
             }
             CanonicalStreamEvent::ThinkingSignatureDelta { index, signature } => {
-                if let Some(&blk) = self.index_map.get(index) {
+                if let Some(&blk) = self
+                    .index_map
+                    .get(&(BlockKind::Thinking, *index))
+                    .filter(|b| self.open_blocks.contains(b))
+                {
                     out.push(Self::event(
                         "content_block_delta",
                         json!({
@@ -368,11 +463,12 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 }
             }
             CanonicalStreamEvent::ThinkingEnd { index } => {
-                self.close_block(*index, &mut out);
+                self.close_block(BlockKind::Thinking, *index, &mut out);
             }
             CanonicalStreamEvent::TextStart { index } => {
                 self.ensure_started(&mut out);
-                let blk = self.alloc_block(*index);
+                self.close_all_open(&mut out);
+                let blk = self.alloc_block(BlockKind::Text, *index);
                 out.push(Self::event(
                     "content_block_start",
                     json!({
@@ -384,10 +480,16 @@ impl StreamEncoder for AnthropicStreamEncoder {
             }
             CanonicalStreamEvent::TextDelta { index, text } => {
                 self.ensure_started(&mut out);
-                let blk = match self.index_map.get(index).copied() {
+                let blk = match self
+                    .index_map
+                    .get(&(BlockKind::Text, *index))
+                    .copied()
+                    .filter(|b| self.open_blocks.contains(b))
+                {
                     Some(b) => b,
                     None => {
-                        let b = self.alloc_block(*index);
+                        self.close_all_open(&mut out);
+                        let b = self.alloc_block(BlockKind::Text, *index);
                         out.push(Self::event(
                             "content_block_start",
                             json!({
@@ -409,56 +511,63 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 ));
             }
             CanonicalStreamEvent::TextEnd { index } => {
-                self.close_block(*index, &mut out);
+                self.close_block(BlockKind::Text, *index, &mut out);
             }
             CanonicalStreamEvent::ToolCallStart { index, id, name } => {
                 self.ensure_started(&mut out);
-                // Anthropic content blocks are strictly sequential; close any still-open block first.
-                let prev_open: Vec<usize> = std::mem::take(&mut self.open_blocks);
-                for prev in prev_open {
-                    out.push(Self::event(
-                        "content_block_stop",
-                        json!({"type": "content_block_stop", "index": prev}),
+                // Anthropic content blocks are strictly sequential. If another tool call
+                // block is still open (interleaved parallel calls), buffer this tool until
+                // the active tool ends so deltas never target a closed block.
+                if self.active_tool.is_some() {
+                    self.pending_tools.push((
+                        *index,
+                        PendingTool {
+                            id: id.clone(),
+                            name: name.clone(),
+                            args: vec![],
+                            ended: false,
+                        },
                     ));
-                }
-                self.saw_tool_use = true;
-                let blk = self.alloc_block(*index);
-                let tool_id = if id.is_empty() {
-                    format!("toolu_{}", blk)
                 } else {
-                    id.clone()
-                };
-                out.push(Self::event(
-                    "content_block_start",
-                    json!({
-                        "type": "content_block_start",
-                        "index": blk,
-                        "content_block": {
-                            "type": "tool_use",
-                            "id": tool_id,
-                            "name": name,
-                            "input": {}
-                        }
-                    }),
-                ));
+                    self.close_all_open(&mut out);
+                    self.emit_tool_start(*index, id, name, &mut out);
+                    self.active_tool = Some(*index);
+                }
             }
             CanonicalStreamEvent::ToolCallArgsDelta {
                 index,
                 partial_json,
             } => {
-                if let Some(&blk) = self.index_map.get(index) {
-                    out.push(Self::event(
-                        "content_block_delta",
-                        json!({
-                            "type": "content_block_delta",
-                            "index": blk,
-                            "delta": {"type": "input_json_delta", "partial_json": partial_json}
-                        }),
-                    ));
+                if self.active_tool == Some(*index) {
+                    if let Some(&blk) = self.index_map.get(&(BlockKind::ToolCall, *index)) {
+                        if self.open_blocks.contains(&blk) {
+                            out.push(Self::event(
+                                "content_block_delta",
+                                json!({
+                                    "type": "content_block_delta",
+                                    "index": blk,
+                                    "delta": {"type": "input_json_delta", "partial_json": partial_json}
+                                }),
+                            ));
+                        }
+                    }
+                } else if let Some((_, tool)) =
+                    self.pending_tools.iter_mut().find(|(i, _)| i == index)
+                {
+                    tool.args.push(partial_json.clone());
                 }
             }
             CanonicalStreamEvent::ToolCallEnd { index } => {
-                self.close_block(*index, &mut out);
+                if self.active_tool == Some(*index) {
+                    self.close_block(BlockKind::ToolCall, *index, &mut out);
+                    self.flush_pending_tools(false, &mut out);
+                } else if let Some((_, tool)) =
+                    self.pending_tools.iter_mut().find(|(i, _)| i == index)
+                {
+                    tool.ended = true;
+                } else {
+                    self.close_block(BlockKind::ToolCall, *index, &mut out);
+                }
             }
             CanonicalStreamEvent::UsageUpdate(u) => {
                 self.last_usage.merge_usage(u);
@@ -469,13 +578,8 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 }
                 if !self.finished && self.msg_started {
                     self.finished = true;
-                    let remaining: Vec<usize> = std::mem::take(&mut self.open_blocks);
-                    for blk in remaining {
-                        out.push(Self::event(
-                            "content_block_stop",
-                            json!({"type": "content_block_stop", "index": blk}),
-                        ));
-                    }
+                    self.close_all_open(&mut out);
+                    self.flush_pending_tools(true, &mut out);
                     let sr = match stop_reason {
                         StopReason::ToolUse => "tool_use",
                         StopReason::MaxTokens => "max_tokens",

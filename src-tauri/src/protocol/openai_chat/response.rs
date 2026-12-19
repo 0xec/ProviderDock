@@ -27,8 +27,8 @@ pub(super) fn decode_response(raw: &Value) -> Result<CanonicalResponse, Protocol
         if let Some(msg) = ch.get("message") {
             if let Some(r) = msg
                 .get("reasoning_content")
-                .or_else(|| msg.get("reasoning"))
                 .and_then(|v| v.as_str())
+                .or_else(|| msg.get("reasoning").and_then(|v| v.as_str()))
             {
                 if !r.is_empty() {
                     resp.content.push(ContentPart::Thinking {
