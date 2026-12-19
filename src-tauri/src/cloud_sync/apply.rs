@@ -3,7 +3,7 @@
 
 use super::config::{ensure_device_id, SYNCED_SETTING_KEYS};
 use super::payload::{export_local_payload_with_dirs, CloudSyncPayload};
-use super::plugins::restore_provider_plugins;
+use super::plugins::apply_provider_plugins_tx;
 use super::skills_archive;
 use crate::state::AppState;
 use std::fs;
@@ -90,7 +90,21 @@ pub(crate) fn apply_remote_payload_with_dirs(
         }
     }
 
-    {
+    let (skills_tx, expected_skill_ids) = skills_archive::apply_central_skills_tx(
+        central_skills_dir,
+        &payload.skills_archive_gzip_base64,
+        &payload.skills,
+        sync_external_configs,
+    )?;
+    let plugins_tx = match apply_provider_plugins_tx(provider_plugins_dir, &payload.provider_plugins) {
+        Ok(tx) => tx,
+        Err(e) => {
+            skills_tx.rollback();
+            return Err(e);
+        }
+    };
+
+    let db_res: Result<(), String> = (|| {
         let db = app.db.lock().map_err(|_| "内部数据库锁异常".to_string())?;
         db.apply_cloud_sync_snapshot(
             &payload.subscriptions,
@@ -100,16 +114,17 @@ pub(crate) fn apply_remote_payload_with_dirs(
             &payload.settings,
             SYNCED_SETTING_KEYS,
         )
-        .map_err(|e| format!("写入本地数据库失败: {}", e))?;
+        .map_err(|e| format!("写入本地数据库失败: {}", e))
+    })();
+
+    if let Err(e) = db_res {
+        plugins_tx.rollback();
+        skills_tx.rollback();
+        return Err(e);
     }
 
-    let mut warnings = skills_archive::restore_central_skills(
-        central_skills_dir,
-        &payload.skills_archive_gzip_base64,
-        &payload.skills,
-        sync_external_configs,
-    )?;
-    restore_provider_plugins(provider_plugins_dir, &payload.provider_plugins)?;
+    let mut warnings = skills_tx.commit(&payload.skills, &expected_skill_ids, sync_external_configs);
+    plugins_tx.commit();
 
     app.reload_from_db();
 

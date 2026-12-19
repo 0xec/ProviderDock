@@ -630,3 +630,67 @@ fn thinking_fallback_direction_roundtrips_through_cloud_payload() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn decrypted_passphrase_errors_when_decryption_yields_empty() {
+    let mut cfg = CloudSyncConfig::default();
+    assert_eq!(config::decrypted_passphrase(&cfg).unwrap(), None);
+
+    cfg.encryption_key_enc = "enc:v1:bad-nonce:!!!".into();
+    assert!(config::decrypted_passphrase(&cfg).is_err());
+}
+
+#[test]
+fn apply_rejects_invalid_skill_id_and_tolerates_null_plan_enabled() {
+    let base = std::env::temp_dir().join(format!("pd_sync_guard_{}", uuid::Uuid::new_v4()));
+    let skills = base.join("skills");
+    let plugins = base.join("plugins");
+    let db_path = base.join("data.db");
+    let app = crate::state::AppInner::new_at_path(&db_path);
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute(
+                "INSERT OR REPLACE INTO agent_plans (agent_id, enabled, route_mode, bindings_json, default_sub_id, default_model_id)
+                 VALUES ('codex', NULL, 'proxy', '[]', '', '')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let mut bad_payload = CloudSyncPayload {
+        format_version: 1,
+        device_id: "dev-a".into(),
+        exported_at_ms: 1,
+        subscriptions: vec![],
+        agent_plans: vec![],
+        mcp_servers: vec![],
+        skills: vec![json!({"id": "../evil", "name": "bad"})],
+        settings: BTreeMap::new(),
+        skills_archive_gzip_base64: String::new(),
+        provider_plugins: BTreeMap::new(),
+    };
+    let err = apply_remote_payload_with_dirs(
+        &app,
+        &bad_payload,
+        &skills,
+        &plugins,
+        &base.join("rollback"),
+        false,
+    )
+    .unwrap_err();
+    assert!(!err.is_empty());
+
+    // Clearing invalid skill id should succeed even with NULL agent_plans.enabled.
+    bad_payload.skills.clear();
+    apply_remote_payload_with_dirs(
+        &app,
+        &bad_payload,
+        &skills,
+        &plugins,
+        &base.join("rollback"),
+        false,
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}

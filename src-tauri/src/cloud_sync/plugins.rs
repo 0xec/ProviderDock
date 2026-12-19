@@ -57,10 +57,42 @@ pub(super) fn pack_provider_plugins(dir: &Path) -> Result<BTreeMap<String, Strin
     Ok(out)
 }
 
-pub(super) fn restore_provider_plugins(
+pub(super) struct PluginsRestoreTx {
+    dir: std::path::PathBuf,
+    prev_dir: Option<std::path::PathBuf>,
+    written: Vec<String>,
+    moved_old: Vec<String>,
+}
+
+impl PluginsRestoreTx {
+    pub(super) fn rollback(&self) {
+        for name in &self.written {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        if let Some(ref prev_dir) = self.prev_dir {
+            for name in &self.moved_old {
+                let src = prev_dir.join(name);
+                let dst = self.dir.join(name);
+                if src.exists() {
+                    let _ = fs::remove_file(&dst);
+                    let _ = fs::rename(&src, &dst);
+                }
+            }
+            let _ = fs::remove_dir_all(prev_dir);
+        }
+    }
+
+    pub(super) fn commit(self) {
+        if let Some(prev_dir) = self.prev_dir {
+            let _ = fs::remove_dir_all(prev_dir);
+        }
+    }
+}
+
+pub(super) fn apply_provider_plugins_tx(
     dir: &Path,
     plugins: &BTreeMap<String, String>,
-) -> Result<(), String> {
+) -> Result<PluginsRestoreTx, String> {
     for (name, content) in plugins {
         validate_plugin_filename(name)?;
         if content.len() > MAX_PLUGIN_JSON_BYTES {
@@ -68,9 +100,27 @@ pub(super) fn restore_provider_plugins(
         }
     }
     if plugins.is_empty() && !dir.exists() {
-        return Ok(());
+        return Ok(PluginsRestoreTx {
+            dir: dir.to_path_buf(),
+            prev_dir: None,
+            written: Vec::new(),
+            moved_old: Vec::new(),
+        });
     }
     fs::create_dir_all(dir).map_err(|e| format!("创建 Provider 插件目录失败: {}", e))?;
+
+    let nonce = format!("{}_{}", std::process::id(), uuid::Uuid::new_v4().simple());
+    let prev_dir = dir.join(format!(".cloud_sync_prev_{nonce}"));
+    fs::create_dir_all(&prev_dir)
+        .map_err(|e| format!("创建 Provider 插件回滚目录失败: {}", e))?;
+
+    let mut tx = PluginsRestoreTx {
+        dir: dir.to_path_buf(),
+        prev_dir: Some(prev_dir),
+        written: Vec::new(),
+        moved_old: Vec::new(),
+    };
+
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let ft = match entry.file_type() {
@@ -81,15 +131,25 @@ pub(super) fn restore_provider_plugins(
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".json") && !plugins.contains_key(&name) {
-                let _ = fs::remove_file(entry.path());
+            if name.ends_with(".json") {
+                if let Some(ref pdir) = tx.prev_dir {
+                    if let Err(e) = fs::rename(entry.path(), pdir.join(&name)) {
+                        tx.rollback();
+                        return Err(format!("暂存旧 Provider 插件 {} 失败: {}", name, e));
+                    }
+                    tx.moved_old.push(name);
+                }
             }
         }
     }
+
     for (name, content) in plugins {
         let dst = dir.join(name);
-        fs::write(&dst, content.as_bytes())
-            .map_err(|e| format!("写入 Provider 插件 {} 失败: {}", name, e))?;
+        if let Err(e) = crate::util::write_atomic(&dst, content.as_bytes()) {
+            tx.rollback();
+            return Err(format!("写入 Provider 插件 {} 失败: {}", name, e));
+        }
+        tx.written.push(name.clone());
     }
-    Ok(())
+    Ok(tx)
 }

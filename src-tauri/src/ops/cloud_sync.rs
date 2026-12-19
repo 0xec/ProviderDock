@@ -169,7 +169,21 @@ pub fn save_cloud_sync_config(app: &AppState, input: CloudSyncConfigInput) -> Re
         }
     }
 
+    let target_or_crypto_changed = existing.provider != candidate.provider
+        || existing.profile != candidate.profile
+        || existing.encryption_key_enc != candidate.encryption_key_enc
+        || existing.s3.bucket != candidate.s3.bucket
+        || existing.s3.endpoint != candidate.s3.endpoint
+        || existing.s3.region != candidate.s3.region
+        || existing.s3.root_dir != candidate.s3.root_dir;
+
     cloud_sync::save_config(app, &candidate)?;
+    if target_or_crypto_changed {
+        let mut status = cloud_sync::load_status(app);
+        status.last_synced_content_sha.clear();
+        status.last_remote_updated_at_ms = 0;
+        cloud_sync::save_status(app, &status);
+    }
     app.cloud_sync.notify_config_changed();
     app.emit_cloud_sync_updated();
 
