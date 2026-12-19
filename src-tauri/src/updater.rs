@@ -14,12 +14,22 @@ pub struct UpdateInfo {
     pub has_update: bool,
 }
 
+fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let (_, after) = url.split_once("/releases/tag/")?;
+    let tag = after.split(['?', '#']).next().unwrap_or(after).trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
 /// Extract the tag name and release URL of the newest entry from a
 /// GitHub releases Atom feed. The feed is served from github.com and is
 /// not subject to the REST API's per-IP rate limit.
 fn parse_latest_release(xml: &str) -> Option<(String, String)> {
     let first_entry = xml.split("<entry>").nth(1)?;
-    let title = extract_tag_content(first_entry, "title")?;
+    let title = extract_tag_content(first_entry, "title");
     for line in first_entry.lines() {
         let Some(rest) = line.trim_start().strip_prefix("<link") else {
             continue;
@@ -30,7 +40,9 @@ fn parse_latest_release(xml: &str) -> Option<(String, String)> {
         let Some(end) = href_rest.find('"') else {
             continue;
         };
-        return Some((title, href_rest[..end].to_string()));
+        let url = href_rest[..end].to_string();
+        let tag = extract_tag_from_release_url(&url).or(title)?;
+        return Some((tag, url));
     }
     None
 }
@@ -42,16 +54,28 @@ fn extract_tag_content(xml: &str, tag: &str) -> Option<String> {
     Some(rest[..close].to_string())
 }
 
-fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
-    let cleaned = tag.trim_start_matches('v');
-    let parts: Vec<&str> = cleaned.split('.').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let major = parts[0].parse().ok()?;
-    let minor = parts[1].parse().ok()?;
-    let patch = parts[2].parse().ok()?;
-    Some((major, minor, patch))
+fn parse_version(tag: &str) -> Option<(u64, u64, u64, bool)> {
+    let candidate = tag
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .find_map(|tok| {
+            let trimmed = tok.trim_start_matches(['v', 'V']);
+            let mut parts = trimmed.split('.');
+            let major = parts.next()?.parse::<u64>().ok()?;
+            let minor = parts.next()?.parse::<u64>().ok()?;
+            let patch_raw = parts.next()?;
+            let (patch_str, is_prerelease) = match patch_raw.split_once('-') {
+                Some((p, pre)) => (p, !pre.is_empty()),
+                None => (patch_raw, false),
+            };
+            let patch = patch_str
+                .split_once('+')
+                .map(|(p, _)| p)
+                .unwrap_or(patch_str)
+                .parse::<u64>()
+                .ok()?;
+            Some((major, minor, patch, !is_prerelease))
+        });
+    candidate
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -148,5 +172,24 @@ mod tests {
             "<feed><entry><id>x</id><updated>2026-12-16T14:49:53Z</updated></entry></feed>"
         )
         .is_none());
+    }
+
+    #[test]
+    fn extracts_tag_from_link_and_compares_prereleases() {
+        let xml = r#"<feed>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/0xec/ProviderDock/releases/tag/v0.6.0-beta.1"/>
+    <title>ProviderDock Spring Release</title>
+  </entry>
+</feed>"#;
+        let (tag, url) = parse_latest_release(xml).expect("parse");
+        assert_eq!(tag, "v0.6.0-beta.1");
+        assert_eq!(
+            url,
+            "https://github.com/0xec/ProviderDock/releases/tag/v0.6.0-beta.1"
+        );
+        assert!(is_newer("v0.6.0-beta.1", "0.5.0"));
+        assert!(is_newer("v0.6.0", "0.6.0-beta.1"));
+        assert!(!is_newer("v0.6.0-beta.1", "0.6.0"));
     }
 }

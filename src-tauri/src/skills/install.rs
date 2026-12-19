@@ -134,7 +134,17 @@ pub fn check_updates(skills: &[Value]) -> (Vec<String>, String) {
     let mut fetched: Vec<PathBuf> = vec![];
 
     for s in skills {
-        let skill_id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let raw_id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let skill_id = match validate_skill_id(raw_id) {
+            Ok(id) => id,
+            Err(e) => {
+                crate::logger::warn(
+                    "providerdock.skills",
+                    &format!("跳过非法 skill id 检查更新：{}", e),
+                );
+                continue;
+            }
+        };
         let skill_dir = central.join(skill_id);
         let mut repo_dir = PathBuf::new();
         let mut current_sha = String::new();

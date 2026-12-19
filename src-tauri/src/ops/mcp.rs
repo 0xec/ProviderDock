@@ -256,7 +256,7 @@ pub fn scan_mcp(app: &AppState) -> String {
                 if !targets.is_object() {
                     targets = json!({});
                 }
-                if targets.get(&ag.id).is_none() || enabled {
+                if targets.get(&ag.id).is_none() {
                     targets[&ag.id] = json!(enabled);
                     map["targets"] = targets;
                     changed = true;

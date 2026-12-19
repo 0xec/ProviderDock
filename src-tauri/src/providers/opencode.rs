@@ -129,10 +129,17 @@ impl Provider for OpenCodeProvider {
         let base = self.resolve_endpoint(ctx.sub, ctx.upstream_protocol);
         let mut req = default_build_upstream_request(&base, ctx);
 
-        let session = if ctx.session_id.trim().is_empty() {
+        let clean_session: String = ctx
+            .session_id
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let session = if clean_session.is_empty() {
             format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..20])
         } else {
-            ctx.session_id.trim().to_string()
+            clean_session
         };
         req.headers.push(("x-opencode-session".into(), session));
         req.headers.push((

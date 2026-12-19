@@ -1103,11 +1103,23 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
     ) {
         let mut sse = SseBuffer::default();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
 
         loop {
-            let chunk = tokio::select! {
-                _ = shutdown_rx.changed() => return,
-                c = resp.chunk() => c,
+            let chunk = if req_handle.is_some() {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => return,
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.emit_request_error(req_handle, "读取流式响应超时".into()).await;
+                        return;
+                    }
+                    c = resp.chunk() => c,
+                }
+            } else {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => return,
+                    c = resp.chunk() => c,
+                }
             };
             match chunk {
                 Ok(Some(bytes)) => {
