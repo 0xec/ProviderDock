@@ -62,7 +62,7 @@ impl CloudSyncRuntime {
     }
 
     pub fn notify_config_changed(&self) {
-        self.config_changed.notify_waiters();
+        self.config_changed.notify_one();
     }
 
     pub fn is_syncing(&self) -> bool {

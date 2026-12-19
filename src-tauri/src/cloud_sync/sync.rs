@@ -62,7 +62,14 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
         return Ok("✓ 本地配置与上次同步一致，无需重复上传".into());
     }
 
-    let passphrase = decrypted_passphrase(&cfg);
+    let passphrase = match decrypted_passphrase(&cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            status.last_error = e.clone();
+            save_status(app, &status);
+            return Err(e);
+        }
+    };
     let backup_bytes = match crypto::encode_envelope(&payload, passphrase.as_deref()) {
         Ok(b) => b,
         Err(e) => {
@@ -164,11 +171,14 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             save_status(app, &status);
             return Ok(DownloadOutcome::NoRemoteBackup);
         };
+        let local_device_id = ensure_device_id(app);
         let same_sha = !status.last_synced_content_sha.is_empty()
             && m.content_sha256 == status.last_synced_content_sha;
-        let not_newer_ts = status.last_remote_updated_at_ms > 0
+        let same_device_not_newer = !m.device_id.is_empty()
+            && m.device_id == local_device_id
+            && status.last_remote_updated_at_ms > 0
             && m.updated_at_ms <= status.last_remote_updated_at_ms;
-        if same_sha || not_newer_ts {
+        if same_sha || same_device_not_newer {
             status.last_error.clear();
             save_status(app, &status);
             return Ok(DownloadOutcome::UpToDate);
@@ -196,7 +206,14 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         }
     };
 
-    let passphrase = decrypted_passphrase(&cfg);
+    let passphrase = match decrypted_passphrase(&cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            status.last_error = e.clone();
+            save_status(app, &status);
+            return Err(e);
+        }
+    };
     let payload: CloudSyncPayload =
         match crypto::decode_envelope(&backup_bytes, passphrase.as_deref()) {
             Ok(p) => p,

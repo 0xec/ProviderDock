@@ -203,14 +203,14 @@ pub(super) fn now_display_time() -> String {
     chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string()
 }
 
-pub(super) fn decrypted_passphrase(cfg: &CloudSyncConfig) -> Option<String> {
+pub(super) fn decrypted_passphrase(cfg: &CloudSyncConfig) -> Result<Option<String>, String> {
     if cfg.encryption_key_enc.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let dec = crate::crypto::decrypt(&cfg.encryption_key_enc);
     if dec.trim().is_empty() {
-        None
+        Err("云同步加密口令解密失败，已中止同步以防明文泄露，请重新输入并保存加密口令".into())
     } else {
-        Some(dec)
+        Ok(Some(dec))
     }
 }

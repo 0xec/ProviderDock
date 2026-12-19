@@ -297,15 +297,26 @@ fn resolve_target_endpoint(cfg: &ResolvedS3Config) -> Result<TargetEndpoint, Str
     let host_lower = host.to_ascii_lowercase();
     let bucket_prefix = format!("{}.", bucket.to_ascii_lowercase());
 
-    if host_lower.starts_with(&bucket_prefix) {
-        let base_url = origin_url(&parsed, host)?;
-        let host_header = format_host_header(&base_url)?;
-        return Ok(TargetEndpoint {
-            base_url,
-            host_header,
-            virtual_hosted: true,
-            bucket,
-        });
+    if let Some(rest) = host_lower.strip_prefix(&bucket_prefix) {
+        let known_cloud = rest.starts_with("s3.")
+            || rest.ends_with(".amazonaws.com")
+            || rest.ends_with(".myqcloud.com")
+            || rest.ends_with(".aliyuncs.com")
+            || rest.ends_with(".r2.cloudflarestorage.com")
+            || rest.ends_with(".backblazeb2.com")
+            || rest.ends_with(".digitaloceanspaces.com")
+            || rest.ends_with(".wasabisys.com");
+        let many_labels = rest.matches('.').count() >= 2;
+        if known_cloud || many_labels {
+            let base_url = origin_url(&parsed, host)?;
+            let host_header = format_host_header(&base_url)?;
+            return Ok(TargetEndpoint {
+                base_url,
+                host_header,
+                virtual_hosted: true,
+                bucket,
+            });
+        }
     }
 
     if host_lower.ends_with(".myqcloud.com") || host_lower.ends_with(".aliyuncs.com") {

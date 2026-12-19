@@ -86,7 +86,7 @@ impl Db {
             let mut q = tx.prepare("SELECT agent_id, enabled FROM agent_plans")?;
             let rows = q.query_map([], |row| {
                 let id: String = row.get(0)?;
-                let en: i64 = row.get(1)?;
+                let en = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
                 Ok((id, en != 0))
             })?;
             for r in rows {
@@ -171,13 +171,16 @@ impl Db {
                  VALUES (?1,?2,?3,?4,?5,?6)",
             )?;
             for sk in skills {
+                let raw_id = sk["id"].as_str().unwrap_or_default();
+                let validated_id = crate::skills::validate_skill_id(raw_id)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))))?;
                 let update_available = if sk["updateAvailable"].as_bool().unwrap_or(false) {
                     1i64
                 } else {
                     0i64
                 };
                 stmt.execute(params![
-                    sk["id"].as_str().unwrap_or_default(),
+                    validated_id,
                     sk["name"].as_str().unwrap_or_default(),
                     sk["source"].as_str().unwrap_or_default(),
                     sk["desc"].as_str().unwrap_or_default(),

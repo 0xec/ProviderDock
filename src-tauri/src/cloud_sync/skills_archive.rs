@@ -238,14 +238,79 @@ fn remove_agent_links_for_skill(skill_id: &str, central_skill_dir: &Path) {
     }
 }
 
-/// 解包还原云端 Skills 到中央目录，并按需为本机已安装 Agent 重建符号链接。
-/// 返回单 Agent 链接的轻量警告（不影响主恢复流程）。
-pub fn restore_central_skills(
+pub(super) struct SkillsRestoreTx {
+    central_dir: std::path::PathBuf,
+    prev_root: std::path::PathBuf,
+    installed_ids: Vec<String>,
+    moved_old_ids: Vec<String>,
+}
+
+impl SkillsRestoreTx {
+    pub(super) fn rollback(&self) {
+        for sid in &self.installed_ids {
+            let _ = fs::remove_dir_all(self.central_dir.join(sid));
+        }
+        for sid in &self.moved_old_ids {
+            let src = self.prev_root.join(sid);
+            let dst = self.central_dir.join(sid);
+            if src.exists() {
+                let _ = fs::remove_dir_all(&dst);
+                let _ = fs::rename(&src, &dst);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.prev_root);
+    }
+
+    pub(super) fn commit(self, skill_rows: &[Value], expected_ids: &HashSet<String>, sync_agent_links: bool) -> Vec<String> {
+        let _ = fs::remove_dir_all(&self.prev_root);
+        let mut warnings = Vec::new();
+        if sync_agent_links {
+            let registry = crate::agents::registry();
+            for row in skill_rows {
+                let Some(skill_id) = row.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !expected_ids.contains(skill_id) {
+                    continue;
+                }
+                let Some(targets) = row.get("targets").and_then(|v| v.as_object()) else {
+                    continue;
+                };
+                for (agent_id, val) in targets {
+                    let enabled = val.as_bool().unwrap_or(false);
+                    let Some(agent) = registry.get(agent_id) else {
+                        continue;
+                    };
+                    if !agent.is_installed() {
+                        continue;
+                    }
+                    if agent.descriptor().skills_dir.is_empty() {
+                        continue;
+                    }
+                    if let Err(e) =
+                        crate::skills::set_enabled_for_agent(skill_id, agent_id, enabled)
+                    {
+                        warnings.push(format!("Skill {} -> {}: {}", skill_id, agent_id, e));
+                    }
+                }
+            }
+        }
+        warnings
+    }
+}
+
+/// 预校验并把 Skills 归档解包到临时目录，随后以可回滚的方式替换 `central_dir` 内容。
+pub(super) fn apply_central_skills_tx(
     central_dir: &Path,
     archive_b64: &str,
     skill_rows: &[Value],
     sync_agent_links: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<(SkillsRestoreTx, HashSet<String>), String> {
+    for row in skill_rows {
+        let raw_id = row.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+        crate::skills::validate_skill_id(raw_id)?;
+    }
+
     let archive: SkillsArchive = if archive_b64.trim().is_empty() {
         SkillsArchive::default()
     } else {
@@ -288,14 +353,17 @@ pub fn restore_central_skills(
     fs::create_dir_all(central_dir)
         .map_err(|e| format!("创建中央 Skills 目录失败: {}", e))?;
 
-    let stage_root = central_dir.join(format!(
-        ".cloud_sync_stage_{}_{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_millis()
-    ));
+    let nonce = format!("{}_{}", std::process::id(), uuid::Uuid::new_v4().simple());
+    let stage_root = central_dir.join(format!(".cloud_sync_stage_{nonce}"));
+    let prev_root = central_dir.join(format!(".cloud_sync_prev_{nonce}"));
     let _ = fs::remove_dir_all(&stage_root);
+    let _ = fs::remove_dir_all(&prev_root);
     fs::create_dir_all(&stage_root)
         .map_err(|e| format!("创建 Skills 暂存目录失败: {}", e))?;
+    if let Err(e) = fs::create_dir_all(&prev_root) {
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err(format!("创建 Skills 回滚目录失败: {}", e));
+    }
 
     let write_res: Result<(), String> = (|| {
         for sid in &expected_ids {
@@ -327,10 +395,18 @@ pub fn restore_central_skills(
 
     if let Err(e) = write_res {
         let _ = fs::remove_dir_all(&stage_root);
+        let _ = fs::remove_dir_all(&prev_root);
         return Err(e);
     }
 
-    // 删除云端中已移除的本地 Skill 目录及其 Agent 符号链接
+    let mut tx = SkillsRestoreTx {
+        central_dir: central_dir.to_path_buf(),
+        prev_root,
+        installed_ids: Vec::new(),
+        moved_old_ids: Vec::new(),
+    };
+
+    // 先把所有旧目录移至回滚区，再移入新目录；任一步失败都能完整回滚。
     if let Ok(entries) = fs::read_dir(central_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -338,11 +414,14 @@ pub fn restore_central_skills(
                 continue;
             }
             let p = entry.path();
-            if p.is_dir() && !expected_ids.contains(&name) {
-                if sync_agent_links {
-                    remove_agent_links_for_skill(&name, &p);
+            if p.is_dir() {
+                let bak = tx.prev_root.join(&name);
+                if let Err(e) = fs::rename(&p, &bak) {
+                    tx.rollback();
+                    let _ = fs::remove_dir_all(&stage_root);
+                    return Err(format!("暂存旧 Skill 目录失败 {}: {}", p.display(), e));
                 }
-                let _ = fs::remove_dir_all(&p);
+                tx.moved_old_ids.push(name);
             }
         }
     }
@@ -350,47 +429,39 @@ pub fn restore_central_skills(
     for sid in &expected_ids {
         let src = stage_root.join(sid);
         let dst = central_dir.join(sid);
-        if dst.exists() {
-            fs::remove_dir_all(&dst)
-                .map_err(|e| format!("清理旧 Skill 目录失败 {}: {}", dst.display(), e))?;
+        if let Err(e) = fs::rename(&src, &dst) {
+            tx.rollback();
+            let _ = fs::remove_dir_all(&stage_root);
+            return Err(format!("替换 Skill 目录失败 {}: {}", dst.display(), e));
         }
-        fs::rename(&src, &dst)
-            .map_err(|e| format!("替换 Skill 目录失败 {}: {}", dst.display(), e))?;
+        tx.installed_ids.push(sid.clone());
     }
     let _ = fs::remove_dir_all(&stage_root);
 
-    let mut warnings = Vec::new();
+    // 清理已移除技能的 Agent 符号链接（此时新目录已就绪）
     if sync_agent_links {
-        let registry = crate::agents::registry();
-        for row in skill_rows {
-            let Some(skill_id) = row.get("id").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if !expected_ids.contains(skill_id) {
-                continue;
-            }
-            let Some(targets) = row.get("targets").and_then(|v| v.as_object()) else {
-                continue;
-            };
-            for (agent_id, val) in targets {
-                let enabled = val.as_bool().unwrap_or(false);
-                let Some(agent) = registry.get(agent_id) else {
-                    continue;
-                };
-                if !agent.is_installed() {
-                    continue;
-                }
-                if agent.descriptor().skills_dir.is_empty() {
-                    continue;
-                }
-                if let Err(e) = crate::skills::set_enabled_for_agent(skill_id, agent_id, enabled) {
-                    warnings.push(format!("Skill {} -> {}: {}", skill_id, agent_id, e));
-                }
+        for old_id in &tx.moved_old_ids {
+            if !expected_ids.contains(old_id) {
+                remove_agent_links_for_skill(old_id, &central_dir.join(old_id));
             }
         }
     }
 
-    Ok(warnings)
+    Ok((tx, expected_ids))
+}
+
+/// 解包还原云端 Skills 到中央目录，并按需为本机已安装 Agent 重建符号链接。
+/// 返回单 Agent 链接的轻量警告（不影响主恢复流程）。
+#[cfg(test)]
+pub fn restore_central_skills(
+    central_dir: &Path,
+    archive_b64: &str,
+    skill_rows: &[Value],
+    sync_agent_links: bool,
+) -> Result<Vec<String>, String> {
+    let (tx, expected_ids) =
+        apply_central_skills_tx(central_dir, archive_b64, skill_rows, sync_agent_links)?;
+    Ok(tx.commit(skill_rows, &expected_ids, sync_agent_links))
 }
 
 #[cfg(test)]
