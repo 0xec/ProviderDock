@@ -9,26 +9,101 @@ use std::path::{Path, PathBuf};
 
 pub use crate::util::write_atomic;
 
-pub fn backup_file_path(agent_id: &str, real: &Path) -> PathBuf {
+pub fn backup_file_path_in(backup_root: &Path, agent_id: &str, real: &Path) -> PathBuf {
     let name = real
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
-    backups_dir().join(agent_id).join(format!("{}.orig", name))
+    backup_root.join(agent_id).join(format!("{}.orig", name))
 }
 
-pub fn ensure_backup(agent_id: &str, real: &Path) {
-    if !real.exists() {
-        return;
-    }
-    let bak = backup_file_path(agent_id, real);
-    if bak.exists() {
+pub fn backup_file_path(agent_id: &str, real: &Path) -> PathBuf {
+    backup_file_path_in(&backups_dir(), agent_id, real)
+}
+
+pub fn backup_absent_marker_path_in(backup_root: &Path, agent_id: &str, real: &Path) -> PathBuf {
+    let name = real
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    backup_root.join(agent_id).join(format!("{}.absent", name))
+}
+
+pub fn backup_absent_marker_path(agent_id: &str, real: &Path) -> PathBuf {
+    backup_absent_marker_path_in(&backups_dir(), agent_id, real)
+}
+
+pub fn ensure_backup_in(backup_root: &Path, agent_id: &str, real: &Path) {
+    let bak = backup_file_path_in(backup_root, agent_id, real);
+    let absent = backup_absent_marker_path_in(backup_root, agent_id, real);
+    if bak.exists() || absent.exists() {
         return;
     }
     if let Some(parent) = bak.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    if !real.exists() {
+        // Record that the file did not exist prior to first write so later
+        // refreshes never copy ProviderDock's generated config into `.orig`.
+        let _ = fs::write(&absent, b"");
+        return;
+    }
     let _ = fs::copy(real, &bak);
+}
+
+pub fn ensure_backup(agent_id: &str, real: &Path) {
+    ensure_backup_in(&backups_dir(), agent_id, real);
+}
+
+fn managed_providers_manifest_in(backup_root: &Path, agent_id: &str) -> PathBuf {
+    backup_root.join(agent_id).join("managed_providers.json")
+}
+
+pub fn read_managed_provider_keys_in(backup_root: &Path, agent_id: &str) -> Vec<String> {
+    let path = managed_providers_manifest_in(backup_root, agent_id);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return vec![];
+    };
+    serde_json::from_str::<Vec<String>>(&text).unwrap_or_default()
+}
+
+pub fn read_managed_provider_keys(agent_id: &str) -> Vec<String> {
+    read_managed_provider_keys_in(&backups_dir(), agent_id)
+}
+
+pub fn record_managed_provider_keys_in(backup_root: &Path, agent_id: &str, keys: &[String]) {
+    let mut merged: std::collections::BTreeSet<String> =
+        read_managed_provider_keys_in(backup_root, agent_id)
+            .into_iter()
+            .filter(|k| !k.trim().is_empty())
+            .collect();
+    for k in keys {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            merged.insert(trimmed.to_string());
+        }
+    }
+    let path = managed_providers_manifest_in(backup_root, agent_id);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let list: Vec<String> = merged.into_iter().collect();
+    if let Ok(json_text) = serde_json::to_string_pretty(&list) {
+        let _ = write_atomic(&path, format!("{json_text}\n").as_bytes());
+    }
+}
+
+pub fn record_managed_provider_keys(agent_id: &str, keys: &[String]) {
+    record_managed_provider_keys_in(&backups_dir(), agent_id, keys);
+}
+
+pub fn clear_managed_provider_keys_in(backup_root: &Path, agent_id: &str) {
+    let path = managed_providers_manifest_in(backup_root, agent_id);
+    let _ = fs::remove_file(path);
+}
+
+pub fn clear_managed_provider_keys(agent_id: &str) {
+    clear_managed_provider_keys_in(&backups_dir(), agent_id);
 }
 
 pub fn atomic_write(agent_id: &str, path_template: &str, content: &str) -> Result<(), String> {
@@ -59,6 +134,19 @@ pub fn atomic_write_private(
 pub fn atomic_replace(path: &Path, content: &str) -> Result<(), String> {
     write_atomic(path, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
+}
+
+/// Replace a private config file in-place without creating or updating `.orig` backups.
+pub fn atomic_replace_private(path_template: &str, content: &str) -> Result<(), String> {
+    let real = expand_home(path_template);
+    atomic_replace(&real, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("无法收紧配置权限：{} ({})", real.display(), e))?;
+    }
+    Ok(())
 }
 
 pub fn restore_backup(agent_id: &str, path_template: &str) -> Result<(), String> {

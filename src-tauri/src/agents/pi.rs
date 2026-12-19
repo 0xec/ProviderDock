@@ -296,17 +296,7 @@ fn backup_path_in(backup_root: &Path, key: &str, real: &Path) -> PathBuf {
 }
 
 fn ensure_backup_in(backup_root: &Path, key: &str, real: &Path) {
-    if !real.exists() {
-        return;
-    }
-    let bak = backup_path_in(backup_root, key, real);
-    if bak.exists() {
-        return;
-    }
-    if let Some(parent) = bak.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::copy(real, &bak);
+    crate::agents::config_io::ensure_backup_in(backup_root, key, real);
 }
 
 fn restore_backup_in(backup_root: &Path, key: &str, real: &Path) -> Result<bool, String> {
@@ -336,9 +326,9 @@ fn non_empty_json_str(val: Option<&Value>) -> bool {
         .unwrap_or(false)
 }
 
-fn is_managed_provider(val: Option<&Value>) -> bool {
+fn is_managed_provider_with(val: Option<&Value>, managed_keys: &[String]) -> bool {
     val.and_then(|v| v.as_str())
-        .map(|s| s == "providerdock")
+        .map(|s| s == "providerdock" || managed_keys.iter().any(|k| k == s))
         .unwrap_or(false)
 }
 
@@ -400,6 +390,14 @@ fn setup_pi_at(
     desktop_dir: &Path,
     backup_root: &Path,
 ) -> Result<String, String> {
+    let mut keys = vec!["providerdock".to_string()];
+    for b in ctx.ordered() {
+        if !b.sub_id.is_empty() {
+            keys.push(b.sub_id.clone());
+        }
+    }
+    record_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS, &keys);
+
     let models_path = agent_dir.join("models.json");
     let existing = read_jsonc_strict(&models_path)?;
     let content = build_models_json(ctx, existing);
@@ -426,13 +424,18 @@ fn restore_pi_files_at(
     desktop_dir: &Path,
     backup_root: &Path,
 ) -> Result<(), String> {
+    let mut managed_keys = read_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS);
+    if !managed_keys.iter().any(|k| k == "providerdock") {
+        managed_keys.push("providerdock".to_string());
+    }
+
     let desktop_settings = desktop_dir.join("settings.json");
     if !restore_backup_in(backup_root, BACKUP_KEY_DESKTOP_SETTINGS, &desktop_settings)?
         && desktop_settings.exists()
     {
         if let Ok(mut root) = read_jsonc_strict(&desktop_settings) {
             if let Some(obj) = root.as_object_mut() {
-                if is_managed_provider(obj.get("defaultProvider")) {
+                if is_managed_provider_with(obj.get("defaultProvider"), &managed_keys) {
                     obj.insert("defaultProvider".into(), Value::Null);
                     obj.insert("defaultModel".into(), Value::Null);
                     let _ = atomic_replace(&desktop_settings, &format!("{}\n", json_pretty(&root)));
@@ -447,7 +450,7 @@ fn restore_pi_files_at(
     {
         if let Ok(mut root) = read_jsonc_strict(&pi_settings) {
             if let Some(obj) = root.as_object_mut() {
-                if is_managed_provider(obj.get("defaultProvider")) {
+                if is_managed_provider_with(obj.get("defaultProvider"), &managed_keys) {
                     obj.remove("defaultProvider");
                     obj.remove("defaultModel");
                     let _ = atomic_replace(&pi_settings, &format!("{}\n", json_pretty(&root)));
@@ -467,7 +470,10 @@ fn restore_pi_files_at(
                 .and_then(|o| o.get_mut("providers"))
                 .and_then(|v| v.as_object_mut())
             {
-                let removed = provs.remove("providerdock").is_some();
+                let mut removed = false;
+                for key in &managed_keys {
+                    removed |= provs.remove(key).is_some();
+                }
                 if removed {
                     let _ = atomic_replace(&models_path, &format!("{}\n", json_pretty(&root)));
                 }
@@ -475,6 +481,7 @@ fn restore_pi_files_at(
         }
     }
 
+    clear_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS);
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 
 use super::file::str_field;
 use super::mcp::{m_env, m_headers, read_mcp_owned_names, write_mcp_owned_names};
-use super::transport::{extract_http_url, is_remote_mcp_transport, parse_shell_args};
+use super::transport::{extract_http_url, is_remote_mcp_transport, join_shell_args, parse_shell_args};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use toml_edit::{DocumentMut, Item, Table};
@@ -44,7 +44,7 @@ pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
                     }
                 }
             }
-            parts.join(" ")
+            join_shell_args(&parts)
         } else {
             continue;
         };
@@ -57,11 +57,20 @@ pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
                 }
             }
         }
+        let mut headers = Map::new();
+        if let Some(h) = t.get("http_headers").and_then(|v| v.as_table()) {
+            for (k, v) in h {
+                if let Some(s) = v.as_str() {
+                    headers.insert(k.to_string(), json!(s));
+                }
+            }
+        }
         out.push(json!({
             "name": name.trim(),
             "transport": transport,
             "enabled": enabled,
             "env": Value::Object(env),
+            "headers": Value::Object(headers),
         }));
     }
     out

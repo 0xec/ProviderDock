@@ -15,25 +15,38 @@ pub struct CodexAgent;
 const CODEX_DEFAULT_BASE_INSTRUCTIONS: &str = "You are Codex, an agent that works alongside the user in their workspace. Collaborate with the user until their goal is completely handled. Inspect files before changing them, prefer targeted patches, verify your work by running commands, and keep responses concise.";
 
 /// Fresh-install restore: remove ProviderDock-written Codex sections with toml_edit.
-pub(crate) fn strip_codex_managed_config(text: &str) -> String {
+pub(crate) fn strip_codex_managed_config_keys(text: &str, managed_keys: &[String]) -> String {
     let Ok(mut doc) = text.parse::<DocumentMut>() else {
         return text.to_string();
     };
+    let mut keys: Vec<&str> = managed_keys.iter().map(String::as_str).collect();
+    if !keys.contains(&"providerdock") {
+        keys.push("providerdock");
+    }
     let mut removal = ManagedTableRemoval::default();
     if let Some(providers) = doc
         .get_mut("model_providers")
         .and_then(|item| item.as_table_mut())
     {
-        removal.remove(providers, "providerdock");
+        for key in &keys {
+            removal.remove(providers, key);
+        }
     }
     {
         let root = doc.as_table_mut();
-        if root.get("model_provider").and_then(|item| item.as_str()) == Some("providerdock") {
-            root.remove("model_provider");
+        if let Some(current) = root.get("model_provider").and_then(|item| item.as_str()) {
+            if keys.contains(&current) {
+                root.remove("model_provider");
+            }
         }
         root.remove("model_catalog_json");
     }
     removal.finish(&mut doc).trim().to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn strip_codex_managed_config(text: &str) -> String {
+    strip_codex_managed_config_keys(text, &[])
 }
 
 fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
@@ -333,6 +346,14 @@ impl Agent for CodexAgent {
                 }
             }
         }
+        let provider_key = if plan.route_mode == "proxy" {
+            "providerdock".to_string()
+        } else if !plan.default_binding.sub_id.is_empty() {
+            plan.default_binding.sub_id.clone()
+        } else {
+            "providerdock".to_string()
+        };
+        record_managed_provider_keys(&plan.agent_id, &[provider_key]);
         let content = build_codex_config(ctx)?;
         atomic_write(&plan.agent_id, "~/.codex/config.toml", &content)?;
         Ok(format!(
@@ -343,20 +364,37 @@ impl Agent for CodexAgent {
 
     fn restore(&self) -> Result<(), String> {
         restore_backup_if_exists("codex_catalog", "~/.codex/providerdock-model-catalog.json")?;
-        restore_backup_if_exists("codex_auth", "~/.codex/auth.json")?;
+        let auth_real = expand_home("~/.codex/auth.json");
+        if backup_file_path("codex_auth", &auth_real).exists() {
+            restore_backup_if_exists("codex_auth", "~/.codex/auth.json")?;
+        } else if backup_absent_marker_path("codex_auth", &auth_real).exists() && auth_real.exists()
+        {
+            if let Ok(mut auth) = read_jsonc_strict(&auth_real) {
+                if let Some(obj) = auth.as_object_mut() {
+                    if obj.remove("OPENAI_API_KEY").is_some() {
+                        let _ = atomic_replace(&auth_real, &format!("{}\n", json_pretty(&auth)));
+                    }
+                }
+            }
+        }
         restore_backup_if_exists("codex_prompt", "~/.codex/AGENTS.md")?;
         let real = expand_home("~/.codex/config.toml");
         if backup_file_path("codex", &real).exists() {
-            restore_backup("codex", "~/.codex/config.toml")
+            let res = restore_backup("codex", "~/.codex/config.toml");
+            if res.is_ok() {
+                clear_managed_provider_keys("codex");
+            }
+            res
         } else if real.exists() {
             // Fresh install (no pre-existing config.toml): strip our managed block cleanly.
+            let managed_keys = read_managed_provider_keys("codex");
             let text = fs::read_to_string(&real).unwrap_or_default();
             let stripped = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
                 "codex",
                 "~/.codex/config.toml",
                 &text,
             );
-            let cleaned = strip_codex_managed_config(&stripped);
+            let cleaned = strip_codex_managed_config_keys(&stripped, &managed_keys);
             write_atomic(
                 &real,
                 if cleaned.is_empty() {
@@ -365,8 +403,11 @@ impl Agent for CodexAgent {
                     cleaned.as_bytes()
                 },
             )
-            .map_err(|e| format!("还原 Codex 配置失败：{}", e))
+            .map_err(|e| format!("还原 Codex 配置失败：{}", e))?;
+            clear_managed_provider_keys("codex");
+            Ok(())
         } else {
+            clear_managed_provider_keys("codex");
             Ok(())
         }
     }

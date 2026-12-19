@@ -275,6 +275,13 @@ impl Agent for OpenCodeAgent {
         for path in &paths {
             let _ = read_jsonc_cst_strict(&expand_home(path))?;
         }
+        let mut keys = vec!["providerdock".to_string()];
+        for b in ctx.ordered() {
+            if !b.sub_id.is_empty() {
+                keys.push(b.sub_id.clone());
+            }
+        }
+        record_managed_provider_keys("opencode", &keys);
         for path in &paths {
             let content = self.render_config_for_path(ctx, path);
             atomic_write("opencode", path, &content)?;
@@ -284,6 +291,10 @@ impl Agent for OpenCodeAgent {
 
     fn restore(&self) -> Result<(), String> {
         restore_backup_if_exists("opencode_prompt", "~/.config/opencode/AGENTS.md")?;
+        let mut managed_keys = read_managed_provider_keys("opencode");
+        if !managed_keys.iter().any(|k| k == "providerdock") {
+            managed_keys.push("providerdock".to_string());
+        }
         for path in target_paths() {
             let real = expand_home(&path);
             if backup_file_path("opencode", &real).exists() {
@@ -294,13 +305,26 @@ impl Agent for OpenCodeAgent {
                     if let Ok(root) = read_jsonc_cst_strict(&real) {
                         if let Some(obj) = root.object_value() {
                             if let Some(provs) = obj.object_value("providers") {
-                                cst_remove_prop(&provs, "providerdock");
+                                for key in &managed_keys {
+                                    cst_remove_prop(&provs, key);
+                                }
+                            }
+                            if let Some(provs) = obj.object_value("provider") {
+                                for key in &managed_keys {
+                                    cst_remove_prop(&provs, key);
+                                }
                             }
                             if obj
                                 .get("model")
                                 .and_then(|p| p.value())
                                 .and_then(|v| v.to_serde_value())
-                                .and_then(|v| v.as_str().map(|s| s.starts_with("providerdock/")))
+                                .and_then(|v| {
+                                    v.as_str().map(|s| {
+                                        managed_keys
+                                            .iter()
+                                            .any(|k| s.starts_with(&format!("{k}/")))
+                                    })
+                                })
                                 .unwrap_or(false)
                             {
                                 cst_remove_prop(&obj, "model");
@@ -312,6 +336,7 @@ impl Agent for OpenCodeAgent {
                 }
             }
         }
+        clear_managed_provider_keys("opencode");
         Ok(())
     }
 

@@ -2179,3 +2179,80 @@ fn claude_desktop_disambiguates_same_model_across_providers() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fresh_install_backup_uses_absent_marker_and_never_pollutes_orig() {
+    let dir = std::env::temp_dir().join(format!("pd_backup_marker_{}", uuid::Uuid::new_v4()));
+    let cfg = dir.join("config.toml");
+    let bak_root = dir.join("backups");
+
+    // First write on fresh install creates `.absent`, NOT `.orig`.
+    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg);
+    assert!(agents::config_io::backup_absent_marker_path_in(&bak_root, "codex", &cfg).exists());
+    assert!(!agents::config_io::backup_file_path_in(&bak_root, "codex", &cfg).exists());
+
+    // Subsequent writes after ProviderDock creates the file must NOT copy it into `.orig`.
+    std::fs::write(&cfg, "model_provider = \"providerdock\"\n").unwrap();
+    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg);
+    assert!(!agents::config_io::backup_file_path_in(&bak_root, "codex", &cfg).exists());
+
+    // `atomic_replace_private` must never create `.orig`.
+    let priv_cfg = dir.join("private.toml");
+    std::fs::write(&priv_cfg, "k = \"v\"\n").unwrap();
+    agents::config_io::atomic_replace_private(&priv_cfg.to_string_lossy(), "k = \"v2\"\n").unwrap();
+    assert!(!agents::config_io::backup_file_path("kimi", &priv_cfg).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_standard_sse_shell_args_and_toml_headers_roundtrip() {
+    // join_shell_args + parse_shell_args roundtrip with spaces.
+    let parts = vec![
+        "/Applications/My Tool/bin/server".to_string(),
+        "--dir".to_string(),
+        "/Users/a b/c".to_string(),
+    ];
+    let joined = agents::config_io::join_shell_args(&parts);
+    assert_eq!(agents::config_io::parse_shell_args(&joined), parts);
+
+    // Standard JSON format preserves SSE type on render & scan.
+    let dir = std::env::temp_dir().join(format!("pd_mcp_sse_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mcp_path = dir.join("mcp.json");
+    let servers = vec![json!({
+        "name": "remote-sse",
+        "transport": "sse https://mcp.example.com/sse",
+        "headers": {"Authorization": "Bearer tok"},
+        "enabled": true
+    })];
+    let root = agents::config_io::parse_jsonc_cst("{}\n").unwrap();
+    agents::config_io::merge_json_mcp_into_cst_preserving(
+        "omp",
+        &mcp_path.to_string_lossy(),
+        &root,
+        "mcpServers",
+        &servers,
+        agents::config_io::JsonMcpFormat::Standard,
+        None,
+    )
+    .unwrap();
+    std::fs::write(&mcp_path, agents::config_io::cst_to_string_trailing_nl(&root)).unwrap();
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+    assert_eq!(written["mcpServers"]["remote-sse"]["type"], "sse");
+    let scanned = agents::config_io::read_json_mcp(&mcp_path.to_string_lossy(), "mcpServers");
+    assert_eq!(scanned[0]["transport"], "sse https://mcp.example.com/sse");
+
+    // TOML scan preserves http_headers.
+    let toml_text = r#"
+[mcp_servers.api]
+url = "https://mcp.example.com/http"
+[mcp_servers.api.http_headers]
+Authorization = "Bearer secret"
+"#;
+    let toml_scanned = agents::config_io::scan_toml_mcp(toml_text);
+    assert_eq!(toml_scanned[0]["headers"]["Authorization"], "Bearer secret");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

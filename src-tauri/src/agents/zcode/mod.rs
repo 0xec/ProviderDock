@@ -390,7 +390,8 @@ fn restore_provider() -> Result<(), String> {
         })
         .collect();
     let saved = read_sidecar();
-    let clear_default = saved.is_none() && is_our_id(&current_default_provider(&root));
+    let default_is_ours = is_our_id(&current_default_provider(&root));
+    let clear_default = saved.is_none() && default_is_ours;
     let config = root
         .as_object_mut()
         .and_then(|obj| obj.get_mut("config"))
@@ -404,7 +405,9 @@ fn restore_provider() -> Result<(), String> {
         }
         match saved {
             Some(Value::Null) => {
-                config.remove("defaultModelSelection");
+                if default_is_ours {
+                    config.remove("defaultModelSelection");
+                }
             }
             Some(value) => {
                 config.insert("defaultModelSelection".into(), value);
@@ -415,7 +418,8 @@ fn restore_provider() -> Result<(), String> {
             None => {}
         }
     }
-    atomic_write_private("zcode", PROVIDER_FILE, &to_pretty(&root)?)
+    atomic_replace_private(PROVIDER_FILE, &to_pretty(&root)?)?;
+    remove_file_if_exists(&sidecar_path())
 }
 
 impl Agent for ZcodeAgent {

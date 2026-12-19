@@ -85,7 +85,12 @@ pub fn render_json_mcp_map(
                 JsonMcpFormat::Standard => {
                     let url = extract_http_url(&transport);
                     let headers = m_headers(m);
-                    let mut entry = json!({"type": "http", "url": url, "enabled": true});
+                    let kind = if is_sse_transport(&transport) {
+                        "sse"
+                    } else {
+                        "http"
+                    };
+                    let mut entry = json!({"type": kind, "url": url, "enabled": true});
                     if let Value::Object(h) = &headers {
                         if !h.is_empty() {
                             entry["headers"] = headers;
@@ -257,13 +262,26 @@ pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
         }
         let is_remote = !url.trim().is_empty();
         let transport = if is_remote {
-            url.trim().to_string()
+            let trimmed_url = url.trim();
+            let is_sse = entry
+                .get("type")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| t.eq_ignore_ascii_case("sse"));
+            if is_sse
+                && !trimmed_url.to_ascii_lowercase().starts_with("sse ")
+                && !trimmed_url.to_ascii_lowercase().starts_with("sse:")
+            {
+                format!("sse {trimmed_url}")
+            } else {
+                trimmed_url.to_string()
+            }
         } else if let Some(arr) = entry.get("command").and_then(|v| v.as_array()) {
-            arr.iter()
+            let parts: Vec<String> = arr
+                .iter()
                 .filter_map(|c| c.as_str().map(|s| s.trim().to_string()))
                 .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
+                .collect();
+            super::transport::join_shell_args(&parts)
         } else {
             let cmd = str_field(entry, "command").trim().to_string();
             if cmd.is_empty() {
@@ -279,7 +297,7 @@ pub fn read_json_mcp(path_template: &str, key: &str) -> Vec<Value> {
                     }
                 }
             }
-            parts.join(" ")
+            super::transport::join_shell_args(&parts)
         };
 
         let mut env = Map::new();
