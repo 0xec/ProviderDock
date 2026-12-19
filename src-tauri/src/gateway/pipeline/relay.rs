@@ -311,7 +311,37 @@ impl Relay<'_> {
     pub(super) async fn buffered(&self, socket: &mut TcpStream, resp: reqwest::Response) {
         let status = self.status;
         let is_http_error = status >= 400;
-        let bytes = resp.bytes().await.unwrap_or_default();
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                let err_msg = format!("upstream response read failed: {e}");
+                let incoming_codec = codec_for(self.incoming_protocol);
+                let body = serde_json::to_vec(&incoming_codec.encode_error(502, &err_msg))
+                    .unwrap_or_default();
+                write_simple(socket, 502, &body, "application/json").await;
+                let total_ms = self.start.elapsed().as_millis() as i64;
+                super::usage::record_usage(
+                    self.app,
+                    self.models_dev,
+                    self.route,
+                    self.model_id,
+                    self.incoming_model,
+                    self.session_id,
+                    self.thinking_effort,
+                    Usage::default(),
+                    502,
+                    true,
+                    self.start,
+                    total_ms,
+                    false,
+                    0,
+                    false,
+                    err_msg,
+                    super::usage::format_body(self.request_body),
+                );
+                return;
+            }
+        };
         let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
         let mut usage = extract_usage_with_vendor(&bytes, Some(&vendor_extractor));
 

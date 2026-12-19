@@ -190,6 +190,7 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 } else {
                     StopReason::EndTurn
                 };
+                self.drain_open_items(&mut out);
                 self.finished = true;
                 out.push(CanonicalStreamEvent::MessageEnd {
                     stop_reason: self.stop_reason.clone(),
@@ -224,6 +225,21 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
         }
         self.finished = true;
         let mut out = vec![];
+        self.drain_open_items(&mut out);
+        out.push(CanonicalStreamEvent::MessageEnd {
+            stop_reason: if self.has_tool {
+                StopReason::ToolUse
+            } else {
+                self.stop_reason.clone()
+            },
+            usage: Some(self.usage.clone()),
+        });
+        out
+    }
+}
+
+impl OpenAiResponsesStreamDecoder {
+    fn drain_open_items(&mut self, out: &mut Vec<CanonicalStreamEvent>) {
         let mut remaining: Vec<(usize, RespItemKind)> = self.items.drain().collect();
         remaining.sort_by_key(|(i, _)| *i);
         for (idx, kind) in remaining {
@@ -237,15 +253,6 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 }
             }
         }
-        out.push(CanonicalStreamEvent::MessageEnd {
-            stop_reason: if self.has_tool {
-                StopReason::ToolUse
-            } else {
-                self.stop_reason.clone()
-            },
-            usage: Some(self.usage.clone()),
-        });
-        out
     }
 }
 

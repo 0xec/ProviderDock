@@ -74,9 +74,9 @@ pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Par
                         let k_low = k.trim().to_lowercase();
                         let v_trim = v.trim();
                         if k_low == "content-length" {
-                            content_length = v_trim.parse().unwrap_or(0);
-                            if content_length > MAX_BODY_BYTES {
-                                return None;
+                            match v_trim.parse::<usize>() {
+                                Ok(n) if n <= MAX_BODY_BYTES => content_length = n,
+                                _ => return None,
                             }
                         } else if k_low == "transfer-encoding"
                             && v_trim.to_lowercase().contains("chunked")
@@ -152,8 +152,9 @@ pub fn try_decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
         let size = usize::from_str_radix(size_hex, 16).ok()?;
         i = i.checked_add(crlf)?.checked_add(2)?;
         if size == 0 {
-            // Ensure trailing CRLF (or trailers ending in CRLF) is received
-            if raw.get(i..)?.len() >= 2 {
+            // Ensure trailing CRLF (or trailers ending in CRLFCRLF) is received.
+            let tail = raw.get(i..)?;
+            if tail.starts_with(b"\r\n") || find_subsequence(tail, b"\r\n\r\n").is_some() {
                 return Some(out);
             }
             return None;
@@ -241,4 +242,37 @@ pub async fn finish_chunked(socket: &mut tokio::net::TcpStream) {
     let _ = socket.write_all(b"0\r\n\r\n").await;
     let _ = socket.flush().await;
     let _ = socket.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_decoder_validates_terminal_crlf_and_trailers() {
+        assert_eq!(try_decode_chunked(b"5\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(
+            try_decode_chunked(b"5\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n"),
+            Some(b"hello".to_vec())
+        );
+        assert!(try_decode_chunked(b"5\r\nhello\r\n0\r\nxx").is_none());
+        assert!(try_decode_chunked(b"5\r\nhello\r\n0\r\nX-Trailer: 1\r\n").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_http_request_rejects_invalid_content_length() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            read_http_request(&mut sock).await
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nContent-Length: abc\r\n\r\n{}")
+            .await
+            .unwrap();
+        drop(client);
+        assert!(srv.await.unwrap().is_none());
+    }
 }

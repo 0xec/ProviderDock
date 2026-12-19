@@ -1,5 +1,5 @@
 use crate::gateway::router::RouteResolution;
-use crate::model::{ModelSpec, SubscriptionAccount, ThinkingFallbackDirection};
+use crate::model::{ModelSpec, SubscriptionAccount};
 
 /// 把路由改道到指定 Agent 方案的默认绑定（公共逻辑）。
 ///
@@ -43,7 +43,7 @@ pub fn redirect_to_default_binding(
         provider,
         probe_redirected: true,
         original_model: incoming_model.to_string(),
-        thinking_fallback_direction: ThinkingFallbackDirection::Up,
+        thinking_fallback_direction: route.thinking_fallback_direction,
     };
     true
 }
@@ -75,7 +75,7 @@ mod tests {
             provider: None,
             probe_redirected: false,
             original_model: String::new(),
-            thinking_fallback_direction: ThinkingFallbackDirection::Up,
+            thinking_fallback_direction: crate::model::ThinkingFallbackDirection::Up,
         };
         assert!(!redirect_to_default_binding(
             &mut route,
@@ -104,7 +104,7 @@ mod tests {
             provider: None,
             probe_redirected: false,
             original_model: String::new(),
-            thinking_fallback_direction: ThinkingFallbackDirection::Up,
+            thinking_fallback_direction: crate::model::ThinkingFallbackDirection::Up,
         };
         assert!(redirect_to_default_binding(
             &mut not_found_route,
@@ -127,7 +127,7 @@ mod tests {
             provider: None,
             probe_redirected: false,
             original_model: String::new(),
-            thinking_fallback_direction: ThinkingFallbackDirection::Up,
+            thinking_fallback_direction: crate::model::ThinkingFallbackDirection::Up,
         };
         assert!(redirect_to_default_binding(
             &mut other_route,

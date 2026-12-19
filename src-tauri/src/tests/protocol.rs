@@ -576,5 +576,136 @@ fn openai_encoders_inject_stable_cache_affinity_key_when_absent() {
     assert!(out.get("prompt_cache_key").is_none());
 }
 
+#[test]
+fn chat_stream_emits_inline_error_and_handles_parallel_tool_calls_to_anthropic() {
+    let mut err_dec = codec_for(WireProtocol::OpenAiChat).create_stream_decoder("m");
+    let err_events = err_dec.push_sse_event(None, r#"{"error":{"message":"rate limit hit"}}"#);
+    assert!(
+        err_events
+            .iter()
+            .any(|ev| matches!(ev, crate::protocol::ir::CanonicalStreamEvent::Error { message } if message == "rate limit hit")),
+        "expected Error event, got: {err_events:?}"
+    );
+    assert!(err_dec.finish().is_empty());
+
+    // Interleaved parallel tool calls: index 0 start, index 1 start, index 0 args, index 1 args.
+    let mut dec = codec_for(WireProtocol::OpenAiChat).create_stream_decoder("m");
+    let mut enc = codec_for(WireProtocol::Anthropic).create_stream_encoder("m");
+    let chunks = [
+        r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"p\":"}}]}}]}"#,
+        r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"list","arguments":"{\"d\":"}}]}}]}"#,
+        r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.rs\"}"}}]}}]}"#,
+        r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\".\"}"}}]}}]}"#,
+        r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ];
+    let mut all_events = vec![];
+    for c in chunks {
+        let evs = dec.push_sse_event(None, c);
+        assert!(
+            !evs.iter().any(|e| matches!(e, crate::protocol::ir::CanonicalStreamEvent::ToolCallEnd { .. })),
+            "parallel tool calls must not close early: {evs:?}"
+        );
+        all_events.extend(evs);
+    }
+    all_events.extend(dec.finish());
+
+    let mut wire = String::new();
+    for ev in &all_events {
+        for frame in enc.encode_event(ev) {
+            wire.push_str(&String::from_utf8_lossy(&frame));
+        }
+    }
+    assert!(wire.contains("\"name\":\"read\""));
+    assert!(wire.contains("\"name\":\"list\""));
+    assert!(wire.contains("a.rs"));
+    assert!(wire.contains(r#"\".\""#));
+
+    // Verify strictly sequential Anthropic blocks: no delta after stop for the same index.
+    let mut open_idx: Option<u64> = None;
+    let mut closed = std::collections::HashSet::new();
+    for block in wire.split("\n\n").filter(|b| !b.trim().is_empty()) {
+        let Some(data_line) = block.lines().find(|l| l.starts_with("data: ")) else {
+            continue;
+        };
+        let v: Value = serde_json::from_str(&data_line[6..]).unwrap();
+        match v["type"].as_str() {
+            Some("content_block_start") => {
+                assert!(open_idx.is_none(), "block started while another open: {v}");
+                let idx = v["index"].as_u64().unwrap();
+                open_idx = Some(idx);
+            }
+            Some("content_block_delta") => {
+                let idx = v["index"].as_u64().unwrap();
+                assert_eq!(open_idx, Some(idx), "delta sent to non-open block: {v}");
+                assert!(!closed.contains(&idx), "delta sent to closed block: {v}");
+            }
+            Some("content_block_stop") => {
+                let idx = v["index"].as_u64().unwrap();
+                assert_eq!(open_idx, Some(idx), "stop for non-open block: {v}");
+                open_idx = None;
+                closed.insert(idx);
+            }
+            _ => {}
+        }
+    }
+    assert!(open_idx.is_none());
+    assert_eq!(closed.len(), 2);
+}
+
+#[test]
+fn reasoning_effort_and_null_reasoning_content_fallbacks() {
+    // Anthropic adaptive thinking + output_config.effort
+    let anth = codec_for(WireProtocol::Anthropic)
+        .decode_request(&json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 1024,
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": "max"},
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+    assert_eq!(
+        anth.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+        Some("max")
+    );
+
+    // OpenAI Chat chat_template_kwargs.reasoning_effort + null reasoning_content fallback
+    let chat_req = codec_for(WireProtocol::OpenAiChat)
+        .decode_request(&json!({
+            "model": "m",
+            "chat_template_kwargs": {"reasoning_effort": "high"},
+            "messages": [
+                {"role": "assistant", "reasoning_content": null, "reasoning": "think!", "content": "ok"}
+            ]
+        }))
+        .unwrap();
+    assert_eq!(
+        chat_req.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+        Some("high")
+    );
+    assert!(matches!(
+        chat_req.messages[0].content.first(),
+        Some(crate::protocol::ir::ContentPart::Thinking { text, .. }) if text == "think!"
+    ));
+
+    // OpenAI Chat response null reasoning_content fallback
+    let chat_resp = codec_for(WireProtocol::OpenAiChat)
+        .decode_response(&json!({
+            "id": "r1",
+            "model": "m",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "reasoning_content": null, "reasoning": "deep", "content": "ans"},
+                "finish_reason": "stop"
+            }]
+        }))
+        .unwrap();
+    assert!(matches!(
+        chat_resp.content.first(),
+        Some(crate::protocol::ir::ContentPart::Thinking { text, .. }) if text == "deep"
+    ));
+}
+
+
 
 

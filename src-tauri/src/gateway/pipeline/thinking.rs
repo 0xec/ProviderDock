@@ -102,12 +102,69 @@ pub(super) fn apply_passthrough_thinking_override(
     match upstream_protocol {
         WireProtocol::OpenAiChat => {
             if mapped_option_id == "none" {
-                let changed = obj.remove("reasoning_effort").is_some();
+                let mut changed = obj.remove("reasoning_effort").is_some();
+                changed |= obj.remove("enable_thinking").is_some();
+                changed |= obj.remove("thinking").is_some();
+                let remove_reasoning = match obj.get_mut("reasoning").and_then(|r| r.as_object_mut())
+                {
+                    Some(r) => {
+                        changed |= r.remove("effort").is_some();
+                        r.is_empty()
+                    }
+                    None => false,
+                };
+                if remove_reasoning {
+                    obj.remove("reasoning");
+                }
+                let remove_kwargs = match obj
+                    .get_mut("chat_template_kwargs")
+                    .and_then(|k| k.as_object_mut())
+                {
+                    Some(k) => {
+                        changed |= k.remove("reasoning_effort").is_some();
+                        changed |= k.remove("enable_thinking").is_some();
+                        k.is_empty()
+                    }
+                    None => false,
+                };
+                if remove_kwargs {
+                    obj.remove("chat_template_kwargs");
+                }
                 return changed;
             }
-            let changed =
+            let mut changed =
                 obj.get("reasoning_effort").and_then(|v| v.as_str()) != Some(mapped_option_id);
             obj.insert("reasoning_effort".into(), json!(mapped_option_id));
+            if obj.get("enable_thinking").and_then(|v| v.as_bool()) == Some(false) {
+                changed |= obj.remove("enable_thinking").is_some();
+            }
+            changed |= obj.remove("thinking").is_some();
+            let remove_reasoning = match obj.get_mut("reasoning").and_then(|r| r.as_object_mut()) {
+                Some(r) => {
+                    changed |= r.remove("effort").is_some();
+                    r.is_empty()
+                }
+                None => false,
+            };
+            if remove_reasoning {
+                obj.remove("reasoning");
+            }
+            let remove_kwargs = match obj
+                .get_mut("chat_template_kwargs")
+                .and_then(|k| k.as_object_mut())
+            {
+                Some(k) => {
+                    changed |= k.remove("reasoning_effort").is_some();
+                    if k.get("enable_thinking").and_then(|v| v.as_bool()) == Some(false) {
+                        changed |= k.remove("enable_thinking").is_some();
+                    }
+                    k.is_empty()
+                }
+                None => false,
+            };
+            if remove_kwargs {
+                obj.remove("chat_template_kwargs");
+            }
             changed
         }
         WireProtocol::OpenAiResponses => {
@@ -225,6 +282,33 @@ mod tests {
             "none"
         ));
         assert!(body.get("reasoning_effort").is_none());
+
+        let mut dialect = json!({
+            "model": "m",
+            "enable_thinking": true,
+            "chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "xhigh"}
+        });
+        assert!(apply_passthrough_thinking_override(
+            &mut dialect,
+            WireProtocol::OpenAiChat,
+            "none"
+        ));
+        assert!(dialect.get("enable_thinking").is_none());
+        assert!(dialect.get("chat_template_kwargs").is_none());
+
+        let mut dialect_up = json!({
+            "model": "m",
+            "enable_thinking": false,
+            "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": false}
+        });
+        assert!(apply_passthrough_thinking_override(
+            &mut dialect_up,
+            WireProtocol::OpenAiChat,
+            "high"
+        ));
+        assert_eq!(dialect_up["reasoning_effort"], "high");
+        assert!(dialect_up.get("enable_thinking").is_none());
+        assert!(dialect_up.get("chat_template_kwargs").is_none());
 
         let mut body = json!({"reasoning": {"effort": "low", "summary": "auto"}});
         assert!(apply_passthrough_thinking_override(
