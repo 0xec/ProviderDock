@@ -27,10 +27,11 @@ export function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
             onClick={() => setSelectedAgentId(a.id)}
             style={{
               cursor: "pointer",
-              padding: "6px 8px",
-              margin: "3px 3px",
+              padding: "7px 10px",
+              margin: "2px 2px",
               borderRadius: 8,
               background: selected ? token.colorPrimary : undefined,
+              transition: "background-color var(--ui-motion-fast) ease",
             }}
           >
             <Flex

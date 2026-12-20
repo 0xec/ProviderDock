@@ -6,39 +6,38 @@ import {
   Divider,
   Empty,
   Flex,
-  Input,
-  List,
   Modal,
   Segmented,
   Space,
   Switch,
-  Tag,
   Tooltip,
   Typography,
   theme as antdTheme,
 } from "antd";
-import {
-  StarFilled,
-  StarOutlined,
-  CloseOutlined,
-  HolderOutlined,
-  UndoOutlined,
-  SearchOutlined,
-  DownOutlined,
-  UpOutlined,
-} from "@ant-design/icons";
+import { EyeOutlined, UndoOutlined } from "@ant-design/icons";
 import { useSelection, useSnapshot } from "../store";
-import { BrandAvatar, Collapsible, CollapsibleSidebar, Pill, SurfaceCard } from "../components/ui";
+import { BrandAvatar, CollapsibleSidebar, Pill, SurfaceCard } from "../components/ui";
 import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
-import { api, type Binding, type CurrentConfigView } from "../api";
-import { renderHighlightedText } from "../components/agents/highlight";
+import { api, type BindingKey, type CurrentConfigView } from "../api";
 import { AgentThinkingSection } from "../components/agents/AgentThinkingSection";
 import { AgentSidebarList } from "../components/agents/AgentSidebarList";
-import { SubRow } from "../components/agents/SubRow";
+import { ModelPickerPanel } from "../components/agents/ModelPickerPanel";
+import { CallOrderPanel } from "../components/agents/CallOrderPanel";
 
 const { Text, Title } = Typography;
 
-const ENABLED_MODELS_COLLAPSE_LIMIT = 4;
+function SidebarGroupDivider({ label, dark }: { label: string; dark: boolean }) {
+  const lineColor = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+  return (
+    <Flex align="center" gap={8} style={{ margin: "12px 10px 8px" }}>
+      <div style={{ flex: 1, height: 1, background: lineColor }} />
+      <Text type="secondary" style={{ fontSize: 11, lineHeight: 1, whiteSpace: "nowrap" }}>
+        {label}
+      </Text>
+      <div style={{ flex: 1, height: 1, background: lineColor }} />
+    </Flex>
+  );
+}
 
 export default function AgentsPage({
   sidebarOpen,
@@ -58,22 +57,6 @@ export default function AgentsPage({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [resetHovered, setResetHovered] = useState(false);
-  const [modelsExpanded, setModelsExpanded] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
-  // Enabled-model ordering is the gateway's routing priority, so the list is
-  // reorderable by drag; indices are tracked here to avoid a DnD dependency.
-  const dragFrom = useRef(-1);
-  const dragOver = useRef(-1);
-  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const dragCleanup = useRef<(() => void) | null>(null);
-  const [draggingIdx, setDraggingIdx] = useState(-1);
-  const [dragOverIdx, setDragOverIdx] = useState(-1);
-
-  useEffect(() => () => dragCleanup.current?.(), []);
-  useEffect(() => {
-    setModelsExpanded(false);
-    setModelSearch("");
-  }, [selectedAgentId]);
 
   const sorted = useMemo(
     () =>
@@ -85,64 +68,41 @@ export default function AgentsPage({
       ),
     [agents]
   );
-  // Sidebar list split: 已启用 (installed & enabled) / 未启用 (everything
-  // else), both kept in the sidebar's sort order so items move cleanly
-  // across the divider when an agent is toggled.
+
+  // Sidebar list split into 3 groups: 已启用 / 未启用 / 未安装 so items move
+  // cleanly across dividers as agents are installed or toggled.
   const enabledAgents = useMemo(
     () => sorted.filter((a) => a.installed && a.enabled),
     [sorted]
   );
   const disabledAgents = useMemo(
-    () => sorted.filter((a) => !(a.installed && a.enabled)),
+    () => sorted.filter((a) => a.installed && !a.enabled),
     [sorted]
   );
+  const uninstalledAgents = useMemo(
+    () => sorted.filter((a) => !a.installed),
+    [sorted]
+  );
+
   // No fallback: with nothing selected the content pane shows the empty state.
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const enabled = agent?.enabled ?? false;
   const hasThinkingMapping = (agent?.thinkingTiers?.length ?? 0) > 0;
   const showFeaturesCard = !!agent && (agent.supportsAuxiliaryModelLock || hasThinkingMapping);
-  const trimmedModelSearch = modelSearch.trim();
-  const isSearchingModels = trimmedModelSearch.length > 0;
-  const highlightStyle: React.CSSProperties = {
-    backgroundColor: dark ? "rgba(250, 173, 20, 0.32)" : "#ffe58f",
-    color: "inherit",
-    padding: "0 2px",
-    borderRadius: 3,
-  };
-  const visibleBindings = useMemo(() => {
-    const bindings = agent?.bindings ?? [];
-    if (isSearchingModels) {
-      const q = trimmedModelSearch.toLowerCase();
-      return bindings.filter((b) => {
-        const displayName = (b.modelDisplayName || b.modelId).toLowerCase();
-        return (
-          displayName.includes(q) ||
-          b.modelId.toLowerCase().includes(q) ||
-          b.subName.toLowerCase().includes(q)
-        );
-      });
-    }
-    return bindings;
-  }, [agent?.bindings, isSearchingModels, trimmedModelSearch]);
-  const canCollapseModels = (agent?.bindings.length ?? 0) > ENABLED_MODELS_COLLAPSE_LIMIT;
-  const hiddenModelCount = Math.max(0, (agent?.bindings.length ?? 0) - ENABLED_MODELS_COLLAPSE_LIMIT);
-  // The first rows always render; the overflow stays mounted inside
-  // <Collapsible> so both expanding and collapsing animate.
-  const collapseActive = canCollapseModels && !isSearchingModels;
-  const tailOpen = collapseActive && modelsExpanded;
-  const headBindings = collapseActive
-    ? visibleBindings.slice(0, ENABLED_MODELS_COLLAPSE_LIMIT)
-    : visibleBindings;
-  const tailBindings = collapseActive
-    ? visibleBindings.slice(ENABLED_MODELS_COLLAPSE_LIMIT)
-    : [];
-  // Drag targeting only considers rows that are actually on screen.
-  const dragCount = tailOpen ? visibleBindings.length : headBindings.length;
 
-  const boundFor = (subId: string) =>
-    agent?.bindings.filter((b) => b.subId === subId).map((b) => b.modelId) ?? [];
+  const bindingIndexMap = useMemo(() => {
+    const map = new Map<BindingKey, number>();
+    (agent?.bindings ?? []).forEach((b, idx) => {
+      map.set(`${b.subId}::${b.modelId}`, idx);
+    });
+    return map;
+  }, [agent?.bindings]);
 
   const previewSeqRef = useRef(0);
+  useEffect(() => {
+    setShowPreview(false);
+  }, [selectedAgentId]);
+
   const openPreview = async () => {
     if (!agent) return;
     const seq = ++previewSeqRef.current;
@@ -201,130 +161,8 @@ export default function AgentsPage({
       : "（配置文件尚未创建）"
     : generatedPreview || "（暂无内容）";
 
-  const renderBindingRow = (b: Binding, index: number) => {
-    if (!agent) return null;
-    const isDragging = draggingIdx === index;
-    const showTopLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx > index;
-    const showBottomLine = draggingIdx >= 0 && dragOverIdx === index && draggingIdx < index;
-    const modelLabel = b.modelDisplayName || b.modelId;
-    return (
-      <div
-        ref={(el) => {
-          rowRefs.current[index] = index < dragCount ? el : null;
-        }}
-        onMouseDown={(e) => {
-          if (e.button !== 0 || isSearchingModels || dragCount < 2) return;
-          if ((e.target as HTMLElement).closest("button, a, input, [role='button']")) return;
-          e.preventDefault();
-          const startY = e.clientY;
-          let active = false;
-          dragCleanup.current?.();
-
-          const findTargetIndex = (clientY: number) => {
-            const count = dragCount;
-            for (let i = 0; i < count; i++) {
-              const el = rowRefs.current[i];
-              if (!el) continue;
-              const rect = el.getBoundingClientRect();
-              if (clientY <= rect.bottom) {
-                return i;
-              }
-            }
-            return count - 1;
-          };
-
-          const onMove = (ev: MouseEvent) => {
-            if (!active) {
-              if (Math.abs(ev.clientY - startY) <= 4) return;
-              active = true;
-              dragFrom.current = index;
-              dragOver.current = index;
-              setDraggingIdx(index);
-              setDragOverIdx(index);
-            }
-            const nextIdx = findTargetIndex(ev.clientY);
-            if (dragOver.current !== nextIdx) {
-              dragOver.current = nextIdx;
-              setDragOverIdx(nextIdx);
-            }
-          };
-
-          const teardown = (commit: boolean) => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
-            dragCleanup.current = null;
-            if (active) {
-              const from = dragFrom.current;
-              const to = dragOver.current;
-              setDraggingIdx(-1);
-              setDragOverIdx(-1);
-              dragFrom.current = -1;
-              dragOver.current = -1;
-              if (commit && from >= 0 && to >= 0 && from !== to) {
-                run(() => api.moveModelBinding(agent.id, from, to));
-              }
-            }
-          };
-          const onUp = () => teardown(true);
-
-          dragCleanup.current = () => teardown(false);
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
-        }}
-        style={{
-          cursor: isSearchingModels || dragCount < 2 ? "default" : draggingIdx >= 0 ? "grabbing" : "grab",
-          userSelect: "none",
-          WebkitUserSelect: "none",
-          opacity: isDragging ? 0.45 : 1,
-          boxShadow: showTopLine
-            ? `inset 0 2px 0 0 ${token.colorPrimary}`
-            : showBottomLine
-            ? `inset 0 -2px 0 0 ${token.colorPrimary}`
-            : undefined,
-          transition: "opacity 0.12s ease",
-        }}
-      >
-        <List.Item
-          style={{ padding: "4px 0" }}
-          actions={[
-            <Tooltip title={b.isDefault ? "默认模型" : "设为默认"} key="star">
-              <Button
-                type="text"
-                size="small"
-                icon={b.isDefault ? <StarFilled style={{ color: "#faad14" }} /> : <StarOutlined />}
-                onClick={() => run(() => api.setDefaultModel(agent.id, b.subId, b.modelId))}
-              />
-            </Tooltip>,
-            <Button
-              key="rm"
-              type="text"
-              size="small"
-              danger
-              icon={<CloseOutlined />}
-              onClick={() => run(() => api.toggleModelBinding(agent.id, b.subId, b.modelId))}
-            />,
-          ]}
-        >
-          <Space size={6}>
-            {!isSearchingModels && (
-              <HolderOutlined style={{ color: "rgba(128,128,128,0.7)", fontSize: 12 }} />
-            )}
-            <Tag style={{ marginInlineEnd: 0 }}>
-              {isSearchingModels
-                ? renderHighlightedText(b.subName, trimmedModelSearch, highlightStyle)
-                : b.subName}
-            </Tag>
-            <Text style={{ fontSize: 12 }}>
-              {isSearchingModels
-                ? renderHighlightedText(modelLabel, trimmedModelSearch, highlightStyle)
-                : modelLabel}
-            </Text>
-            {b.isDefault && <Tag color="gold" style={{ marginInlineEnd: 0 }}>默认</Tag>}
-          </Space>
-        </List.Item>
-      </div>
-    );
-  };
+  const hasAboveDisabled = enabledAgents.length > 0;
+  const hasAboveUninstalled = enabledAgents.length > 0 || disabledAgents.length > 0;
 
   return (
     <Flex style={{ height: "100%", width: "100%" }}>
@@ -336,49 +174,36 @@ export default function AgentsPage({
             overflow: "auto",
             borderRight: `1px solid ${token.colorBorderSecondary}`,
             background: dark ? SIDEBAR_DARK_BG : token.colorBgElevated,
-            padding: "6px 4px",
+            padding: "8px 6px",
           }}
         >
-          {enabledAgents.length === 0 && disabledAgents.length === 0 ? (
+          {enabledAgents.length === 0 &&
+          disabledAgents.length === 0 &&
+          uninstalledAgents.length === 0 ? (
             <Text type="secondary" style={{ fontSize: 12, padding: "8px 10px", display: "block" }}>
               暂无 Agent
             </Text>
           ) : (
             <>
               {enabledAgents.length > 0 && <AgentSidebarList agents={enabledAgents} />}
-              {enabledAgents.length > 0 && disabledAgents.length > 0 && (
-                <Flex align="center" gap={8} style={{ margin: "12px 8px" }}>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: 1,
-                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
-                    }}
-                  />
-                  <Text
-                    type="secondary"
-                    style={{ fontSize: 11, lineHeight: 1, whiteSpace: "nowrap" }}
-                  >
-                    未启用
-                  </Text>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: 1,
-                      background: dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.16)",
-                    }}
-                  />
-                </Flex>
+              {disabledAgents.length > 0 && (
+                <>
+                  {hasAboveDisabled && <SidebarGroupDivider label="未启用" dark={dark} />}
+                  <AgentSidebarList agents={disabledAgents} />
+                </>
               )}
-              {disabledAgents.length > 0 && <AgentSidebarList agents={disabledAgents} />}
+              {uninstalledAgents.length > 0 && (
+                <>
+                  {hasAboveUninstalled && <SidebarGroupDivider label="未安装" dark={dark} />}
+                  <AgentSidebarList agents={uninstalledAgents} />
+                </>
+              )}
             </>
           )}
         </div>
       </CollapsibleSidebar>
 
-      <div
-        style={{ flex: 1, overflow: "auto", minWidth: 0 }}
-      >
+      <div style={{ flex: 1, overflow: "auto", minWidth: 0 }}>
         <Flex
           key={agent?.id ?? "empty"}
           vertical
@@ -389,211 +214,188 @@ export default function AgentsPage({
           {!agent ? (
             <Empty />
           ) : (
-          <>
-            <SurfaceCard>
-              <Flex align="center" gap={12} wrap>
-                <BrandAvatar name={agent.id} glyph={agent.glyph} color="currentColor" size={44} />
-                <Flex vertical flex={1} style={{ minWidth: 200 }}>
-                  <Space size={6}>
-                    <Title level={5} style={{ margin: 0 }}>{agent.name}</Title>
-                    {!agent.installed && <Pill tone="neutral">未安装</Pill>}
-                    <Pill tone={enabled ? "success" : "neutral"}>
-                      {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
-                    </Pill>
-                  </Space>
-                  <Tooltip title={agent.configPath}>
-                    <Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 520 }}>
-                      {agent.configPath}
-                    </Text>
-                  </Tooltip>
-                </Flex>
-                <Space size={8}>
-                  <Tooltip title="恢复为官方出厂默认配置">
-                    <button
-                      type="button"
-                      aria-label="重置为默认"
-                      onClick={confirmResetToDefault}
-                      onMouseEnter={() => setResetHovered(true)}
-                      onMouseLeave={() => setResetHovered(false)}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4,
-                        padding: "1px 8px",
-                        borderRadius: 999,
-                        border: "none",
-                        fontSize: 11,
-                        fontWeight: 500,
-                        lineHeight: "18px",
-                        whiteSpace: "nowrap",
-                        cursor: "pointer",
-                        transition: "background 0.15s ease, color 0.15s ease",
-                        background: resetHovered ? token.colorFill : token.colorFillSecondary,
-                        color: resetHovered ? token.colorText : token.colorTextSecondary,
-                      }}
-                    >
-                      <UndoOutlined style={{ fontSize: 10 }} />
-                      重置为默认
-                    </button>
-                  </Tooltip>
-                  <Text type="secondary">{enabled ? "已启用" : "未启用"}</Text>
-                  <Switch checked={enabled} onChange={() => run(() => api.toggleAgentEnabled(agent.id))} />
-                </Space>
-              </Flex>
-
-              <Divider style={{ margin: "12px 0" }} />
-
-              <Flex align="center" gap={12} wrap>
-                <Segmented
-                  value={agent.routeMode === "proxy" ? "proxy" : "direct"}
-                  onChange={(v) => run(() => api.setAgentRouteMode(agent.id, String(v)))}
-                  options={[
-                    { label: "直写配置", value: "direct" },
-                    { label: "本地路由", value: "proxy" },
-                  ]}
-                />
-                <Text type={agent.routeMode === "proxy" && enabled ? undefined : "secondary"} style={{ flex: 1 }} ellipsis>
-                  {!enabled
-                    ? agent.routeMode === "proxy"
-                      ? "未启用 · 启用后将走本地网关（自动分流 + 精确统计）"
-                      : "未启用 · 启用后将直连服务商真实端点"
-                    : agent.routeMode === "proxy"
-                    ? "本地网关 · 自动分流 + 精确统计"
-                    : "直连服务商真实端点"}
-                </Text>
-                <Button onClick={openPreview}>预览文件</Button>
-              </Flex>
-            </SurfaceCard>
-
-            <SurfaceCard
-              title="已启用模型"
-              extra={
+            <>
+              {/* Top agent header & mode bar */}
+              <SurfaceCard styles={{ body: { padding: "14px 16px" } }}>
                 <Flex align="center" gap={12} wrap>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    {enabled
-                      ? "拖拽调整顺序，点 ★ 设为默认，点 × 移除，修改实时写入配置"
-                      : "拖拽调整顺序，点 ★ 设为默认，点 × 移除，启用 Agent 后写入配置"}
-                  </Text>
-                  {agent.bindings.length > 0 && (
-                    <Input
-                      size="small"
-                      allowClear
-                      prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-                      placeholder="搜索模型..."
-                      value={modelSearch}
-                      onChange={(e) => setModelSearch(e.target.value)}
-                      style={{ width: 180 }}
-                    />
-                  )}
-                </Flex>
-              }
-              styles={visibleBindings.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
-            >
-              {agent.bindings.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未启用任何模型" />
-              ) : visibleBindings.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
-              ) : (
-                <>
-                  <List
-                    size="small"
-                    dataSource={headBindings}
-                    renderItem={(b, index) => renderBindingRow(b, index)}
-                  />
-                  {collapseActive && (
-                    <Collapsible open={tailOpen}>
-                      <List
-                        size="small"
-                        dataSource={tailBindings}
-                        renderItem={(b, index) =>
-                          renderBindingRow(b, ENABLED_MODELS_COLLAPSE_LIMIT + index)
-                        }
-                      />
-                    </Collapsible>
-                  )}
-                  {canCollapseModels && !isSearchingModels && (
-                    <Flex
-                      justify="center"
-                      style={{
-                        borderTop: `1px solid ${token.colorSplit}`,
-                        padding: "6px 0 4px",
-                      }}
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={modelsExpanded ? <UpOutlined /> : <DownOutlined />}
-                        onClick={() => setModelsExpanded((v) => !v)}
-                        style={{ color: token.colorTextSecondary, fontSize: 12 }}
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 5,
+                      borderRadius: 10,
+                      border: `1px solid ${token.colorBorderSecondary}`,
+                      background: dark ? "rgba(255, 255, 255, 0.04)" : token.colorFillQuaternary,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <BrandAvatar name={agent.id} glyph={agent.glyph} color="currentColor" size={34} />
+                  </div>
+                  <Flex vertical flex={1} gap={2} style={{ minWidth: 200 }}>
+                    <Space size={6} wrap>
+                      <Title level={5} style={{ margin: 0, lineHeight: "22px" }}>
+                        {agent.name}
+                      </Title>
+                      {!agent.installed && <Pill tone="neutral">未安装</Pill>}
+                      <Pill tone={enabled ? "success" : "neutral"}>
+                        {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
+                      </Pill>
+                    </Space>
+                    <Tooltip title={agent.configPath}>
+                      <Text
+                        type="secondary"
+                        ellipsis
+                        style={{
+                          fontSize: 11.5,
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                          maxWidth: 580,
+                        }}
                       >
-                        {modelsExpanded ? "收起" : `展开全部（还有 ${hiddenModelCount} 个）`}
-                      </Button>
+                        {agent.configPath}
+                      </Text>
+                    </Tooltip>
+                  </Flex>
+                  <Space size={10}>
+                    <Tooltip title="恢复为官方出厂默认配置">
+                      <button
+                        type="button"
+                        aria-label="重置为默认"
+                        onClick={confirmResetToDefault}
+                        onMouseEnter={() => setResetHovered(true)}
+                        onMouseLeave={() => setResetHovered(false)}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          height: 26,
+                          padding: "0 10px",
+                          borderRadius: 999,
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          fontSize: 12,
+                          fontWeight: 500,
+                          lineHeight: 1,
+                          whiteSpace: "nowrap",
+                          cursor: "pointer",
+                          transition: "background 0.15s ease, color 0.15s ease",
+                          background: resetHovered ? token.colorFillSecondary : "transparent",
+                          color: resetHovered ? token.colorText : token.colorTextSecondary,
+                        }}
+                      >
+                        <UndoOutlined style={{ fontSize: 11 }} />
+                        重置为默认
+                      </button>
+                    </Tooltip>
+                    <Space size={6}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {enabled ? "已启用" : "未启用"}
+                      </Text>
+                      <Switch
+                        checked={enabled}
+                        onChange={() => run(() => api.toggleAgentEnabled(agent.id))}
+                      />
+                    </Space>
+                  </Space>
+                </Flex>
+
+                <Divider style={{ margin: "12px 0" }} />
+
+                <Flex align="center" gap={12} wrap>
+                  <Segmented
+                    value={agent.routeMode === "proxy" ? "proxy" : "direct"}
+                    onChange={(v) => run(() => api.setAgentRouteMode(agent.id, String(v)))}
+                    options={[
+                      { label: "直写配置", value: "direct" },
+                      { label: "本地路由", value: "proxy" },
+                    ]}
+                  />
+                  <Text
+                    type={agent.routeMode === "proxy" && enabled ? undefined : "secondary"}
+                    style={{ flex: 1, fontSize: 12 }}
+                    ellipsis
+                  >
+                    {!enabled
+                      ? agent.routeMode === "proxy"
+                        ? "未启用 · 启用后将走本地网关（自动分流 + 精确统计）"
+                        : "未启用 · 启用后将直连服务商真实端点"
+                      : agent.routeMode === "proxy"
+                      ? "本地网关 · 自动分流 + 精确统计"
+                      : "直连服务商真实端点"}
+                  </Text>
+                  <Button
+                    size="small"
+                    icon={<EyeOutlined />}
+                    onClick={openPreview}
+                    style={{ borderRadius: 999, paddingInline: 12 }}
+                  >
+                    预览文件
+                  </Button>
+                </Flex>
+              </SurfaceCard>
+
+              {/* Main dual-column workspace: model picker (left) + call order (right) */}
+              <div className="agents-workspace-grid">
+                <ModelPickerPanel
+                  agentId={agent.id}
+                  subscriptions={subscriptions}
+                  bindingIndexMap={bindingIndexMap}
+                  onToggleModel={(subId, modelId) =>
+                    run(() => api.toggleModelBinding(agent.id, subId, modelId))
+                  }
+                  onToggleAllForSub={(subId) =>
+                    run(() => api.toggleAllModelsForSub(agent.id, subId))
+                  }
+                  onOpenPool={onOpenPool}
+                />
+                <CallOrderPanel
+                  agentId={agent.id}
+                  enabled={enabled}
+                  routeMode={agent.routeMode}
+                  bindings={agent.bindings}
+                  onMove={(from, to) => run(() => api.moveModelBinding(agent.id, from, to))}
+                  onSetDefault={(subId, modelId) =>
+                    run(() => api.setDefaultModel(agent.id, subId, modelId))
+                  }
+                  onRemove={(subId, modelId) =>
+                    run(() => api.toggleModelBinding(agent.id, subId, modelId))
+                  }
+                />
+              </div>
+
+              {/* Agent-specific features (auxiliary model lock & thinking mapping) */}
+              {showFeaturesCard && (
+                <SurfaceCard title="特性">
+                  {agent.supportsAuxiliaryModelLock && (
+                    <Flex justify="space-between" align="center" gap={16} style={{ padding: "12px 0" }}>
+                      <Flex vertical style={{ minWidth: 0, flex: 1 }}>
+                        <Text strong style={{ display: "block" }}>
+                          锁定辅助模型为当前活跃模型（BETA）
+                        </Text>
+                        <Text
+                          type="secondary"
+                          style={{ display: "block", marginTop: 4, fontSize: 12, lineHeight: 1.6 }}
+                        >
+                          该功能仍在测试中。开启后，如“标题生成”、”模型健康度探测“这一类小请求将锁定到你在Agent中选择的当前模型（Agent默认不一定会使用你选择的模型去处理小请求，所以有时候在「用量」页面可看到即使选择模型A，但可能出现模型B或其他模型的请求量）。
+                        </Text>
+                      </Flex>
+                      <div style={{ flexShrink: 0 }}>
+                        <Switch
+                          checked={agent.lockAuxiliaryModel}
+                          onChange={(checked) =>
+                            run(() => api.setLockAuxiliaryModel(agent.id, checked))
+                          }
+                        />
+                      </div>
                     </Flex>
                   )}
-                </>
-              )}
-            </SurfaceCard>
-
-            <SurfaceCard
-              title="从订阅池多选模型"
-              extra={<Button type="link" onClick={onOpenPool}>管理订阅池</Button>}
-              styles={subscriptions.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
-            >
-              {subscriptions.length === 0 ? (
-                <Flex align="center" justify="space-between">
-                  <Text type="secondary">订阅池暂无可用订阅，请先前往「订阅池」添加账号与模型</Text>
-                  <Button type="primary" onClick={onOpenPool}>前往订阅池</Button>
-                </Flex>
-              ) : (
-                <List
-                  size="small"
-                  dataSource={subscriptions}
-                  renderItem={(s) => (
-                    <SubRow
-                      key={s.id}
-                      sub={s}
-                      bound={boundFor(s.id)}
-                      onToggle={(mid) => run(() => api.toggleModelBinding(agent.id, s.id, mid))}
-                      onToggleAll={() => run(() => api.toggleAllModelsForSub(agent.id, s.id))}
-                    />
+                  {agent.supportsAuxiliaryModelLock && hasThinkingMapping && (
+                    <Divider style={{ margin: "12px 0" }} />
                   )}
-                />
+                  {hasThinkingMapping && <AgentThinkingSection agent={agent} />}
+                </SurfaceCard>
               )}
-            </SurfaceCard>
-
-            {showFeaturesCard && (
-              <SurfaceCard title="特性">
-                {agent.supportsAuxiliaryModelLock && (
-                <Flex justify="space-between" align="center" gap={16} style={{ padding: "12px 0" }}>
-                  <Flex vertical style={{ minWidth: 0, flex: 1 }}>
-                    <Text strong style={{ display: "block" }}>
-                      锁定辅助模型为当前活跃模型（BETA）
-                    </Text>
-                    <Text
-                      type="secondary"
-                      style={{ display: "block", marginTop: 4, fontSize: 12, lineHeight: 1.6 }}
-                    >
-                      该功能仍在测试中。开启后，如“标题生成”、”模型健康度探测“这一类小请求将锁定到你在Agent中选择的当前模型（Agent默认不一定会使用你选择的模型去处理小请求，所以有时候在「用量」页面可看到即使选择模型A，但可能出现模型B或其他模型的请求量）。
-                    </Text>
-                  </Flex>
-                  <div style={{ flexShrink: 0 }}>
-                    <Switch
-                      checked={agent.lockAuxiliaryModel}
-                      onChange={(checked) =>
-                        run(() => api.setLockAuxiliaryModel(agent.id, checked))
-                      }
-                    />
-                  </div>
-                </Flex>
-                )}
-                {agent.supportsAuxiliaryModelLock && hasThinkingMapping && (
-                  <Divider style={{ margin: "12px 0" }} />
-                )}
-                {hasThinkingMapping && <AgentThinkingSection agent={agent} />}
-              </SurfaceCard>
-            )}
-          </>
-        )}
+            </>
+          )}
         </Flex>
       </div>
 
