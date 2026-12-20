@@ -1,6 +1,6 @@
 //! Usage-log and analytics operations over the persisted usage logs.
 
-use crate::analytics::compute_analytics;
+use crate::analytics::compute_analytics_at;
 use crate::state::AppState;
 use serde_json::{json, Value};
 
@@ -12,8 +12,7 @@ pub fn logs(app: &AppState, limit: i64) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub fn date_range_bounds(range: &str) -> (String, Option<String>) {
-    let today = chrono::Local::now().date_naive();
+fn date_range_bounds_at(range: &str, today: chrono::NaiveDate) -> (String, Option<String>) {
     let today_str = today.format("%Y-%m-%d").to_string();
     let days: Option<u64> = match range {
         "today" => Some(1),
@@ -30,15 +29,11 @@ pub fn date_range_bounds(range: &str) -> (String, Option<String>) {
     (today_str, cutoff_str)
 }
 
-pub fn logs_page(
-    app: &AppState,
-    agent_filter: &str,
-    range: &str,
-    page: i64,
-    page_size: i64,
-) -> Value {
-    let (today_str, cutoff_str) = date_range_bounds(range);
+pub fn date_range_bounds(range: &str) -> (String, Option<String>) {
+    date_range_bounds_at(range, chrono::Local::now().date_naive())
+}
 
+fn resolve_agent_filter_names(agent_filter: &str) -> Vec<String> {
     let mut agent_names: Vec<String> = vec![];
     if !agent_filter.is_empty() && agent_filter != "all" && agent_filter != "全部" {
         let low = agent_filter.to_lowercase();
@@ -54,6 +49,18 @@ pub fn logs_page(
             agent_names.push(desc.display_name.to_string());
         }
     }
+    agent_names
+}
+
+pub fn logs_page(
+    app: &AppState,
+    agent_filter: &str,
+    range: &str,
+    page: i64,
+    page_size: i64,
+) -> Value {
+    let (today_str, cutoff_str) = date_range_bounds(range);
+    let agent_names = resolve_agent_filter_names(agent_filter);
 
     let safe_size = page_size.clamp(1, 200);
     let safe_page = page.max(1);
@@ -87,17 +94,19 @@ pub fn analytics(
     metric_idx: i32,
     range: &str,
 ) -> Value {
-    let (today_str, cutoff_str) = date_range_bounds(range);
+    let today_date = chrono::Local::now().date_naive();
+    let (today_str, cutoff_str) = date_range_bounds_at(range, today_date);
+    let agent_names = resolve_agent_filter_names(agent_filter);
     let rows = app
         .db
         .lock()
         .ok()
         .and_then(|db| {
-            db.load_usage_logs_filtered(cutoff_str.as_deref(), &today_str, 100_000)
+            db.load_usage_logs_filtered(&agent_names, cutoff_str.as_deref(), &today_str, 100_000)
                 .ok()
         })
         .unwrap_or_default();
-    compute_analytics(&rows, agent_filter, metric_idx, range)
+    compute_analytics_at(&rows, agent_filter, metric_idx, range, today_date)
 }
 
 pub fn clear_logs(app: &AppState) -> String {

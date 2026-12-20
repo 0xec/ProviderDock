@@ -110,8 +110,12 @@ pub fn run() {
                 }
                 // Keep these as immediate checkpoints for close, focus changes
                 // and quit paths.
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // Prevent destroying the float NSWindow so native observers
+                    // and cached window state stay valid for the lifetime of the app.
+                    api.prevent_close();
                     window::save_float_position(window);
+                    let _ = window.hide();
                 }
                 if let tauri::WindowEvent::Focused(false) = event {
                     window::save_float_position(window);
@@ -130,6 +134,10 @@ pub fn run() {
             widget_sync::init_widget_refresh_listener(&state);
             widget_sync::sync_widget_state(&state);
 
+            // Ensure per-install local gateway auth token exists; if newly generated
+            // on upgrade, refresh enabled agent configs so they pick up the new token.
+            let (_, gateway_token_created) = gateway::ensure_gateway_auth_token();
+
             // Seed gateway port from the persisted setting (single source of truth).
             let port = ops::common::gateway_port(&state);
             state.gateway.port.store(port, Ordering::SeqCst);
@@ -137,6 +145,21 @@ pub fn run() {
                 state
                     .gateway
                     .start(port, state.clone(), state.models_dev.clone());
+            }
+            if gateway_token_created {
+                let token_refresh_state = state.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let errs = ops::common::refresh_enabled_agent_configs(&token_refresh_state);
+                    if !errs.is_empty() {
+                        logger::warn(
+                            "providerdock.gateway",
+                            &format!(
+                                "Initial gateway token agent refresh had errors: {}",
+                                errs.join("; ")
+                            ),
+                        );
+                    }
+                });
             }
 
             // Restore the main window position saved at the last close/quit.
@@ -167,6 +190,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::get_snapshot,
+            commands::app::get_floating_widget_snapshot,
+            commands::app::get_available_update,
             commands::agents::toggle_agent_enabled,
             commands::agents::set_agent_route_mode,
             commands::agents::set_lock_auxiliary_model,

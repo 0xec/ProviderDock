@@ -73,6 +73,7 @@ pub struct QuotaFetchCtx<'a> {
 #[derive(Clone, Debug)]
 pub struct UpstreamRequest {
     pub url: String,
+    pub method: String,
     pub post: bool,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -80,6 +81,7 @@ pub struct UpstreamRequest {
 
 pub struct UpstreamBuildCtx<'a> {
     pub sub: &'a SubscriptionAccount,
+    pub method: &'a str,
     pub client_headers: &'a [(String, String)],
     pub session_id: &'a str,
     pub upstream_path: &'a str,
@@ -130,7 +132,7 @@ pub trait Provider: Send + Sync {
         if supported.contains(&incoming) {
             // Endpoint hint override for Anthropic-specific endpoints
             if incoming != WireProtocol::Anthropic
-                && sub.endpoint.to_lowercase().contains("anthropic")
+                && endpoint_looks_anthropic(&sub.endpoint)
                 && supported.contains(&WireProtocol::Anthropic)
             {
                 return WireProtocol::Anthropic;
@@ -211,6 +213,7 @@ pub trait Provider: Send + Sync {
                 .build_quota_request(sub)
                 .filter(|r| !r.url.trim().is_empty())
                 .ok_or_else(|| "该 Provider 未配置额度查询接口".to_string())?;
+            validate_quota_url(&req.url)?;
 
             let mut builder = if req.post {
                 ctx.client
@@ -232,21 +235,21 @@ pub trait Provider: Send + Sync {
                     sub.id,
                     sub.provider_id,
                     if req.post { "POST" } else { "GET" },
-                    req.url
+                    crate::gateway::pipeline::sanitize_url_for_log(&req.url)
                 ),
             );
 
-            let resp = builder.send().await.map_err(|e| e.to_string())?;
+            let resp = builder.send().await.map_err(|e| e.without_url().to_string())?;
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = read_quota_body_bounded(resp, 2 * 1024 * 1024).await?;
 
             crate::logger::info(
                 "providerdock.quota",
                 &format!(
-                    "Quota response: sub={} httpStatus={} body={}",
+                    "Quota response: sub={} httpStatus={} bytes={}",
                     sub.name,
                     status.as_u16(),
-                    body.chars().take(2048).collect::<String>()
+                    body.len()
                 ),
             );
 
@@ -351,6 +354,68 @@ pub fn join_endpoint_path(endpoint: &str, path: &str) -> String {
     format!("{}{}", ep, p)
 }
 
+pub fn endpoint_looks_anthropic(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint.trim())
+        .ok()
+        .is_some_and(|u| {
+            u.host_str()
+                .is_some_and(|h| h.to_ascii_lowercase().contains("anthropic"))
+                || u.path().to_ascii_lowercase().contains("/anthropic")
+        })
+}
+
+pub fn validate_quota_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("额度接口 URL 无效: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("额度接口 URL 不允许包含凭据".into());
+    }
+    let is_loopback = parsed.host_str().is_some_and(|h| {
+        matches!(
+            h.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "[::1]"
+        )
+    });
+    if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback) {
+        Ok(())
+    } else {
+        Err("额度接口 URL 必须使用 https://（仅本地回环地址允许 http://）".into())
+    }
+}
+
+pub async fn read_quota_body_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err("额度响应体超出大小限制".into());
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("额度响应体超出大小限制".into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+pub fn sanitize_ascii_session_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= 256 && trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Some(trimmed.to_string());
+    }
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(trimmed.as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    Some(format!("ses_{}", &hex[..20]))
+}
+
 pub fn has_header(headers: &[(String, String)], name: &str) -> bool {
     headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
 }
@@ -359,9 +424,20 @@ pub fn default_build_upstream_request(
     base_endpoint: &str,
     ctx: &UpstreamBuildCtx<'_>,
 ) -> UpstreamRequest {
+    let resolved_method = if ctx.method.trim().is_empty() {
+        if ctx.body.is_empty() {
+            "GET"
+        } else {
+            "POST"
+        }
+    } else {
+        ctx.method.trim()
+    };
+    let is_post = resolved_method.eq_ignore_ascii_case("POST");
     let mut req = UpstreamRequest {
         url: join_endpoint_path(base_endpoint, ctx.upstream_path),
-        post: !ctx.body.is_empty(),
+        method: resolved_method.to_ascii_uppercase(),
+        post: is_post,
         headers: vec![
             ("Content-Type".into(), "application/json".into()),
             ("Accept".into(), "application/json".into()),

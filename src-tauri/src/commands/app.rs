@@ -19,6 +19,19 @@ pub(crate) fn get_snapshot(app: tauri::State<'_, App>) -> Value {
 }
 
 #[tauri::command]
+pub(crate) fn get_floating_widget_snapshot(app: tauri::State<'_, App>) -> Value {
+    let hub = app.inner().clone();
+    let mut base = snapshot::floating_widget_snapshot(&hub);
+    base["settings"] = ops::settings::get_settings(&hub);
+    base
+}
+
+#[tauri::command]
+pub(crate) fn get_available_update(app: tauri::State<'_, App>) -> Option<updater::UpdateInfo> {
+    app.available_update()
+}
+
+#[tauri::command]
 pub(crate) fn gateway_running(app: tauri::State<'_, App>) -> bool {
     app.gateway.is_running()
 }

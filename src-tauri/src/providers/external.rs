@@ -34,6 +34,15 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 256 * 1024 {
+                crate::logger::warn(
+                    "providerdock.plugin",
+                    &format!("外部 Provider 文件过大 (>256 KiB): {}", path.display()),
+                );
+                continue;
+            }
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
@@ -66,12 +75,37 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
             .unwrap_or("")
             .trim()
             .to_string();
-        if id.is_empty() || name.is_empty() {
+        if id.is_empty()
+            || name.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
             crate::logger::warn(
                 "providerdock.plugin",
-                &format!("外部 Provider 缺少 id/displayName: {}", path.display()),
+                &format!("外部 Provider 缺少或非法 id/displayName: {}", path.display()),
             );
             continue;
+        }
+        let default_endpoint = obj
+            .get("defaultEndpoint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !default_endpoint.is_empty() {
+            let valid = reqwest::Url::parse(&default_endpoint).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            });
+            if !valid {
+                crate::logger::warn(
+                    "providerdock.plugin",
+                    &format!("外部 Provider defaultEndpoint 非法: {}", path.display()),
+                );
+                continue;
+            }
         }
         let mut protocols: Vec<String> = obj
             .get("protocols")
@@ -119,11 +153,7 @@ pub fn load_external_providers() -> Vec<Arc<dyn Provider>> {
                     .to_string(),
                 supported_protocols: protocols,
                 quota_mode: quota_mode.to_string(),
-                default_endpoint: obj
-                    .get("defaultEndpoint")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                default_endpoint,
                 default_models,
             },
         }));

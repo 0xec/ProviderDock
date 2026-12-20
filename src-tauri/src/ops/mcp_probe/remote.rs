@@ -5,9 +5,6 @@ use super::util::compact_snippet;
 use crate::agents::config_io::{extract_http_url, m_headers};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
 use serde_json::Value;
-use std::time::Duration;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 // ---------- Remote HTTP / SSE probing ----------
 
@@ -17,11 +14,27 @@ enum StreamableError {
     Terminal(String),
 }
 
+use crate::ops::mcp_bridge::{build_http_client, read_http_bytes_bounded, same_origin};
+
+const MAX_PROBE_BODY_BYTES: usize = 4 * 1024 * 1024;
+const RESERVED_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "content-type",
+    "accept",
+];
+
 fn build_custom_headers(entry: &Value) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     if let Some(obj) = m_headers(entry).as_object() {
         for (k, v) in obj {
-            let name = HeaderName::from_bytes(k.trim().as_bytes())
+            let trimmed = k.trim();
+            if RESERVED_HEADERS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+                return Err(format!("不允许覆盖保留请求头: {}", trimmed));
+            }
+            let name = HeaderName::from_bytes(trimmed.as_bytes())
                 .map_err(|_| format!("请求头名称非法: {}", k))?;
             let val_str = v.as_str().unwrap_or("");
             let val = HeaderValue::from_str(val_str)
@@ -237,7 +250,10 @@ async fn try_streamable_http(
         return Err(StreamableError::FallbackEligible(format!("HTTP {}", code)));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_http_bytes_bounded(resp, 64 * 1024)
+            .await
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         let snippet = compact_snippet(&body);
         return Err(StreamableError::Terminal(if snippet.is_empty() {
             format!("服务端返回 HTTP {}", code)
@@ -259,10 +275,10 @@ async fn try_streamable_http(
             .map_err(StreamableError::Terminal);
     }
 
-    let text = resp
-        .text()
+    let raw_bytes = read_http_bytes_bounded(resp, MAX_PROBE_BODY_BYTES)
         .await
-        .map_err(|e| StreamableError::Terminal(format!("读取响应失败: {}", e)))?;
+        .map_err(StreamableError::Terminal)?;
+    let text = String::from_utf8_lossy(&raw_bytes);
     let val: Value = serde_json::from_str(text.trim())
         .map_err(|_| StreamableError::Terminal("服务端未返回有效 JSON-RPC 响应".to_string()))?;
     match parse_initialize_response(&val) {
@@ -316,10 +332,13 @@ async fn try_legacy_sse(
                     if ev == "endpoint" {
                         let ep = data.trim();
                         if !ep.is_empty() {
-                            endpoint_url = Some(
-                                url.join(ep)
-                                    .map_err(|e| format!("解析 SSE endpoint 地址失败: {}", e))?,
-                            );
+                            let resolved = url
+                                .join(ep)
+                                .map_err(|e| format!("解析 SSE endpoint 地址失败: {}", e))?;
+                            if !same_origin(url, &resolved) {
+                                return Err("SSE endpoint 跨域，已拒绝以防凭据泄露".to_string());
+                            }
+                            endpoint_url = Some(resolved);
                         }
                     } else if let Ok(val) = serde_json::from_str::<Value>(data.trim()) {
                         if let Some(res) = parse_initialize_response(&val) {
@@ -373,7 +392,10 @@ async fn try_legacy_sse(
         return read_sse_initialize_from_response(post_resp).await;
     }
 
-    let post_body = post_resp.text().await.unwrap_or_default();
+    let post_body = read_http_bytes_bounded(post_resp, MAX_PROBE_BODY_BYTES)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     if let Ok(val) = serde_json::from_str::<Value>(post_body.trim()) {
         if let Some(res) = parse_initialize_response(&val) {
             return res;
@@ -408,10 +430,7 @@ pub(super) async fn probe_remote(
         return Err("仅支持 http:// 或 https:// 远程地址".to_string());
     }
     let headers = build_custom_headers(entry)?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+    let client = build_http_client(&url)?;
 
     let lower_t = transport.trim().to_ascii_lowercase();
     let prefer_legacy_sse = lower_t.starts_with("sse ")

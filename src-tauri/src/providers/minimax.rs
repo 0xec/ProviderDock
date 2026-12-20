@@ -59,8 +59,11 @@ impl Provider for MiniMaxProvider {
 
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let url = if sub.quota_endpoint.trim().is_empty() {
-            let ep_low = sub.endpoint.trim().to_lowercase();
-            if ep_low.contains("minimax.io") && !ep_low.contains("minimaxi.com") {
+            let host = reqwest::Url::parse(sub.endpoint.trim())
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if host == "minimax.io" || host.ends_with(".minimax.io") {
                 "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
             } else {
                 "https://api.minimaxi.com/v1/token_plan/remains"
@@ -87,8 +90,12 @@ impl Provider for MiniMaxProvider {
             let req = self
                 .build_quota_request(sub)
                 .ok_or_else(|| "该 Provider 未配置额度查询接口".to_string())?;
-            let url_low = req.url.to_lowercase();
-            let is_china = !url_low.contains("minimax.io") || url_low.contains("minimaxi.com");
+            crate::providers::validate_quota_url(&req.url)?;
+            let host = reqwest::Url::parse(&req.url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+            let is_china = !(host == "minimax.io" || host.ends_with(".minimax.io"));
             let mut builder = ctx
                 .client
                 .get(&req.url)
@@ -96,9 +103,9 @@ impl Provider for MiniMaxProvider {
             for (k, v) in &req.headers {
                 builder = builder.header(k, v);
             }
-            let resp = builder.send().await.map_err(|e| e.to_string())?;
+            let resp = builder.send().await.map_err(|e| e.without_url().to_string())?;
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::providers::read_quota_body_bounded(resp, 2 * 1024 * 1024).await?;
             if !status.is_success() {
                 let snippet: String = body.chars().take(160).collect();
                 return Err(format!("HTTP {}: {}", status.as_u16(), snippet));
@@ -189,7 +196,7 @@ fn minimax_reset(obj: &Value, end_key: &str, remains_key: &str) -> ResetSchedule
     }
     let remains_ms = obj.get(remains_key).and_then(js_num).unwrap_or(0.0) as i64;
     if remains_ms > 0 {
-        return ResetSchedule::AtEpochMs(Local::now().timestamp_millis() + remains_ms);
+        return ResetSchedule::AtEpochMs(Local::now().timestamp_millis().saturating_add(remains_ms));
     }
     ResetSchedule::Rolling
 }

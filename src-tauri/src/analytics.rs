@@ -5,7 +5,12 @@ fn parse_num(s: &str) -> f64 {
         .chars()
         .filter(|c| *c != '$' && *c != '%' && *c != ',')
         .collect();
-    cleaned.trim().parse::<f64>().unwrap_or(0.0)
+    cleaned
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
 }
 
 fn parse_tokens(s: &str) -> i64 {
@@ -21,7 +26,20 @@ fn parse_tokens(s: &str) -> i64 {
         mult = 1e9;
         txt.pop();
     }
-    (txt.trim().parse::<f64>().unwrap_or(0.0) * mult).round() as i64
+    let val = txt
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0)
+        * mult;
+    if !val.is_finite() || val <= 0.0 {
+        0
+    } else if val >= i64::MAX as f64 {
+        i64::MAX
+    } else {
+        val.round() as i64
+    }
 }
 
 fn format_tokens(t: i64) -> String {
@@ -76,11 +94,23 @@ fn agent_matches(ag: &str, filter: &str) -> bool {
     false
 }
 
+#[allow(dead_code)]
 pub fn compute_analytics(
     logs: &[Value],
     agent_filter: &str,
     metric_idx: i32,
     range: &str,
+) -> Value {
+    let today_date = chrono::Local::now().date_naive();
+    compute_analytics_at(logs, agent_filter, metric_idx, range, today_date)
+}
+
+pub fn compute_analytics_at(
+    logs: &[Value],
+    agent_filter: &str,
+    metric_idx: i32,
+    range: &str,
+    today_date: chrono::NaiveDate,
 ) -> Value {
     let mut total_cost = 0.0;
     let mut total_reqs = 0i64;
@@ -93,8 +123,6 @@ pub fn compute_analytics(
     let mut by_date = MapAgg::default();
     let mut by_hour: Vec<Agg> = vec![Agg::default(); 24];
 
-    let today = chrono::Local::now();
-    let today_date = today.date_naive();
     let today_str = today_date.format("%Y-%m-%d").to_string();
     let days: Option<u64> = match range {
         "today" => Some(1),
@@ -140,12 +168,12 @@ pub fn compute_analytics(
         let is_err = row.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) || is_status_err;
         let counts_for_cache = !is_err && in_t > 0;
 
-        total_reqs += 1;
+        total_reqs = total_reqs.saturating_add(1);
         total_cost += cost;
-        total_tokens += in_t + out_t;
+        total_tokens = total_tokens.saturating_add(in_t.saturating_add(out_t));
         if counts_for_cache {
             sum_cache += cpct;
-            total_cache_reqs += 1;
+            total_cache_reqs = total_cache_reqs.saturating_add(1);
         }
 
         let sub_name = {
@@ -158,13 +186,13 @@ pub fn compute_analytics(
         };
         {
             let e = by_sub.entry(sub_name);
-            e.reqs += 1;
-            e.input += in_t;
-            e.output += out_t;
+            e.reqs = e.reqs.saturating_add(1);
+            e.input = e.input.saturating_add(in_t);
+            e.output = e.output.saturating_add(out_t);
             e.cost += cost;
             if counts_for_cache {
                 e.cache_sum += cpct;
-                e.cache_reqs += 1;
+                e.cache_reqs = e.cache_reqs.saturating_add(1);
             }
         }
         let model_name = {
@@ -177,13 +205,13 @@ pub fn compute_analytics(
         };
         {
             let e = by_model.entry(model_name);
-            e.reqs += 1;
-            e.input += in_t;
-            e.output += out_t;
+            e.reqs = e.reqs.saturating_add(1);
+            e.input = e.input.saturating_add(in_t);
+            e.output = e.output.saturating_add(out_t);
             e.cost += cost;
             if counts_for_cache {
                 e.cache_sum += cpct;
-                e.cache_reqs += 1;
+                e.cache_reqs = e.cache_reqs.saturating_add(1);
             }
         }
         if date == today_str {
@@ -191,26 +219,26 @@ pub fn compute_analytics(
             if let Some(hr) = time_str.get(0..2).and_then(|h| h.parse::<usize>().ok()) {
                 if hr < 24 {
                     let e = &mut by_hour[hr];
-                    e.reqs += 1;
-                    e.input += in_t;
-                    e.output += out_t;
+                    e.reqs = e.reqs.saturating_add(1);
+                    e.input = e.input.saturating_add(in_t);
+                    e.output = e.output.saturating_add(out_t);
                     e.cost += cost;
                     if counts_for_cache {
                         e.cache_sum += cpct;
-                        e.cache_reqs += 1;
+                        e.cache_reqs = e.cache_reqs.saturating_add(1);
                     }
                 }
             }
         }
         {
             let e = by_date.entry(date);
-            e.reqs += 1;
-            e.input += in_t;
-            e.output += out_t;
+            e.reqs = e.reqs.saturating_add(1);
+            e.input = e.input.saturating_add(in_t);
+            e.output = e.output.saturating_add(out_t);
             e.cost += cost;
             if counts_for_cache {
                 e.cache_sum += cpct;
-                e.cache_reqs += 1;
+                e.cache_reqs = e.cache_reqs.saturating_add(1);
             }
         }
     }
@@ -219,7 +247,7 @@ pub fn compute_analytics(
         json!({
             "name": name,
             "requests": a.reqs,
-            "tokens": format_tokens(a.input + a.output),
+            "tokens": format_tokens(a.input.saturating_add(a.output)),
             "cachePct": format!("{:.1}%", if a.cache_reqs > 0 { a.cache_sum / a.cache_reqs as f64 } else { 0.0 }),
             "cost": format!("${:.4}", a.cost),
         })
@@ -230,7 +258,22 @@ pub fn compute_analytics(
 
     let mut bars = vec![];
     let is_hourly = range == "today";
-    let bar_count = if is_hourly { 24 } else { days.unwrap_or(30) as usize };
+    let bar_count = if is_hourly {
+        24
+    } else if let Some(d) = days {
+        d as usize
+    } else {
+        by_date
+            .0
+            .keys()
+            .next()
+            .and_then(|earliest| chrono::NaiveDate::parse_from_str(earliest, "%Y-%m-%d").ok())
+            .map(|earliest| {
+                let diff = today_date.signed_duration_since(earliest).num_days();
+                (diff.max(0) as usize).saturating_add(1).clamp(1, 3650)
+            })
+            .unwrap_or(30)
+    };
     let mut raw = vec![0.0f64; bar_count];
     let mut labels = vec![];
     let mut formatted = vec![];
@@ -251,7 +294,7 @@ pub fn compute_analytics(
             0 => (a.cost, format!("${:.2}", a.cost)),
             1 => (a.reqs as f64, a.reqs.to_string()),
             2 => {
-                let t = a.input + a.output;
+                let t = a.input.saturating_add(a.output);
                 (t as f64, format_tokens(t))
             }
             _ => {

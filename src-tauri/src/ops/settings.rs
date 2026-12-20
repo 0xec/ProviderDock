@@ -11,12 +11,50 @@ use std::sync::atomic::Ordering;
 
 // ---------- Settings and gateway lifecycle operations ----------
 
+const ALLOWED_SETTING_KEYS: &[&str] = &[
+    "quotaDisplayMode",
+    "widgetBarWidthStyle",
+    "widgetSubOrder",
+    "widgetSubSelected",
+    "launchAtLogin",
+    "silentStart",
+    "gatewayAutoStart",
+    "settingsCategory",
+    "winWidgetMode",
+    "floatAlwaysOnTop",
+    "floatOpacity",
+    "floatVisible",
+    "floatEffect",
+    "themeMode",
+    "lightPreset",
+    "darkPreset",
+    "highContrast",
+    "uiAnimations",
+    "customAccent",
+];
+
+fn parse_string_vec_setting(app: &AppState, key: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(&get_setting_or(app, key, "[]")).unwrap_or_default()
+}
+
+fn sanitize_hex_color(color_hex: &str) -> &str {
+    let trimmed = color_hex.trim();
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return "#888888";
+    };
+    if matches!(hex.len(), 3 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        trimmed
+    } else {
+        "#888888"
+    }
+}
+
 pub fn get_settings(app: &AppState) -> Value {
     json!({
         "quotaDisplayMode": get_setting_or(app, "quotaDisplayMode", "used"),
         "widgetBarWidthStyle": get_setting_or(app, "widgetBarWidthStyle", "fullWidth"),
-        "widgetSubOrder": serde_json::from_str::<Value>(&get_setting_or(app, "widgetSubOrder", "[]")).unwrap_or_else(|_| json!([])),
-        "widgetSubSelected": serde_json::from_str::<Value>(&get_setting_or(app, "widgetSubSelected", "[]")).unwrap_or_else(|_| json!([])),
+        "widgetSubOrder": parse_string_vec_setting(app, "widgetSubOrder"),
+        "widgetSubSelected": parse_string_vec_setting(app, "widgetSubSelected"),
         "launchAtLogin": get_setting_or(app, "launchAtLogin", "false") == "true",
         "silentStart": get_setting_or(app, "silentStart", "false") == "true",
         "gatewayAutoStart": get_setting_or(app, "gatewayAutoStart", "false") == "true",
@@ -43,6 +81,12 @@ pub fn get_settings(app: &AppState) -> Value {
 }
 
 pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
+    if !ALLOWED_SETTING_KEYS.contains(&key) {
+        return format!("⚠ 不允许修改内部设置项: {}", key);
+    }
+    if key == "floatOpacity" && !value.parse::<f64>().is_ok_and(|v| v.is_finite()) {
+        return "⚠ 无效的透明度数值".into();
+    }
     if key == "launchAtLogin" {
         if let Err(e) = crate::autostart::set_launch_at_login(value == "true") {
             return format!("⚠ 无法设置开机启动: {}", e);
@@ -64,7 +108,9 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
         if value == "true" {
             if !app.gateway.is_running() {
                 let port = gateway_port(app);
-                app.gateway.start(port, app.clone(), app.models_dev.clone());
+                if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                    return format!("⚠ 无法启动本地路由网关（端口 {} 可能被占用）", port);
+                }
             }
         } else {
             app.gateway.stop();
@@ -124,8 +170,11 @@ pub fn gateway_toggle(app: &AppState) -> String {
         "路由已停止".into()
     } else {
         let port = gateway_port(app);
-        app.gateway.start(port, app.clone(), app.models_dev.clone());
-        format!("✓ 路由已开启（127.0.0.1:{}）", port)
+        if app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+            format!("✓ 路由已开启（127.0.0.1:{}）", port)
+        } else {
+            format!("⚠ 路由开启失败（端口 {} 可能被占用）", port)
+        }
     }
 }
 
@@ -134,8 +183,11 @@ pub fn gateway_start(app: &AppState) -> String {
         return String::new();
     }
     let port = gateway_port(app);
-    app.gateway.start(port, app.clone(), app.models_dev.clone());
-    format!("✓ 路由已开启（127.0.0.1:{}）", port)
+    if app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+        format!("✓ 路由已开启（127.0.0.1:{}）", port)
+    } else {
+        format!("⚠ 路由开启失败（端口 {} 可能被占用）", port)
+    }
 }
 
 pub fn gateway_stop(app: &AppState) -> String {
@@ -151,7 +203,8 @@ pub fn icon_data_uri(app: &AppState, name: &str, color_hex: &str) -> String {
         Some(s) => s,
         None => return String::new(),
     };
-    let svg = svg.replace("currentColor", color_hex);
+    let safe_color = sanitize_hex_color(color_hex);
+    let svg = svg.replace("currentColor", safe_color);
     format!("data:image/svg+xml;utf8,{}", percent_encode(&svg))
 }
 

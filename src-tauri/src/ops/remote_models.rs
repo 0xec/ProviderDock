@@ -5,6 +5,59 @@ use crate::model::{ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::providers;
 use serde_json::Value;
 
+use std::sync::OnceLock;
+use std::time::Duration;
+
+const MAX_REMOTE_MODELS_BYTES: usize = 10 * 1024 * 1024;
+
+fn shared_models_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn build_models_url(base: &str, proto: WireProtocol) -> Result<String, String> {
+    let mut parsed = reqwest::Url::parse(base).map_err(|e| format!("Endpoint URL 无效: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Endpoint 仅支持 http:// 或 https://".into());
+    }
+    let suffix = if proto == WireProtocol::Anthropic {
+        let path_trim = parsed.path().trim_end_matches('/');
+        if path_trim.ends_with("/v1") {
+            "/models"
+        } else {
+            "/v1/models"
+        }
+    } else {
+        "/models"
+    };
+    let next_path = format!("{}{}", parsed.path().trim_end_matches('/'), suffix);
+    parsed.set_path(&next_path);
+    Ok(parsed.to_string())
+}
+
+async fn read_body_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("响应体超过 {} 字节限制", max_bytes));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("响应体超过 {} 字节限制", max_bytes));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelSpec>, String> {
     let proto = crate::agents::protocol_for_sub(Some(sub));
     let base = providers::registry()
@@ -14,18 +67,12 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
     if base.is_empty() || sub.api_key.trim().is_empty() {
         return Err("请先配置 Endpoint 与 API Key".into());
     }
-    let trimmed_base = base.trim_end_matches('/');
-    let url = if proto == WireProtocol::Anthropic && !trimmed_base.ends_with("/v1") {
-        format!("{trimmed_base}/v1/models")
-    } else {
-        format!("{trimmed_base}/models")
-    };
-    let client = reqwest::Client::new();
+    let url = build_models_url(&base, proto)?;
+    let client = shared_models_client();
     let stripped_key = providers::strip_bearer(&sub.api_key);
     let mut req = client
         .get(&url)
-        .header("Accept", "application/json")
-        .timeout(std::time::Duration::from_secs(15));
+        .header("Accept", "application/json");
     if proto == WireProtocol::Anthropic {
         req = req
             .header("x-api-key", stripped_key)
@@ -33,9 +80,9 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
     } else {
         req = req.header("Authorization", format!("Bearer {stripped_key}"));
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
+    let body = read_body_bounded(resp, MAX_REMOTE_MODELS_BYTES).await?;
     if !status.is_success() {
         let snippet: String = body.chars().take(160).collect();
         return Err(format!("HTTP {}: {}", status.as_u16(), snippet));
@@ -56,7 +103,7 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
 }
 
 fn to_k_limit(raw: i64) -> i32 {
-    (raw / 1000).max(1) as i32
+    (raw / 1000).clamp(1, i32::MAX as i64) as i32
 }
 
 fn first_positive_i64(candidates: &[Option<&Value>]) -> Option<i64> {

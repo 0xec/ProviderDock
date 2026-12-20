@@ -22,16 +22,30 @@ pub(super) fn write_meta(dir: &Path, v: &Value) {
     }
 }
 
+use sha2::{Digest, Sha256};
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub fn validate_skill_id(skill_id: &str) -> Result<&str, String> {
     let trimmed = skill_id.trim();
     if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
     {
         return Err(format!("非法的 Skill ID: {}", skill_id));
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
+        return Err(format!("非法的 Skill ID（系统保留名）: {}", skill_id));
     }
     let mut comps = Path::new(trimmed).components();
     match (comps.next(), comps.next()) {
@@ -57,8 +71,8 @@ pub(super) fn validate_rel_subpath(subpath: &str) -> Result<(), String> {
 }
 
 pub(super) fn sanitize_repo_slug(source: &str) -> Result<String, String> {
-    let slug: String = source
-        .trim()
+    let normalized = source.trim();
+    let slug: String = normalized
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
@@ -72,7 +86,11 @@ pub(super) fn sanitize_repo_slug(source: &str) -> Result<String, String> {
     if slug.is_empty() || slug == "." || slug == ".." || slug.contains("..") {
         return Err(format!("非法的仓库来源: {}", source));
     }
-    Ok(slug)
+    let mut hasher = Sha256::new();
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+    let suffix: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{slug}_{suffix}"))
 }
 
 fn parse_frontmatter_all(skill_dir: &Path) -> (String, String, String) {

@@ -387,6 +387,7 @@ fn opencode_vendor_headers_endpoint_and_cost_extraction() {
 
     let req = prov.build_upstream_request(&UpstreamBuildCtx {
         sub: &go_legacy,
+        method: "POST",
         client_headers: &[],
         session_id: "ses_abc123",
         upstream_path: "/v1/chat/completions",
@@ -439,6 +440,7 @@ fn command_upstream_request_injects_session_id_header() {
     ] {
         let req = prov.build_upstream_request(&UpstreamBuildCtx {
             sub: &sub,
+            method: "POST",
             client_headers: &[],
             session_id: "ses_cmd_123",
             upstream_path: path,
@@ -455,6 +457,7 @@ fn command_upstream_request_injects_session_id_header() {
     // Empty session_id falls back to client_headers or a generated ses_* ID.
     let from_header = prov.build_upstream_request(&UpstreamBuildCtx {
         sub: &sub,
+        method: "POST",
         client_headers: &[("commandcode-session-id".into(), "client-ses-42".into())],
         session_id: "",
         upstream_path: "/v1/chat/completions",
@@ -468,6 +471,7 @@ fn command_upstream_request_injects_session_id_header() {
 
     let generated = prov.build_upstream_request(&UpstreamBuildCtx {
         sub: &sub,
+        method: "POST",
         client_headers: &[],
         session_id: "   ",
         upstream_path: "/v1/chat/completions",
@@ -486,6 +490,7 @@ fn command_upstream_request_injects_session_id_header() {
     let long_raw = "x".repeat(300);
     let normalized = prov.build_upstream_request(&UpstreamBuildCtx {
         sub: &sub,
+        method: "POST",
         client_headers: &[],
         session_id: &long_raw,
         upstream_path: "/v1/chat/completions",

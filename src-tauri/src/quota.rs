@@ -215,7 +215,11 @@ fn build_card_metrics(snapshot: &QuotaSnapshot, primary_wins: &[&RateWindow]) ->
             .map(|b| b.primary_text())
             .collect();
         if !non_zero.is_empty() {
-            let first = &snapshot.balances[0];
+            let first = snapshot
+                .balances
+                .iter()
+                .find(|b| !b.is_zero_available())
+                .unwrap_or(&snapshot.balances[0]);
             match &first.kind {
                 BalanceKind::Unlimited
                 | BalanceKind::UsedOnly { .. }

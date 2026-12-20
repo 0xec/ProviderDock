@@ -74,7 +74,7 @@ impl Provider for CommandProvider {
         {
             WireProtocol::OpenAiChat
         } else if incoming != WireProtocol::Anthropic
-            && sub.endpoint.to_lowercase().contains("anthropic")
+            && crate::providers::endpoint_looks_anthropic(&sub.endpoint)
         {
             WireProtocol::Anthropic
         } else {

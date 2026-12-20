@@ -102,22 +102,33 @@ impl Provider for OpenCodeProvider {
             }
         };
         let ep = ep_owned.trim_end_matches('/').to_string();
-        let lower = ep.to_lowercase();
-        if lower.contains("opencode.ai/inference/go") || lower.contains("opencode.ai/zen/go") {
-            return match protocol {
-                WireProtocol::Anthropic => "https://opencode.ai/inference/go/anthropic".to_string(),
-                WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
-                    "https://opencode.ai/inference/go/openai/v1".to_string()
+        if let Ok(parsed) = reqwest::Url::parse(&ep) {
+            let is_opencode_host = parsed
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("opencode.ai"));
+            if is_opencode_host {
+                let p = parsed.path().to_ascii_lowercase();
+                if p.starts_with("/inference/go") || p.starts_with("/zen/go") {
+                    return match protocol {
+                        WireProtocol::Anthropic => {
+                            "https://opencode.ai/inference/go/anthropic".to_string()
+                        }
+                        WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
+                            "https://opencode.ai/inference/go/openai/v1".to_string()
+                        }
+                    };
                 }
-            };
-        }
-        if lower.contains("opencode.ai/inference") || lower.contains("opencode.ai/zen") {
-            return match protocol {
-                WireProtocol::Anthropic => "https://opencode.ai/inference/anthropic".to_string(),
-                WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
-                    "https://opencode.ai/inference/openai/v1".to_string()
+                if p.starts_with("/inference") || p.starts_with("/zen") {
+                    return match protocol {
+                        WireProtocol::Anthropic => {
+                            "https://opencode.ai/inference/anthropic".to_string()
+                        }
+                        WireProtocol::OpenAiChat | WireProtocol::OpenAiResponses => {
+                            "https://opencode.ai/inference/openai/v1".to_string()
+                        }
+                    };
                 }
-            };
+            }
         }
         if protocol == WireProtocol::Anthropic {
             return ep.strip_suffix("/v1").unwrap_or(&ep).to_string();
@@ -129,18 +140,8 @@ impl Provider for OpenCodeProvider {
         let base = self.resolve_endpoint(ctx.sub, ctx.upstream_protocol);
         let mut req = default_build_upstream_request(&base, ctx);
 
-        let clean_session: String = ctx
-            .session_id
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect::<String>()
-            .trim()
-            .to_string();
-        let session = if clean_session.is_empty() {
-            format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..20])
-        } else {
-            clean_session
-        };
+        let session = crate::providers::sanitize_ascii_session_id(ctx.session_id)
+            .unwrap_or_else(|| format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]));
         req.headers.push(("x-opencode-session".into(), session));
         req.headers.push((
             "x-opencode-request".into(),
@@ -185,7 +186,10 @@ impl Provider for OpenCodeProvider {
         if !custom.is_empty() {
             return Some(QuotaRequest::get(custom).bearer(&sub.api_key));
         }
-        if sub.quota_mode == QuotaMode::Window || sub.endpoint.to_lowercase().contains("/go") {
+        let is_go_path = reqwest::Url::parse(sub.endpoint.trim())
+            .ok()
+            .is_some_and(|u| u.path().to_ascii_lowercase().contains("/go"));
+        if sub.quota_mode == QuotaMode::Window || is_go_path {
             return Some(
                 QuotaRequest::get("https://opencode.ai/inference/go/v1/usage").bearer(&sub.api_key),
             );

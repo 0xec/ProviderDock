@@ -3,10 +3,29 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const MAX_GIT_OUTPUT_BYTES: u64 = 1024 * 1024;
+
 pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String) {
     use std::io::Read;
     let mut cmd = Command::new("git");
-    cmd.args(args);
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.symlinks=false",
+    ])
+    .args(args)
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .env("GIT_ALLOW_PROTOCOL", "https");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -21,20 +40,20 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
         Err(e) => return (false, String::new(), e.to_string()),
     };
 
-    // Drain stdout and stderr concurrently to avoid pipe-buffer deadlock.
+    // Drain stdout and stderr concurrently with a hard size cap to prevent OOM and pipe deadlocks.
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
+        if let Some(p) = stdout_pipe {
+            let _ = p.take(MAX_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
         }
         buf
     });
     let stderr_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
+        if let Some(p) = stderr_pipe {
+            let _ = p.take(MAX_GIT_OUTPUT_BYTES).read_to_end(&mut buf);
         }
         buf
     });
@@ -45,10 +64,18 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
             Ok(Some(st)) => break Ok(st),
             Ok(None) => {
                 if start.elapsed().as_secs() >= timeout_secs {
+                    #[cfg(unix)]
+                    {
+                        let pid = child.id();
+                        let _ = Command::new("/bin/kill")
+                            .args(["-KILL", &format!("-{pid}")])
+                            .status();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
+                    // Detach reader threads instead of blocking indefinitely if a grandchild held a pipe open.
+                    drop(stdout_handle);
+                    drop(stderr_handle);
                     return (false, String::new(), "git command timed out".into());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -68,6 +95,42 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
     }
 }
 
+pub(super) fn has_no_symlink_components(root: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(root) else {
+        return false;
+    };
+    let mut cur = root.to_path_buf();
+    if cur
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        return false;
+    }
+    for comp in rel.components() {
+        if matches!(comp, std::path::Component::CurDir) {
+            continue;
+        }
+        cur.push(comp);
+        match cur.symlink_metadata() {
+            Ok(m) if !m.file_type().is_symlink() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn has_regular_skill_md(dir: &Path) -> bool {
+    for name in ["SKILL.md", "skill.md"] {
+        if let Ok(m) = dir.join(name).symlink_metadata() {
+            if m.file_type().is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
     let candidates = [
         format!("skills/{}", skill_id),
@@ -82,7 +145,7 @@ pub(super) fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
         } else {
             repo_dir.join(rel)
         };
-        if dir.join("SKILL.md").exists() || dir.join("skill.md").exists() {
+        if has_no_symlink_components(repo_dir, &dir) && has_regular_skill_md(&dir) {
             return rel.clone();
         }
     }
@@ -104,7 +167,7 @@ pub(super) fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
             if p.file_name()
                 .map(|n| n.to_string_lossy() == skill_id)
                 .unwrap_or(false)
-                && (p.join("SKILL.md").exists() || p.join("skill.md").exists())
+                && has_regular_skill_md(&p)
             {
                 return Some(p);
             }

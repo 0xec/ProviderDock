@@ -5,19 +5,23 @@ use crate::model::{QuotaMode, SubscriptionAccount};
 use crate::providers::QuotaFetchCtx;
 use crate::quota;
 use crate::state::AppState;
+use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value};
 
-/// Refresh every subscription that has a key and an enabled quota mode.
+/// Refresh every subscription that has a key and an enabled quota mode (bounded concurrency).
 pub async fn refresh_all(app: &AppState) -> String {
-    let mut triggered = 0;
-    for sub in app.subs() {
-        if sub.api_key.trim().is_empty() || sub.quota_mode == QuotaMode::None {
-            continue;
-        }
-        triggered += 1;
-        let _ = fetch_quota_for(app, &sub).await;
-    }
+    let targets: Vec<SubscriptionAccount> = app
+        .subs()
+        .into_iter()
+        .filter(|sub| !sub.api_key.trim().is_empty() && sub.quota_mode != QuotaMode::None)
+        .collect();
+    let triggered = targets.len();
     if triggered > 0 {
+        stream::iter(targets)
+            .for_each_concurrent(4, |sub| async move {
+                let _ = fetch_quota_for(app, &sub).await;
+            })
+            .await;
         format!("⟳ 已刷新 {} 个订阅额度", triggered)
     } else {
         "✓ 本地状态已同步（配置 API Key 后可实时拉取额度）".to_string()
@@ -56,25 +60,17 @@ pub async fn fetch_quota_for(
     let snapshot = provider.fetch_quota(&ctx).await?;
     let refresh_text = chrono::Local::now().format("%m-%d %H:%M").to_string();
 
-    // Merge ONLY quota fields into the latest in-memory subscription so concurrent
-    // user edits are never clobbered and deleted subscriptions are never resurrected.
-    let updated = app
-        .edit_sub(&sub.id, |s| {
-            let proj = quota::project_snapshot(&snapshot, s.quota_mode);
-            s.windows = proj.windows;
-            s.balance_text = proj.balance_text;
-            s.metrics = proj.status_metrics;
-            s.quota_snapshot = Some(snapshot);
-            s.last_quota_refresh_text = refresh_text;
-            s.clone()
-        })
-        .ok_or_else(|| "订阅已被删除".to_string())?;
-
-    if let Ok(db) = app.db.lock() {
-        if let Err(e) = db.save_subscription(&updated) {
-            crate::logger::warn("providerdock.db", &format!("保存订阅额度失败: {}", e));
-        }
-    }
+    // Serialize DB persistence and in-memory update under consistent `db -> router` lock order.
+    let updated = super::common::edit_and_save_sub(app, &sub.id, false, |s| {
+        let proj = quota::project_snapshot(&snapshot, s.quota_mode);
+        s.windows = proj.windows;
+        s.balance_text = proj.balance_text;
+        s.metrics = proj.status_metrics;
+        s.quota_snapshot = Some(snapshot);
+        s.last_quota_refresh_text = refresh_text;
+        s.clone()
+    })
+    .ok_or_else(|| "订阅已被删除".to_string())?;
     app.emit_subscriptions_updated();
     Ok(updated)
 }

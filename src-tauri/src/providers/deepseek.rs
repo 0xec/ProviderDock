@@ -39,9 +39,11 @@ impl Provider for DeepSeekProvider {
                 raw.to_string()
             }
         };
-        if protocol == WireProtocol::Anthropic
-            && ep_owned.to_lowercase().contains("api.deepseek.com")
-        {
+        let is_official_deepseek = reqwest::Url::parse(&ep_owned)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.deepseek.com")))
+            .unwrap_or(false);
+        if protocol == WireProtocol::Anthropic && is_official_deepseek {
             return "https://api.deepseek.com/anthropic".to_string();
         }
         let ep = ep_owned.trim_end_matches('/').to_string();

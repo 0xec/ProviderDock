@@ -182,6 +182,7 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
         if map.get("id").and_then(|v| v.as_str()) != Some(mcp_id) {
             continue;
         }
+        let prev_map = map.clone();
         let mut targets = map.get("targets").cloned().unwrap_or(json!({}));
         if !targets.is_object() {
             targets = json!({});
@@ -193,9 +194,10 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
         targets[agent_id] = json!(next);
         map["targets"] = targets;
         if let Ok(db) = app.db.lock() {
-            let _ = db.save_mcp_server(map);
+            if let Err(e) = db.save_mcp_server(map) {
+                return format!("⚠ 保存 MCP 状态失败: {}", e);
+            }
         }
-        app.notify_sync_dirty();
         let name = map
             .get("name")
             .and_then(|v| v.as_str())
@@ -203,13 +205,20 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
             .to_string();
         match sync_mcp_to_agent(app, agent_id) {
             Ok(_) => {
+                app.notify_sync_dirty();
                 return if next {
                     format!("✓ 已启用 MCP「{}」并写入配置", name)
                 } else {
                     format!("已禁用 MCP「{}」并更新配置", name)
                 };
             }
-            Err(e) => return format!("⚠ MCP 同步失败: {}", e),
+            Err(e) => {
+                // Roll back DB state so DB/UI never diverges from the agent config file.
+                if let Ok(db) = app.db.lock() {
+                    let _ = db.save_mcp_server(&prev_map);
+                }
+                return format!("⚠ MCP 同步失败: {}", e);
+            }
         }
     }
     String::new()

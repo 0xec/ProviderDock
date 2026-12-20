@@ -4,6 +4,18 @@ use crate::providers::{Provider, QuotaRequest};
 use crate::quota::*;
 use serde_json::{json, Value};
 
+fn encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub struct GrokProvider;
 
 impl Provider for GrokProvider {
@@ -40,7 +52,16 @@ impl Provider for GrokProvider {
     }
 
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
-        let team = sub.team_id.trim();
+        let team_raw = sub.team_id.trim();
+        let team = if team_raw.is_empty()
+            || team_raw.contains('/')
+            || team_raw.contains('\\')
+            || team_raw.contains("..")
+        {
+            String::new()
+        } else {
+            encode_path_segment(team_raw)
+        };
         let mut url = sub.quota_endpoint.trim().to_string();
         if url.is_empty() {
             url = if team.is_empty() {
@@ -52,7 +73,7 @@ impl Provider for GrokProvider {
                 )
             };
         } else if url.contains("{team_id}") {
-            url = url.replace("{team_id}", team);
+            url = url.replace("{team_id}", &team);
         }
         Some(QuotaRequest::get(url).bearer(&sub.api_key))
     }

@@ -1,8 +1,8 @@
 use super::App;
 
 #[tauri::command]
-pub(crate) fn toggle_agent_enabled(app: tauri::State<'_, App>, agent_id: String) -> String {
-    crate::ops::agents_ops::toggle_agent_enabled(&app.inner().clone(), &agent_id).unwrap_or_default()
+pub(crate) fn toggle_agent_enabled(app: tauri::State<'_, App>, agent_id: String) -> Result<String, String> {
+    crate::ops::agents_ops::toggle_agent_enabled(&app.inner().clone(), &agent_id)
 }
 
 #[tauri::command]
@@ -24,8 +24,12 @@ pub(crate) fn set_thinking_fallback_direction(
 }
 
 #[tauri::command]
-pub(crate) fn set_agent_route_mode(app: tauri::State<'_, App>, agent_id: String, mode: String) -> String {
-    crate::ops::agents_ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode).unwrap_or_default()
+pub(crate) fn set_agent_route_mode(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+    mode: String,
+) -> Result<String, String> {
+    crate::ops::agents_ops::set_agent_route_mode(&app.inner().clone(), &agent_id, &mode)
 }
 
 #[tauri::command]
@@ -34,9 +38,8 @@ pub(crate) fn toggle_model_binding(
     agent_id: String,
     sub_id: String,
     model_id: String,
-) -> String {
+) -> Result<String, String> {
     crate::ops::agents_ops::toggle_model_binding(&app.inner().clone(), &agent_id, &sub_id, &model_id)
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -44,9 +47,8 @@ pub(crate) fn toggle_all_models_for_sub(
     app: tauri::State<'_, App>,
     agent_id: String,
     sub_id: String,
-) -> String {
+) -> Result<String, String> {
     crate::ops::agents_ops::toggle_all_models_for_sub(&app.inner().clone(), &agent_id, &sub_id)
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -55,9 +57,8 @@ pub(crate) fn move_model_binding(
     agent_id: String,
     from_index: usize,
     to_index: usize,
-) -> String {
+) -> Result<String, String> {
     crate::ops::agents_ops::move_model_binding(&app.inner().clone(), &agent_id, from_index, to_index)
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -66,9 +67,8 @@ pub(crate) fn set_default_model(
     agent_id: String,
     sub_id: String,
     model_id: String,
-) -> String {
+) -> Result<String, String> {
     crate::ops::agents_ops::set_default_model(&app.inner().clone(), &agent_id, &sub_id, &model_id)
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -77,8 +77,11 @@ pub(crate) fn preview_agent_config(app: tauri::State<'_, App>, agent_id: String)
 }
 
 #[tauri::command]
-pub(crate) fn sync_agent_config(app: tauri::State<'_, App>, agent_id: String) -> String {
-    crate::ops::agents_ops::sync_agent_config(&app.inner().clone(), &agent_id).unwrap_or_default()
+pub(crate) fn sync_agent_config(
+    app: tauri::State<'_, App>,
+    agent_id: String,
+) -> Result<String, String> {
+    crate::ops::agents_ops::sync_agent_config(&app.inner().clone(), &agent_id)
 }
 
 #[tauri::command]

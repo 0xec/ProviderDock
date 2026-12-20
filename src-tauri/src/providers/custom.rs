@@ -47,13 +47,16 @@ impl Provider for CustomProvider {
                 return configured;
             }
         }
-        if incoming == WireProtocol::Anthropic
-            && !sub.endpoint.to_lowercase().contains("anthropic")
-        {
+        let is_anthropic_ep = reqwest::Url::parse(sub.endpoint.trim())
+            .ok()
+            .is_some_and(|u| {
+                u.host_str()
+                    .is_some_and(|h| h.to_ascii_lowercase().contains("anthropic"))
+                    || u.path().to_ascii_lowercase().contains("/anthropic")
+            });
+        if incoming == WireProtocol::Anthropic && !is_anthropic_ep {
             WireProtocol::OpenAiChat
-        } else if incoming != WireProtocol::Anthropic
-            && sub.endpoint.to_lowercase().contains("anthropic")
-        {
+        } else if incoming != WireProtocol::Anthropic && is_anthropic_ep {
             WireProtocol::Anthropic
         } else {
             incoming

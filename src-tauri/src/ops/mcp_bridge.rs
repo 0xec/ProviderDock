@@ -233,7 +233,7 @@ where
     }
 }
 
-fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+pub(super) fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme().eq_ignore_ascii_case(b.scheme())
         && a.host_str()
             .zip(b.host_str())
@@ -255,7 +255,7 @@ fn sanitize_reqwest_error(err: reqwest::Error) -> String {
     err.without_url().to_string()
 }
 
-fn build_http_client(base_url: &reqwest::Url) -> Result<reqwest::Client, String> {
+pub(super) fn build_http_client(base_url: &reqwest::Url) -> Result<reqwest::Client, String> {
     let origin_url = base_url.clone();
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
@@ -274,13 +274,36 @@ fn build_http_client(base_url: &reqwest::Url) -> Result<reqwest::Client, String>
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", sanitize_reqwest_error(e)))
 }
 
-enum LineRead {
+pub(super) async fn read_http_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("响应体超过 {} 字节限制", max_bytes));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取响应失败: {}", sanitize_reqwest_error(e)))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("响应体超过 {} 字节限制", max_bytes));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub(super) enum LineRead {
     Eof,
     TooLarge,
     Line(Vec<u8>),
 }
 
-async fn read_bounded_line<R: AsyncRead + Unpin>(
+pub(super) async fn read_bounded_line<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
 ) -> std::io::Result<LineRead> {
@@ -518,7 +541,7 @@ struct RequestEntry {
     is_initialize: bool,
     cancelled: Arc<AtomicBool>,
     responded: Arc<AtomicBool>,
-    abort_handle: Option<AbortHandle>,
+    abort_handle: Mutex<Option<AbortHandle>>,
     done_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -564,14 +587,20 @@ impl RequestRegistry {
             is_initialize,
             cancelled: cancelled.clone(),
             responded: responded.clone(),
-            abort_handle: None,
+            abort_handle: Mutex::new(None),
             done_tx: Mutex::new(Some(done_tx)),
         });
-        let mut guard = self.pending.lock().await;
-        if let Some(prev) = guard.insert(key, entry) {
+        let prev = {
+            let mut guard = self.pending.lock().await;
+            guard.insert(key, entry)
+        };
+        if let Some(prev) = prev {
             prev.cancelled.store(true, Ordering::Release);
-            if let Some(abort) = &prev.abort_handle {
+            if let Some(abort) = prev.abort_handle.lock().await.take() {
                 abort.abort();
+            }
+            if let Some(tx) = prev.done_tx.lock().await.take() {
+                let _ = tx.send(());
             }
         }
         RegisteredRequest {
@@ -583,25 +612,19 @@ impl RequestRegistry {
     }
 
     async fn attach_abort(&self, key: &RequestIdKey, handle: AbortHandle) {
-        let mut guard = self.pending.lock().await;
-        if let Some(entry) = guard.get_mut(key) {
-            if let Some(mut_entry) = Arc::get_mut(entry) {
-                mut_entry.abort_handle = Some(handle);
+        let entry = {
+            let guard = self.pending.lock().await;
+            guard.get(key).cloned()
+        };
+        if let Some(entry) = entry {
+            if entry.cancelled.load(Ordering::Acquire) {
+                handle.abort();
             } else {
-                let cloned = Arc::new(RequestEntry {
-                    id_value: entry.id_value.clone(),
-                    is_initialize: entry.is_initialize,
-                    cancelled: entry.cancelled.clone(),
-                    responded: entry.responded.clone(),
-                    abort_handle: Some(handle),
-                    done_tx: Mutex::new(entry.done_tx.lock().await.take()),
-                });
+                *entry.abort_handle.lock().await = Some(handle);
                 if entry.cancelled.load(Ordering::Acquire) {
-                    if let Some(abort) = &cloned.abort_handle {
+                    if let Some(abort) = entry.abort_handle.lock().await.take() {
                         abort.abort();
                     }
-                } else {
-                    *entry = cloned;
                 }
             }
         }
@@ -614,7 +637,7 @@ impl RequestRegistry {
         };
         if let Some(entry) = removed {
             entry.cancelled.store(true, Ordering::Release);
-            if let Some(abort) = &entry.abort_handle {
+            if let Some(abort) = entry.abort_handle.lock().await.take() {
                 abort.abort();
             }
             if let Some(tx) = entry.done_tx.lock().await.take() {
@@ -691,7 +714,7 @@ impl RequestRegistry {
         };
         for entry in entries {
             entry.cancelled.store(true, Ordering::Release);
-            if let Some(abort) = &entry.abort_handle {
+            if let Some(abort) = entry.abort_handle.lock().await.take() {
                 abort.abort();
             }
             if let Some(tx) = entry.done_tx.lock().await.take() {
@@ -1014,8 +1037,13 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
         }
 
         if !status.is_success() {
-            let snippet = match tokio::time::timeout(Duration::from_secs(5), resp.text()).await {
-                Ok(Ok(body)) => compact_snippet(&body),
+            let snippet = match tokio::time::timeout(
+                Duration::from_secs(5),
+                read_http_bytes_bounded(resp, 64 * 1024),
+            )
+            .await
+            {
+                Ok(Ok(bytes)) => compact_snippet(&String::from_utf8_lossy(&bytes)),
                 _ => String::new(),
             };
             let summary = if snippet.is_empty() {
@@ -1053,11 +1081,11 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
 
         let body_bytes = tokio::select! {
             _ = shutdown_rx.changed() => return StreamableOutcome::Handled,
-            res = tokio::time::timeout(self.request_timeout, resp.bytes()) => {
+            res = tokio::time::timeout(self.request_timeout, read_http_bytes_bounded(resp, DEFAULT_MAX_FRAME_BYTES)) => {
                 match res {
                     Ok(Ok(b)) => b,
                     Ok(Err(e)) => {
-                        self.emit_request_error(req_handle, format!("读取响应失败: {}", sanitize_reqwest_error(e))).await;
+                        self.emit_request_error(req_handle, format!("读取响应失败: {}", e)).await;
                         return StreamableOutcome::Handled;
                     }
                     Err(_) => {
@@ -1186,14 +1214,18 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
     async fn connect_legacy_sse(
         self: &Arc<Self>,
     ) -> Result<(reqwest::Url, Arc<AtomicBool>), String> {
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
         let req = self
             .client
             .get(self.config.url.clone())
             .headers(self.config.headers.clone())
             .header(ACCEPT, "text/event-stream");
-        let mut sse_resp = req
-            .send()
-            .await
+        let send_res = tokio::select! {
+            _ = shutdown_rx.changed() => return Err("桥接器已关闭".into()),
+            r = tokio::time::timeout(CONNECT_TIMEOUT, req.send()) => r,
+        };
+        let mut sse_resp = send_res
+            .map_err(|_| "SSE 连接超时".to_string())?
             .map_err(|e| format!("SSE 连接失败: {}", sanitize_reqwest_error(e)))?;
 
         let status = sse_resp.status();
@@ -1215,7 +1247,7 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
         let mut sse = SseBuffer::default();
         let mut endpoint_url: Option<reqwest::Url> = None;
         let mut buffered_events: Vec<(String, String)> = Vec::new();
-        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let mut buffered_bytes: usize = 0;
 
         let connect_deadline = tokio::time::sleep(CONNECT_TIMEOUT);
         tokio::pin!(connect_deadline);
@@ -1243,6 +1275,10 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
                                 endpoint_url = Some(resolved);
                             }
                         } else {
+                            buffered_bytes = buffered_bytes.saturating_add(ev.len()).saturating_add(data.len());
+                            if buffered_events.len() >= 1024 || buffered_bytes > 4 * 1024 * 1024 {
+                                return Err("Legacy SSE 初始化前缓冲事件过多，已拒绝".into());
+                            }
                             buffered_events.push((ev, data));
                         }
                     }
@@ -1415,9 +1451,13 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
         let post_status = post_resp.status();
         let post_code = post_status.as_u16();
         if !post_status.is_success() {
-            let snippet = match tokio::time::timeout(Duration::from_secs(5), post_resp.text()).await
+            let snippet = match tokio::time::timeout(
+                Duration::from_secs(5),
+                read_http_bytes_bounded(post_resp, 64 * 1024),
+            )
+            .await
             {
-                Ok(Ok(body)) => compact_snippet(&body),
+                Ok(Ok(bytes)) => compact_snippet(&String::from_utf8_lossy(&bytes)),
                 _ => String::new(),
             };
             let summary = if snippet.is_empty() {
@@ -1444,7 +1484,11 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
 
         if post_code != 202 && post_code != 204 {
             if let Ok(Ok(bytes)) =
-                tokio::time::timeout(self.request_timeout, post_resp.bytes()).await
+                tokio::time::timeout(
+                    self.request_timeout,
+                    read_http_bytes_bounded(post_resp, DEFAULT_MAX_FRAME_BYTES),
+                )
+                .await
             {
                 let text = String::from_utf8_lossy(&bytes);
                 let trimmed = text.trim();

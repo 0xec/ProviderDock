@@ -62,7 +62,7 @@ pub(super) fn replace_dir_safely(src_dir: &Path, dst_dir: &Path) -> Result<(), S
         let _ = std::fs::remove_dir_all(stage_dir.join(".git"));
     }
 
-    let had_existing = dst_dir.exists();
+    let had_existing = dst_dir.symlink_metadata().is_ok();
     if had_existing {
         let _ = std::fs::remove_dir_all(&backup_dir);
         if let Err(e) = std::fs::rename(dst_dir, &backup_dir) {
@@ -84,7 +84,10 @@ pub(super) fn replace_dir_safely(src_dir: &Path, dst_dir: &Path) -> Result<(), S
 }
 
 pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> bool {
-    if !src.exists() {
+    let Ok(meta) = src.symlink_metadata() else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return false;
     }
     if std::fs::create_dir_all(dst).is_err() {

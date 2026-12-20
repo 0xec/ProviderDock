@@ -43,7 +43,9 @@ pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
     app.notify_sync_dirty();
 }
 
-/// Persist a subscription to disk and refresh the in-memory router state.
+/// Persist a subscription to disk and refresh the in-memory router state
+/// with consistent `db -> router` lock ordering so concurrent writers never commit out of order.
+#[allow(dead_code)]
 pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
     match app.db.lock() {
         Ok(db) => {
@@ -53,6 +55,11 @@ pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
                     &format!("保存订阅 {} 失败: {}", sub.id, e),
                 );
             }
+            let _ = app.with_routing_mut(|subs, _| {
+                if let Some(s) = subs.iter_mut().find(|s| s.id == sub.id) {
+                    *s = sub.clone();
+                }
+            });
         }
         Err(_) => {
             crate::logger::warn(
@@ -61,12 +68,42 @@ pub fn update_sub(app: &AppState, sub: &crate::model::SubscriptionAccount) {
             );
         }
     }
-    let _ = app.with_routing_mut(|subs, _| {
-        if let Some(s) = subs.iter_mut().find(|s| s.id == sub.id) {
-            *s = sub.clone();
-        }
-    });
     app.notify_sync_dirty();
+}
+
+/// Atomically mutate a subscription in-memory and persist the updated row under
+/// `db.lock()` -> `router.write()`, eliminating lost-update races and DB/memory divergence.
+pub fn edit_and_save_sub<R>(
+    app: &AppState,
+    sub_id: &str,
+    notify_sync: bool,
+    f: impl FnOnce(&mut crate::model::SubscriptionAccount) -> R,
+) -> Option<R> {
+    let db = match app.db.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            crate::logger::warn(
+                "providerdock.storage",
+                &format!("更新订阅 {} 失败: 数据库锁异常", sub_id),
+            );
+            return None;
+        }
+    };
+    let (saved, result) = app.edit_sub(sub_id, |s| {
+        let out = f(s);
+        (s.clone(), out)
+    })?;
+    if let Err(e) = db.save_subscription(&saved) {
+        crate::logger::warn(
+            "providerdock.storage",
+            &format!("保存订阅 {} 失败: {}", sub_id, e),
+        );
+    }
+    drop(db);
+    if notify_sync {
+        app.notify_sync_dirty();
+    }
+    Some(result)
 }
 
 /// Build a [`PlanCtx`] for an agent config write with the live plan and

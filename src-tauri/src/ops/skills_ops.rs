@@ -175,15 +175,10 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
     if ids.is_empty() {
         return "当前没有待更新的 Skill".into();
     }
-    let (updated, errors) = skills::update_skills(ids);
+    let (succeeded, failed) = skills::update_skills(ids);
     let _ = scan_skills(app);
-    let failed_ids: std::collections::HashSet<&str> =
-        errors.iter().filter_map(|e| e.split(':').next()).collect();
-    let updated_set: std::collections::HashSet<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !failed_ids.contains(*id))
-        .collect();
+    let updated_set: std::collections::HashSet<&str> =
+        succeeded.iter().map(String::as_str).collect();
     if !updated_set.is_empty() {
         let list = skills_list(app);
         for mut map in list {
@@ -196,12 +191,12 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
             }
         }
     }
-    if updated > 0 {
+    if !succeeded.is_empty() {
         app.notify_sync_dirty();
     }
-    if let Some(first) = errors.first() {
-        format!("⚠ 已更新 {} 个，失败: {}", updated, first)
+    if let Some((fid, ferr)) = failed.first() {
+        format!("⚠ 已更新 {} 个，失败: {}: {}", succeeded.len(), fid, ferr)
     } else {
-        format!("✓ 已更新 {} 个 Skill", updated)
+        format!("✓ 已更新 {} 个 Skill", succeeded.len())
     }
 }

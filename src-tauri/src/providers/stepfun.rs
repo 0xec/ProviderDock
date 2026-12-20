@@ -280,7 +280,7 @@ fn parse_step_plan_usage(root: &Value) -> Result<QuotaSnapshot, String> {
                 .and_then(|v| v.as_f64())
                 .or_else(|| window.get("usedPercent").and_then(|v| v.as_f64()))
             {
-                Some(pct_clamp(100 - up.round() as i64))
+                Some(pct_clamp(100i64.saturating_sub(up.round() as i64)))
             } else {
                 window
                     .get("left_rate")
@@ -376,7 +376,7 @@ fn parse_step_plan_usage(root: &Value) -> Result<QuotaSnapshot, String> {
             let remaining = if total > 0.0 {
                 pct_clamp((remaining_credits / total * 100.0).round() as i64)
             } else if weighted_used >= 0.0 {
-                pct_clamp(100 - weighted_used.round() as i64)
+                pct_clamp(100i64.saturating_sub(weighted_used.round() as i64))
             } else {
                 100
             };

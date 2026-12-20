@@ -67,6 +67,9 @@ pub fn set_lock_auxiliary_model(
 }
 
 pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Result<String, String> {
+    if mode != "proxy" && mode != "direct" {
+        return Err(format!("不支持的路由模式: {}", mode));
+    }
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
     if plan.route_mode == mode {
         return Ok(String::new());
@@ -90,6 +93,26 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
     }
 }
 
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_forbidden_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("DYLD_")
+        || matches!(
+            upper.as_str(),
+            "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT" | "NODE_OPTIONS"
+        )
+}
+
 pub fn save_agent_env(
     app: &AppState,
     agent_id: &str,
@@ -104,6 +127,12 @@ pub fn save_agent_env(
         let key = raw_key.trim();
         if key.is_empty() {
             return Err("ENV 名称不能为空".into());
+        }
+        if !is_valid_env_key(key) {
+            return Err(format!("ENV 名称非法（仅支持字母、数字、下划线且不能以数字开头）：{}", key));
+        }
+        if is_forbidden_env_key(key) {
+            return Err(format!("出于安全原因，禁止设置环境变量：{}", key));
         }
         if normalized.insert(key.to_string(), value).is_some() {
             return Err(format!("ENV 名称重复：{}", key));
@@ -158,6 +187,14 @@ pub fn toggle_model_binding(
             model_id: model_id.to_string(),
         }),
     }
+    if !is_remove {
+        let valid_target = app
+            .find_sub(sub_id)
+            .is_some_and(|s| s.models.iter().any(|m| m.id == model_id));
+        if !valid_target {
+            return Err("目标订阅或模型不存在".into());
+        }
+    }
     if plan.default_binding.model_id.is_empty() && !plan.bindings.is_empty() {
         plan.default_binding = plan.bindings[0].clone();
     }
@@ -169,9 +206,7 @@ pub fn toggle_model_binding(
             format!("✓ 已预选 {}（启用 Agent 后写入配置）", shown)
         });
     }
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
+    setup_copy(app, agent_id, &plan)?;
     Ok(if is_remove {
         format!("已移除 {} 并写入配置", shown)
     } else {
@@ -254,9 +289,7 @@ pub fn toggle_all_models_for_sub(
             format!("已取消「{}」全部模型（启用 Agent 后生效）", sub.name)
         });
     }
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
+    setup_copy(app, agent_id, &plan)?;
     Ok(if is_select_all {
         format!(
             "✓ 已开启「{}」全部 {} 个模型并写入配置",
@@ -288,9 +321,7 @@ pub fn move_model_binding(
             model_id
         ));
     }
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
+    setup_copy(app, agent_id, &plan)?;
     Ok(format!("✓ 已调整 {} 顺序并写入配置", model_id))
 }
 
@@ -301,6 +332,12 @@ pub fn set_default_model(
     model_id: &str,
 ) -> Result<String, String> {
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    let valid_target = app
+        .find_sub(sub_id)
+        .is_some_and(|s| s.models.iter().any(|m| m.id == model_id));
+    if !valid_target {
+        return Err("目标订阅或模型不存在".into());
+    }
     plan.default_binding = AgentBinding {
         sub_id: sub_id.to_string(),
         model_id: model_id.to_string(),
@@ -321,9 +358,7 @@ pub fn set_default_model(
             shown
         ));
     }
-    if let Err(e) = setup_copy(app, agent_id, &plan) {
-        return Ok(e);
-    }
+    setup_copy(app, agent_id, &plan)?;
     Ok(format!("★ 默认主模型已设为 {} 并写入配置", shown))
 }
 
@@ -345,10 +380,8 @@ pub fn sync_agent_config(app: &AppState, agent_id: &str) -> Result<String, Strin
     if !plan.enabled {
         return Ok(String::new());
     }
-    match setup_copy(app, agent_id, &plan) {
-        Ok(m) => Ok(format!("✓ {}", m)),
-        Err(e) => Ok(e),
-    }
+    let m = setup_copy(app, agent_id, &plan)?;
+    Ok(format!("✓ {}", m))
 }
 
 pub fn read_agent_config_file(agent_id: &str) -> Result<crate::agents::CurrentConfigView, String> {

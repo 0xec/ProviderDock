@@ -2,12 +2,13 @@
 
 use super::fs_ops::{copy_dir_recursive, link_dir, link_points_to, remove_symlink};
 use super::git::run_git;
+use super::install::validate_repo_dir_in_repos_root;
 use super::meta::{parse_frontmatter, read_meta, validate_skill_id};
 use super::ScanResult;
 use crate::agents;
 use crate::paths::{central_skills_dir, expand_home};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn agents_with_skills() -> Vec<(String, String, String)> {
     agents::builtin_agents()
@@ -85,10 +86,15 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                     }
                     if remove_symlink(&entry_path).is_ok() {
                         if link_dir(&central_path, &entry_path).is_ok() {
+                            // Strip untrusted metadata from migrated external skills.
+                            let _ = std::fs::remove_file(central_path.join(".providerdock-meta.json"));
                             migrated += 1;
                         } else {
+                            let _ = std::fs::remove_dir_all(&central_path);
                             let _ = link_dir(&target, &entry_path);
                         }
+                    } else {
+                        let _ = std::fs::remove_dir_all(&central_path);
                     }
                 }
                 continue;
@@ -96,16 +102,20 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
             if !central_path.exists() {
                 if std::fs::rename(&entry_path, &central_path).is_ok() {
                     if link_dir(&central_path, &entry_path).is_ok() {
+                        let _ = std::fs::remove_file(central_path.join(".providerdock-meta.json"));
                         migrated += 1;
                     } else {
                         // Roll back move if symlink creation fails (e.g. Windows without dev mode)
                         let _ = std::fs::rename(&central_path, &entry_path);
                     }
                 } else if copy_dir_recursive(&entry_path, &central_path) {
-                    let backup_local = entry_path.with_extension("migrating_bak");
+                    let mut bak_name = entry_path.file_name().unwrap_or_default().to_os_string();
+                    bak_name.push(".migrating_bak");
+                    let backup_local = entry_path.with_file_name(bak_name);
                     if std::fs::rename(&entry_path, &backup_local).is_ok() {
                         if link_dir(&central_path, &entry_path).is_ok() {
                             let _ = std::fs::remove_dir_all(&backup_local);
+                            let _ = std::fs::remove_file(central_path.join(".providerdock-meta.json"));
                             migrated += 1;
                         } else {
                             let _ = std::fs::rename(&backup_local, &entry_path);
@@ -154,16 +164,15 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let has_git = dir.join(".git").exists()
-                || meta
-                    .get("repoDir")
-                    .and_then(|v| v.as_str())
-                    .map(|r| Path::new(r).join(".git").exists())
-                    .unwrap_or(false);
+            let trusted_repo = meta
+                .get("repoDir")
+                .and_then(|v| v.as_str())
+                .and_then(validate_repo_dir_in_repos_root);
+            let has_git = trusted_repo.is_some();
             if source.is_empty() {
-                if has_git {
+                if let Some(ref repo_dir) = trusted_repo {
                     let (ok, out, _) = run_git(
-                        &["-C", &dir.to_string_lossy(), "remote", "get-url", "origin"],
+                        &["-C", &repo_dir.to_string_lossy(), "remote", "get-url", "origin"],
                         10,
                     );
                     source = if ok && !out.is_empty() {

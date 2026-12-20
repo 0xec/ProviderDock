@@ -117,7 +117,7 @@ impl Provider for GlmProvider {
                     continue;
                 }
                 let remaining = if let Some(p) = limit.get("percentage").and_then(js_num) {
-                    Some(pct_clamp(100 - p.round() as i64))
+                    Some(pct_clamp(100i64.saturating_sub(p.round() as i64)))
                 } else if let Some(usage) = limit.get("usage").and_then(js_num) {
                     if usage > 0.0 {
                         let current = limit

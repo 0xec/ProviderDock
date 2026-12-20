@@ -9,7 +9,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 const MAX_STDERR_BYTES: usize = 4096;
@@ -105,6 +105,18 @@ fn find_executable_in_dirs(prog: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
             }
         } else {
             let cand = dir.join(prog);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if cand
+                    .metadata()
+                    .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+                    .unwrap_or(false)
+                {
+                    return Some(cand);
+                }
+            }
+            #[cfg(not(unix))]
             if cand.is_file() {
                 return Some(cand);
             }
@@ -115,8 +127,27 @@ fn find_executable_in_dirs(prog: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 async fn cleanup_child(mut child: Child, stdin: Option<ChildStdin>) {
     drop(stdin);
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .status();
+    }
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
+}
+
+async fn collect_stderr_bounded(handle: Option<tokio::task::JoinHandle<String>>) -> String {
+    let Some(mut h) = handle else {
+        return String::new();
+    };
+    match tokio::time::timeout(Duration::from_millis(200), &mut h).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            h.abort();
+            String::new()
+        }
+    }
 }
 
 async fn drain_stderr(mut stderr: ChildStderr) -> String {
@@ -139,17 +170,16 @@ async fn drain_stderr(mut stderr: ChildStderr) -> String {
 async fn read_stdio_initialize(
     stdout: ChildStdout,
 ) -> Result<(Option<String>, Option<String>), String> {
+    use crate::ops::mcp_bridge::{read_bounded_line, LineRead};
     let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
     loop {
-        line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| format!("读取 MCP 输出失败: {}", e))?;
-        if n == 0 {
-            return Err("EOF".to_string());
-        }
+        let line_bytes = match read_bounded_line(&mut reader, MAX_CONTENT_LENGTH).await {
+            Ok(LineRead::Eof) => return Err("EOF".to_string()),
+            Ok(LineRead::TooLarge) => return Err("MCP 输出单行超出大小限制".to_string()),
+            Ok(LineRead::Line(b)) => b,
+            Err(e) => return Err(format!("读取 MCP 输出失败: {}", e)),
+        };
+        let line = String::from_utf8_lossy(&line_bytes);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -167,15 +197,13 @@ async fn read_stdio_initialize(
                 }
                 // Consume remaining header lines until empty line
                 loop {
-                    let mut hdr = String::new();
-                    let hn = reader
-                        .read_line(&mut hdr)
-                        .await
-                        .map_err(|e| format!("读取 MCP 响应头失败: {}", e))?;
-                    if hn == 0 {
-                        return Err("EOF".to_string());
-                    }
-                    if hdr.trim().is_empty() {
+                    let hdr_bytes = match read_bounded_line(&mut reader, 16 * 1024).await {
+                        Ok(LineRead::Eof) => return Err("EOF".to_string()),
+                        Ok(LineRead::TooLarge) => return Err("MCP 响应头过大".to_string()),
+                        Ok(LineRead::Line(b)) => b,
+                        Err(e) => return Err(format!("读取 MCP 响应头失败: {}", e)),
+                    };
+                    if String::from_utf8_lossy(&hdr_bytes).trim().is_empty() {
                         break;
                     }
                 }
@@ -217,8 +245,8 @@ pub(super) async fn probe_stdio(
 
     let path_dirs = build_enriched_path_dirs();
     let user_env = m_env(entry);
-    // Collect additional search dirs if user supplied custom PATH in env.
-    let mut search_dirs = path_dirs.clone();
+    // Preserve custom PATH precedence (first entry wins) ahead of default enriched dirs.
+    let mut search_dirs = Vec::new();
     if let Some(custom_path) = user_env
         .as_object()
         .and_then(|o| o.get("PATH"))
@@ -226,8 +254,13 @@ pub(super) async fn probe_stdio(
     {
         for p in env::split_paths(custom_path) {
             if !search_dirs.contains(&p) {
-                search_dirs.insert(0, p);
+                search_dirs.push(p);
             }
+        }
+    }
+    for p in &path_dirs {
+        if !search_dirs.contains(p) {
+            search_dirs.push(p.clone());
         }
     }
 
@@ -250,6 +283,10 @@ pub(super) async fn probe_stdio(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("PATH", &joined_path);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW
@@ -298,10 +335,7 @@ pub(super) async fn probe_stdio(
     let init_line = format!("{}\n", initialize_request_payload());
     if let Err(e) = stdin.write_all(init_line.as_bytes()).await {
         cleanup_child(child, Some(stdin)).await;
-        let stderr_text = match stderr_handle {
-            Some(h) => h.await.unwrap_or_default(),
-            None => String::new(),
-        };
+        let stderr_text = collect_stderr_bounded(stderr_handle).await;
         let detail = if stderr_text.is_empty() {
             format!("发送初始化请求失败: {}", e)
         } else {
@@ -321,19 +355,25 @@ pub(super) async fn probe_stdio(
     match read_res {
         Ok(Ok((name, version))) => {
             cleanup_child(child, Some(stdin)).await;
+            if let Some(h) = stderr_handle {
+                h.abort();
+            }
             McpTestResult::success(name, version, latency_ms)
         }
         Ok(Err(err_msg)) => {
             drop(stdin);
             let exit_status = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
             if exit_status.is_err() {
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    let _ = std::process::Command::new("/bin/kill")
+                        .args(["-KILL", &format!("-{pid}")])
+                        .status();
+                }
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
             }
-            let stderr_text = match stderr_handle {
-                Some(h) => h.await.unwrap_or_default(),
-                None => String::new(),
-            };
+            let stderr_text = collect_stderr_bounded(stderr_handle).await;
             let msg = if err_msg == "EOF" {
                 let code_part = match exit_status {
                     Ok(Ok(st)) => match st.code() {
@@ -356,10 +396,7 @@ pub(super) async fn probe_stdio(
         }
         Err(_) => {
             cleanup_child(child, Some(stdin)).await;
-            let stderr_text = match stderr_handle {
-                Some(h) => h.await.unwrap_or_default(),
-                None => String::new(),
-            };
+            let stderr_text = collect_stderr_bounded(stderr_handle).await;
             let msg = if stderr_text.is_empty() {
                 format!("进程握手超时（{} 秒）", timeout.as_secs().max(1))
             } else {

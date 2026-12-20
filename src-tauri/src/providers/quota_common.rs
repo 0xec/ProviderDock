@@ -4,10 +4,10 @@ use serde_json::Value;
 
 pub fn js_num(v: &Value) -> Option<f64> {
     if let Some(n) = v.as_f64() {
-        return Some(n);
+        return n.is_finite().then_some(n);
     }
     if let Some(s) = v.as_str() {
-        return s.trim().parse::<f64>().ok();
+        return s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
     }
     None
 }
@@ -18,7 +18,10 @@ pub fn js_num_or(v: &Value, fallback: f64) -> f64 {
 
 pub fn js_i64(v: &Value, fallback: i64) -> i64 {
     if let Some(n) = v.as_f64() {
-        return n as i64;
+        if n.is_finite() {
+            return n as i64;
+        }
+        return fallback;
     }
     if let Some(s) = v.as_str() {
         let t = s.trim();
@@ -26,7 +29,9 @@ pub fn js_i64(v: &Value, fallback: i64) -> i64 {
             return parsed;
         }
         if let Ok(parsed) = t.parse::<f64>() {
-            return parsed as i64;
+            if parsed.is_finite() {
+                return parsed as i64;
+            }
         }
     }
     fallback
@@ -38,7 +43,7 @@ pub fn pct_clamp(v: i64) -> i32 {
 
 pub fn epoch_to_ms(raw: i64) -> i64 {
     if raw > 0 && raw < 1_000_000_000_000 {
-        raw * 1000
+        raw.saturating_mul(1000)
     } else {
         raw
     }
@@ -101,8 +106,10 @@ pub fn reset_schedule_from_window_obj(obj: &Value, fallback: &Value) -> ResetSch
         ] {
             if let Some(v) = target.get(key) {
                 if let Some(secs) = js_num(v) {
-                    if secs > 0.0 {
-                        let ms = Local::now().timestamp_millis() + (secs as i64) * 1000;
+                    if secs > 0.0 && secs.is_finite() {
+                        let ms = Local::now()
+                            .timestamp_millis()
+                            .saturating_add((secs as i64).saturating_mul(1000));
                         return Some(ResetSchedule::AtEpochMs(ms));
                     }
                 }
@@ -111,9 +118,9 @@ pub fn reset_schedule_from_window_obj(obj: &Value, fallback: &Value) -> ResetSch
         for key in ["resetInMs", "reset_in_ms", "remains_time"] {
             if let Some(v) = target.get(key) {
                 if let Some(ms) = js_num(v) {
-                    if ms > 0.0 {
+                    if ms > 0.0 && ms.is_finite() {
                         return Some(ResetSchedule::AtEpochMs(
-                            Local::now().timestamp_millis() + ms as i64,
+                            Local::now().timestamp_millis().saturating_add(ms as i64),
                         ));
                     }
                 }
@@ -164,13 +171,13 @@ pub fn remaining_percent_from_window_obj(obj: &Value) -> Option<i32> {
         "percent",
     ] {
         if let Some(v) = obj.get(key).and_then(js_num) {
-            return Some(pct_clamp(100 - v.round() as i64));
+            return Some(pct_clamp(100i64.saturating_sub(v.round() as i64)));
         }
     }
     for key in ["rate", "ratio", "fraction"] {
         if let Some(v) = obj.get(key).and_then(js_num) {
             let percent = if v <= 1.0 { v * 100.0 } else { v };
-            return Some(pct_clamp(100 - percent.round() as i64));
+            return Some(pct_clamp(100i64.saturating_sub(percent.round() as i64)));
         }
     }
     let first = |keys: &[&str]| -> Option<f64> {
