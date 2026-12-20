@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use yaml_edit::{Document, Mapping, Sequence};
 
-use crate::agents::config_io::atomic_replace;
 use crate::util::write_atomic;
 
 pub(crate) const BACKUP_KEY_PATCH: &str = "dsh";
@@ -220,7 +219,8 @@ pub(crate) fn write_patch_text(path: &Path, content: &str) -> Result<(), String>
     } else {
         content
     };
-    atomic_replace(path, normalized)
+    crate::util::write_atomic_mode_0600(path, normalized.as_bytes())
+        .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
 }
 
 pub(crate) fn ensure_trailing_newline(mut s: String) -> String {

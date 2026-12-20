@@ -1,7 +1,7 @@
 //! MCP entries in JSON/JSONC config files.
 
 use super::file::{
-    atomic_write, backup_file_path, cst_remove_prop, cst_set_prop, cst_to_string_trailing_nl,
+    backup_file_path, cst_remove_prop, cst_set_prop, cst_to_string_trailing_nl,
     read_jsonc_cst_strict, read_jsonc_strict, str_field,
 };
 use super::mcp::{
@@ -13,7 +13,6 @@ use crate::agents::mcp_bridge_config::{
     inspect_bridge_json_entry, render_bridge_entry, BridgeScanResult,
 };
 use crate::paths::expand_home;
-use crate::util::write_atomic;
 use jsonc_parser::cst::{CstObject, CstRootNode};
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -415,7 +414,10 @@ pub fn merge_json_mcp_and_write_preserving(
         format,
         bridge_exe,
     )?;
-    let res = atomic_write(agent_id, path_template, &cst_to_string_trailing_nl(&root));
+    let real = expand_home(path_template);
+    let res = crate::util::write_atomic_mode_0600(&real, cst_to_string_trailing_nl(&root).as_bytes())
+        .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e));
+    let _ = agent_id;
     if res.is_ok() {
         write_mcp_owned_entries(agent_id, path_template, &owned);
     }
@@ -453,7 +455,7 @@ pub fn remove_owned_mcp_entries(
             }
         }
         if changed {
-            write_atomic(&real, cst_to_string_trailing_nl(&root).as_bytes())
+            crate::util::write_atomic_mode_0600(&real, cst_to_string_trailing_nl(&root).as_bytes())
                 .map_err(|e| format!("还原 MCP 配置失败：{} ({})", real.display(), e))?;
         }
     }
@@ -510,5 +512,5 @@ pub fn ensure_mcp_free_backup(
             cst_remove_prop(&target_obj, &entry.name);
         }
     }
-    let _ = crate::util::write_atomic(&bak, cst_to_string_trailing_nl(&root).as_bytes());
+    let _ = crate::util::write_atomic_private(&bak, cst_to_string_trailing_nl(&root).as_bytes());
 }

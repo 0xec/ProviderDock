@@ -405,10 +405,10 @@ impl Agent for ClaudeDesktopAgent {
                 let bytes = fs::read(backup_file_path(key, &path)).map_err(|e| e.to_string())?;
                 let _ = write_atomic(&path, &bytes);
             } else if path.exists() {
-                let mut root = read_jsonc(&path);
+                let mut root = read_jsonc_strict(&path)?;
                 if root.is_object() {
                     root["deploymentMode"] = json!("1p");
-                    let _ = atomic_replace(&path, &json_pretty(&root));
+                    let _ = crate::util::write_atomic_mode_0600(&path, json_pretty(&root).as_bytes());
                 }
             }
         }

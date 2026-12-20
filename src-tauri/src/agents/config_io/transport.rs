@@ -1,11 +1,20 @@
 //! Transport string parsing shared by Agent config writers.
 
 pub fn extract_http_url(transport: &str) -> String {
-    let lower = transport.to_ascii_lowercase();
-    if let Some(idx) = lower.find("http://").or_else(|| lower.find("https://")) {
-        transport[idx..].trim().to_string()
+    let trimmed = transport.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let http_idx = lower.find("http://");
+    let https_idx = lower.find("https://");
+    let chosen = match (http_idx, https_idx) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(idx) = chosen {
+        trimmed[idx..].trim().to_string()
     } else {
-        transport.trim().to_string()
+        trimmed.to_string()
     }
 }
 
