@@ -16,7 +16,7 @@ import { CloseOutlined, CloudDownloadOutlined, DeleteOutlined, SearchOutlined } 
 import { useSnapshot, useToast } from "../store";
 import { api, type SkillSearchResult } from "../api";
 import { Icon } from "../components/Icon";
-import { Collapsible, staggerDelay, toHex } from "../components/ui";
+import { Collapsible, Pill, staggerDelay, toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -344,7 +344,7 @@ export default function SkillsPage() {
             >
               <Flex vertical gap={6}>
                 <Flex align="center" justify="space-between" gap={12}>
-                  <Flex align="center" gap={8} style={{ minWidth: 0, flex: 1 }}>
+                  <Flex align="center" gap={8} wrap style={{ minWidth: 0, flex: 1 }}>
                     <Text strong ellipsis style={{ fontSize: 14, lineHeight: "20px" }}>{s.name}</Text>
                     {s.version && (
                       <span
@@ -364,6 +364,24 @@ export default function SkillsPage() {
                       >
                         {/^\d+\.\d+/.test(s.version) ? `v${s.version}` : s.version}
                       </span>
+                    )}
+                    {s.source && !s.source.startsWith("local") && (
+                      <Tooltip title={s.source} mouseEnterDelay={0.4}>
+                        <span style={{ display: "inline-flex", minWidth: 0, maxWidth: "100%" }}>
+                          <Pill
+                            tone="accent"
+                            style={{
+                              fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                              maxWidth: "100%",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              display: "inline-block",
+                            }}
+                          >
+                            {s.source}
+                          </Pill>
+                        </span>
+                      </Tooltip>
                     )}
                     {s.updateAvailable && (
                       <span
@@ -425,24 +443,6 @@ export default function SkillsPage() {
                       }}
                     >
                       {s.desc}
-                    </div>
-                  </Tooltip>
-                )}
-
-                {s.source && !s.source.startsWith("local") && (
-                  <Tooltip title={s.source} placement="topLeft" mouseEnterDelay={0.4}>
-                    <div
-                      style={{
-                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                        fontSize: 12,
-                        lineHeight: "18px",
-                        color: token.colorTextTertiary,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {s.source}
                     </div>
                   </Tooltip>
                 )}
