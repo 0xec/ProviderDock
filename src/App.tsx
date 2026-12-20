@@ -214,7 +214,8 @@ function TitleBar({
                 if (gatewayBusy) return;
                 setGatewayBusy(true);
                 try {
-                  await api.setSetting("gatewayAutoStart", String(!gatewayRunning));
+                  const msg = await api.setSetting("gatewayAutoStart", String(!gatewayRunning));
+                  if (msg) toast(msg);
                   await reload();
                 } catch (e) {
                   toast(`⚠ 切换路由网关失败: ${String(e)}`);

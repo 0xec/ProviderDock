@@ -494,7 +494,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                     setFloatOpacity(opacity);
                     void api.setFloatingOpacity(opacity).catch(() => {});
                   }}
-                  onAfterChange={(v) => {
+                  onChangeComplete={(v) => {
                     // 鼠标松开后仅刷新并提示一次（setFloatingOpacity 已持久化）
                     draggingOpacityRef.current = false;
                     void api

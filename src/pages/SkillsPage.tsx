@@ -245,7 +245,18 @@ export default function SkillsPage() {
                             disabled={installed}
                             checked={checked}
                             onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setSelected((p) => ({ ...p, [r.id]: e.target.checked }))}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              setSelected((prev) => {
+                                const next = new Set(prev);
+                                if (nextChecked) {
+                                  next.add(r.id);
+                                } else {
+                                  next.delete(r.id);
+                                }
+                                return next;
+                              });
+                            }}
                           />
                           <Flex vertical style={{ minWidth: 0 }}>
                             <Text strong ellipsis style={{ fontSize: 13 }}>

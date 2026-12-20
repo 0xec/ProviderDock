@@ -180,10 +180,15 @@ export default function AnalyticsPage() {
   } | null>(null);
 
   useEffect(() => {
-    if (agentFilter !== "all" && agents.length > 0 && !agents.some((a) => a.id === agentFilter || a.name === agentFilter)) {
+    if (
+      agentFilter !== "all" &&
+      agents.length > 0 &&
+      !agents.some((a) => a.id === agentFilter || a.name === agentFilter) &&
+      !usageLogs.some((l) => l.agent === agentFilter)
+    ) {
       setAgentFilter("all");
     }
-  }, [agents, agentFilter]);
+  }, [agents, usageLogs, agentFilter]);
 
   useEffect(() => {
     let cancelled = false;

@@ -3,10 +3,23 @@ import type { HookAPI } from "antd/es/modal/useModal";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UpdateInfo } from "../api";
 
-const ALLOWED_RELEASE_PREFIX = "https://github.com/0xec/ProviderDock/releases/";
+const ALLOWED_RELEASE_ORIGIN = "https://github.com";
+const ALLOWED_RELEASE_PATH = "/0xec/ProviderDock/releases/";
 
 function isAllowedReleaseUrl(url: string): boolean {
-  return typeof url === "string" && url.startsWith(ALLOWED_RELEASE_PREFIX);
+  if (typeof url !== "string" || !url) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.origin === ALLOWED_RELEASE_ORIGIN &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.pathname.startsWith(ALLOWED_RELEASE_PATH) &&
+      !url.includes("..")
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Open the GitHub release page in the system browser; on failure, tell the user the URL. */

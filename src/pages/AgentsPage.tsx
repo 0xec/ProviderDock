@@ -155,7 +155,9 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     if (nextEnvKey === lastSavedKeyRef.current || nextEnvKey === targetSavedKey) return;
     run(async () => {
       const msg = await api.saveAgentEnv(targetAgentId, env);
-      lastSavedKeyRef.current = nextEnvKey;
+      if (lastAgentIdRef.current === targetAgentId) {
+        lastSavedKeyRef.current = nextEnvKey;
+      }
       return msg;
     });
   };

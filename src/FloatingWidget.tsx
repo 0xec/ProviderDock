@@ -442,10 +442,11 @@ function SubRow({
   const windows = sub.windows ?? [];
   const metrics = sub.cardMetrics ?? [];
 
+  const refreshMins = sub.refreshIntervalMinutes ?? 15;
   const subtitle =
     windows.length > 0
-      ? `${windows.map((w) => shortWindowTag(w.label)).join("·")} · 每${sub.refreshIntervalMinutes}m`
-      : `余额 · 每${sub.refreshIntervalMinutes}m`;
+      ? `${windows.map((w) => shortWindowTag(w.label)).join("·")} · 每${refreshMins}m`
+      : `余额 · 每${refreshMins}m`;
 
   return (
     <Flex

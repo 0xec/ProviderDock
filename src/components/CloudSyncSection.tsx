@@ -157,10 +157,7 @@ export default function CloudSyncSection() {
       const s = await api.getCloudSyncState();
       if (disposedRef.current || seq !== loadSeqRef.current) return;
       setServerState(s);
-      if (forceResetDraft && !dirtyRef.current) {
-        setDraft(draftFromState(s));
-        setDirty(false);
-      } else if (!dirtyRef.current) {
+      if (forceResetDraft || !dirtyRef.current) {
         setDraft(draftFromState(s));
         setDirty(false);
       }
