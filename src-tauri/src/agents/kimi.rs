@@ -16,7 +16,6 @@ use toml_edit::{Array, DocumentMut, Item, Table};
 
 pub struct KimiAgent;
 
-const GATEWAY_TOKEN: &str = "local-gateway-token";
 
 fn kimi_home() -> PathBuf {
     match std::env::var("KIMI_CODE_HOME") {
@@ -132,23 +131,28 @@ fn build_groups(ctx: &PlanCtx<'_>) -> Result<Vec<Group>, String> {
     }
     let proxy = ctx.plan.route_mode == "proxy";
     let mut groups: Vec<Group> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut index: HashMap<(u8, String, String), usize> = HashMap::new();
     for binding in ordered {
         let sub = ctx
             .find_sub(&binding.sub_id)
             .ok_or_else(|| format!("找不到订阅 {}", binding.sub_id))?;
         let proto = protocol_for_sub(Some(sub));
+        let proto_tag = match proto {
+            WireProtocol::OpenAiChat => 0,
+            WireProtocol::OpenAiResponses => 1,
+            WireProtocol::Anthropic => 2,
+        };
         let base = if proxy {
             proxy_base(ctx.plan.gateway_port, proto)
         } else {
             direct_base(sub, proto)
         };
         let api_key = if proxy {
-            GATEWAY_TOKEN.to_string()
+            crate::gateway::agent_gateway_token()
         } else {
             sub.api_key.clone()
         };
-        let key = format!("{:?}{base}{api_key}", proto);
+        let key = (proto_tag, base.clone(), api_key.clone());
         if let Some(slot) = index.get(&key) {
             groups[*slot].bindings.push(binding);
         } else {
@@ -296,15 +300,26 @@ fn render(ctx: &PlanCtx<'_>) -> Result<String, String> {
                             .to_string(),
                     )
                 });
-            let mut key = exposed_id;
+            let mut key = exposed_id.clone();
             if !used_model_keys.insert(key.clone()) {
                 let slug = sanitize_ascii_slug(&binding.sub_id).unwrap_or_else(|| "sub".into());
-                key = format!("{key}@{slug}");
-                used_model_keys.insert(key.clone());
+                let base_key = format!("{key}@{slug}");
+                let mut candidate = base_key.clone();
+                let mut n = 2u32;
+                while !used_model_keys.insert(candidate.clone()) {
+                    candidate = format!("{base_key}-{n}");
+                    n += 1;
+                }
+                key = candidate;
             }
             let mut model = Table::new();
             model.insert("provider", toml_edit::value(provider_id.as_str()));
-            model.insert("model", toml_edit::value(&binding.model_id));
+            let wire_model_id = if ctx.plan.route_mode == "proxy" {
+                &exposed_id
+            } else {
+                &binding.model_id
+            };
+            model.insert("model", toml_edit::value(wire_model_id));
             let context = spec.map(|item| item.context_limit_k).unwrap_or(0);
             let context = i64::from(context).saturating_mul(1000).max(1);
             model.insert("max_context_size", toml_edit::value(context));

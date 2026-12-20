@@ -278,7 +278,7 @@ impl Agent for ClaudeDesktopAgent {
                 "http://127.0.0.1:{}/route/claude-desktop",
                 plan.gateway_port
             ));
-            root["inferenceGatewayApiKey"] = json!("local-gateway-token");
+            root["inferenceGatewayApiKey"] = json!(crate::gateway::agent_gateway_token());
         } else {
             root["inferenceGatewayBaseUrl"] = json!(anthropic_endpoint_for_sub(def_sub));
             let key = match def_sub {
@@ -337,9 +337,6 @@ impl Agent for ClaudeDesktopAgent {
         {
             root["defaultModelEffort"] = json!(level);
         }
-        if root.get("coworkEgressAllowedHosts").is_none() {
-            root["coworkEgressAllowedHosts"] = json!(["*"]);
-        }
         root["disableDeploymentModeChooser"] = json!(true);
         json_pretty(&root)
     }
@@ -392,7 +389,7 @@ impl Agent for ClaudeDesktopAgent {
             let _ = fs::create_dir_all(parent);
         }
         ensure_backup(&plan.agent_id, &profile);
-        write_atomic(&profile, self.preview_config(ctx).as_bytes())
+        crate::util::write_atomic_private(&profile, self.preview_config(ctx).as_bytes())
             .map_err(|e| format!("原子写入失败：{} ({})", profile.display(), e))?;
         Ok(format!("已写入 {}", profile.display()))
     }

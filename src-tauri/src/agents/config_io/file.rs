@@ -40,15 +40,17 @@ pub fn ensure_backup_in(backup_root: &Path, agent_id: &str, real: &Path) {
         return;
     }
     if let Some(parent) = bak.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = crate::util::ensure_private_dir(parent);
     }
     if !real.exists() {
         // Record that the file did not exist prior to first write so later
         // refreshes never copy ProviderDock's generated config into `.orig`.
-        let _ = fs::write(&absent, b"");
+        let _ = crate::util::write_atomic_private(&absent, b"");
         return;
     }
-    let _ = fs::copy(real, &bak);
+    if let Ok(bytes) = fs::read(real) {
+        let _ = crate::util::write_atomic_private(&bak, &bytes);
+    }
 }
 
 pub fn ensure_backup(agent_id: &str, real: &Path) {
@@ -113,22 +115,17 @@ pub fn atomic_write(agent_id: &str, path_template: &str, content: &str) -> Resul
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
 
-/// 与 `atomic_write` 相同，写完后把文件权限收成仅所有者可读写。
-/// 用于会落下明文 API key 的 harness 配置。
+/// 与 `atomic_write` 相同，在创建临时文件阶段即把权限收成仅所有者可读写（`0o600`），
+/// 避免明文 API key 落地时的 TOCTOU 权限窗口。
 pub fn atomic_write_private(
     agent_id: &str,
     path_template: &str,
     content: &str,
 ) -> Result<(), String> {
-    atomic_write(agent_id, path_template, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let real = expand_home(path_template);
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("无法收紧配置权限：{} ({})", real.display(), e))?;
-    }
-    Ok(())
+    let real = expand_home(path_template);
+    ensure_backup(agent_id, &real);
+    crate::util::write_atomic_private(&real, content.as_bytes())
+        .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
 
 pub fn atomic_replace(path: &Path, content: &str) -> Result<(), String> {
@@ -139,14 +136,8 @@ pub fn atomic_replace(path: &Path, content: &str) -> Result<(), String> {
 /// Replace a private config file in-place without creating or updating `.orig` backups.
 pub fn atomic_replace_private(path_template: &str, content: &str) -> Result<(), String> {
     let real = expand_home(path_template);
-    atomic_replace(&real, content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("无法收紧配置权限：{} ({})", real.display(), e))?;
-    }
-    Ok(())
+    crate::util::write_atomic_private(&real, content.as_bytes())
+        .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
 
 pub fn restore_backup(agent_id: &str, path_template: &str) -> Result<(), String> {
@@ -156,7 +147,8 @@ pub fn restore_backup(agent_id: &str, path_template: &str) -> Result<(), String>
         return Ok(());
     }
     let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
-    write_atomic(&real, &bytes).map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))
+    crate::util::write_atomic_private(&real, &bytes)
+        .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))
 }
 
 pub fn restore_backup_if_exists(agent_id: &str, path_template: &str) -> Result<(), String> {

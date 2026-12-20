@@ -86,7 +86,7 @@ impl OpenCodeAgent {
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {
                         "baseURL": format!("http://127.0.0.1:{}/route/opencode/v1", plan.gateway_port),
-                        "apiKey": "local-gateway-token"
+                        "apiKey": crate::gateway::agent_gateway_token()
                     },
                     "models": Value::Object(models)
                 }),
@@ -284,7 +284,7 @@ impl Agent for OpenCodeAgent {
         record_managed_provider_keys("opencode", &keys);
         for path in &paths {
             let content = self.render_config_for_path(ctx, path);
-            atomic_write("opencode", path, &content)?;
+            atomic_write_private("opencode", path, &content)?;
         }
         Ok(format!("已写入 {}", paths.join("、")))
     }

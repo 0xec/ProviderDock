@@ -19,7 +19,6 @@ pub struct QwenAgent;
 
 const SETTINGS: &str = "~/.qwen/settings.json";
 const GATEWAY_ENV: &str = "PROVIDERDOCK_GATEWAY_API_KEY";
-const GATEWAY_TOKEN: &str = "local-gateway-token";
 
 const OWNED: &[(&str, &str)] = &[
     ("providerdock", "openai"),
@@ -128,7 +127,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<RenderPlan, String> {
             endpoint_for_sub(sub, proto)
         };
         let (env_key, env_val) = if proxy {
-            (GATEWAY_ENV.to_string(), GATEWAY_TOKEN.to_string())
+            (GATEWAY_ENV.to_string(), crate::gateway::agent_gateway_token())
         } else {
             (
                 qwen_env_key(&binding.sub_id, &mut direct_keys),

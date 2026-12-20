@@ -191,6 +191,19 @@ pub(crate) fn restore_profiles_at(home: &Path, backup_root: &Path) -> Result<(),
             for entry in rd.flatten() {
                 let fname = entry.file_name().to_string_lossy().to_string();
                 if let Some(profile_name) = fname.strip_suffix(".cordis.patch.yml.orig") {
+                    if profile_name.is_empty()
+                        || profile_name == "."
+                        || profile_name == ".."
+                        || profile_name.contains('/')
+                        || profile_name.contains('\\')
+                        || profile_name.contains('\0')
+                        || !matches!(
+                            Path::new(profile_name).components().collect::<Vec<_>>().as_slice(),
+                            [std::path::Component::Normal(_)]
+                        )
+                    {
+                        continue;
+                    }
                     let target = home
                         .join("profiles")
                         .join(profile_name)

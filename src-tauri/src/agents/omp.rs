@@ -272,7 +272,7 @@ impl Agent for OmpAgent {
                 omp_provider_value(
                     "openai-completions",
                     &format!("http://127.0.0.1:{}/route/omp/v1", plan.gateway_port),
-                    "local-gateway-token",
+                    &crate::gateway::agent_gateway_token(),
                     models,
                 ),
             );
@@ -335,6 +335,11 @@ impl Agent for OmpAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let plan = ctx.plan;
+        let existing_path = expand_home("~/.omp/agent/models.yml");
+        if existing_path.exists() {
+            fs::read_to_string(&existing_path)
+                .map_err(|e| format!("无法读取 omp 配置 {}：{}", existing_path.display(), e))?;
+        }
         let mut keys = vec!["providerdock".to_string()];
         for b in ctx.ordered() {
             if !b.sub_id.is_empty() {
@@ -342,7 +347,7 @@ impl Agent for OmpAgent {
             }
         }
         record_managed_provider_keys(&plan.agent_id, &keys);
-        atomic_write(
+        atomic_write_private(
             &plan.agent_id,
             "~/.omp/agent/models.yml",
             &self.preview_config(ctx),
@@ -367,21 +372,21 @@ impl Agent for OmpAgent {
             let mut managed_keys: HashSet<String> =
                 read_managed_provider_keys("omp").into_iter().collect();
             managed_keys.insert("providerdock".to_string());
-            if let Ok(text) = fs::read_to_string(&real) {
-                let providers = providers_mapping_from_text(&text, &managed_keys);
-                let out = if providers.is_empty() {
-                    "providers: {}\n".to_string()
-                } else {
-                    let doc = Document::new();
-                    doc.set("providers", providers);
-                    let mut s = doc.to_string();
-                    if !s.ends_with('\n') {
-                        s.push('\n');
-                    }
-                    s
-                };
-                atomic_replace(&real, &out)?;
-            }
+            let text = fs::read_to_string(&real)
+                .map_err(|e| format!("读取 omp 配置失败：{} ({})", real.display(), e))?;
+            let providers = providers_mapping_from_text(&text, &managed_keys);
+            let out = if providers.is_empty() {
+                "providers: {}\n".to_string()
+            } else {
+                let doc = Document::new();
+                doc.set("providers", providers);
+                let mut s = doc.to_string();
+                if !s.ends_with('\n') {
+                    s.push('\n');
+                }
+                s
+            };
+            atomic_replace(&real, &out)?;
             clear_managed_provider_keys("omp");
         }
         Ok(())

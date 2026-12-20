@@ -24,51 +24,8 @@ fn is_valid_posix_credential_ref(name: &str) -> bool {
 }
 
 pub(crate) fn write_atomic_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        #[cfg(unix)]
-        let existed = parent.exists();
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("创建目录失败：{} ({})", parent.display(), e))?;
-        #[cfg(unix)]
-        if !existed {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file_name = path
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".credentials.yaml".to_string());
-        let tmp = path.with_file_name(format!(".{}.{}.tmp", file_name, std::process::id()));
-        let _ = fs::remove_file(&tmp);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("创建临时凭据文件失败：{} ({})", tmp.display(), e))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("写入临时凭据文件失败：{} ({})", tmp.display(), e))?;
-        drop(file);
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("设置凭据权限失败：{} ({})", tmp.display(), e))?;
-        fs::rename(&tmp, path)
-            .map_err(|e| format!("替换凭据文件失败：{} ({})", path.display(), e))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("设置凭据权限失败：{} ({})", path.display(), e))?;
-        Ok(())
-    }
-
-    #[cfg(not(unix))]
-    {
-        crate::util::write_atomic(path, bytes)
-            .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
-    }
+    crate::util::write_atomic_private(path, bytes)
+        .map_err(|e| format!("原子写入失败：{} ({})", path.display(), e))
 }
 
 pub(crate) fn restore_credentials_backup(backup_root: &Path, creds_path: &Path) -> Result<bool, String> {

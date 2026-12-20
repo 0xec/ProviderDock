@@ -123,10 +123,16 @@ fn model_spec_to_pi(
             json!(filter_pi_modalities(&spec.input_modalities)),
         );
         if spec.context_limit_k > 0 {
-            obj.insert("contextWindow".into(), json!(spec.context_limit_k * 1000));
+            obj.insert(
+                "contextWindow".into(),
+                json!(i64::from(spec.context_limit_k).saturating_mul(1000)),
+            );
         }
         if spec.max_output_tokens_k > 0 {
-            obj.insert("maxTokens".into(), json!(spec.max_output_tokens_k * 1000));
+            obj.insert(
+                "maxTokens".into(),
+                json!(i64::from(spec.max_output_tokens_k).saturating_mul(1000)),
+            );
         }
         if spec.has_pricing {
             obj.insert(
@@ -199,7 +205,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
             json!({
                 "baseUrl": format!("http://127.0.0.1:{}/route/pi/v1", plan.gateway_port),
                 "api": "openai-completions",
-                "apiKey": "local-gateway-token",
+                "apiKey": crate::gateway::agent_gateway_token(),
                 "models": models,
             }),
         );
@@ -305,7 +311,7 @@ fn restore_backup_in(backup_root: &Path, key: &str, real: &Path) -> Result<bool,
         return Ok(false);
     }
     let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
-    write_atomic(real, &bytes).map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
+    crate::util::write_atomic_private(real, &bytes).map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
     Ok(true)
 }
 
@@ -316,7 +322,7 @@ fn atomic_write_with_backup(
     content: &str,
 ) -> Result<(), String> {
     ensure_backup_in(backup_root, key, real);
-    write_atomic(real, content.as_bytes())
+    crate::util::write_atomic_private(real, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
 

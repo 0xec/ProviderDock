@@ -16,7 +16,6 @@ use std::path::PathBuf;
 
 pub struct MimoCodeAgent;
 
-const GATEWAY_TOKEN: &str = "local-gateway-token";
 const NON_CHAT_ERR: &str = "MiMo Code 适配器只写 @ai-sdk/openai-compatible，Anthropic / Responses 订阅请改用支持该协议的 harness";
 const MULTI_UPSTREAM_ERR: &str = "MiMo Code 这一版只有一个 provider 的 baseURL 与 apiKey，多个订阅会串到同一上游，请改用本地路由或只保留一个订阅";
 const MCP_ERR: &str = "MiMo Code 的 MCP 配置路径未在官方文档确认";
@@ -129,7 +128,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<Prepared, String> {
                 "http://127.0.0.1:{}/route/mimocode/v1",
                 ctx.plan.gateway_port
             ),
-            GATEWAY_TOKEN.to_string(),
+            crate::gateway::agent_gateway_token(),
         )
     } else {
         let (endpoint, key) = pairs.into_iter().next().ok_or("没有可写入的上游")?;

@@ -127,7 +127,7 @@ pub(crate) fn build_codex_config_from(existing: &str, ctx: &PlanCtx<'_>) -> Resu
         provider.insert("wire_api", toml_edit::value("responses"));
         provider.insert(
             "experimental_bearer_token",
-            toml_edit::value("local-gateway-token"),
+            toml_edit::value(crate::gateway::agent_gateway_token()),
         );
     } else {
         let ep = match def_sub {
@@ -267,7 +267,7 @@ impl Agent for CodexAgent {
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
             let mut m = tmpl.clone();
             let ctx_win = spec
-                .map(|s| (s.context_limit_k * 1000).max(1000))
+                .map(|s| i64::from(s.context_limit_k).saturating_mul(1000).max(1000))
                 .unwrap_or(200000);
             let info = exposed_map.get(&(b.sub_id.clone(), b.model_id.clone()));
             let exposed_id = if plan.route_mode == "proxy" {
@@ -328,7 +328,7 @@ impl Agent for CodexAgent {
         });
         atomic_write(
             &format!("{}_catalog", plan.agent_id),
-            &expand_home("~/.codex/providerdock-model-catalog.json").to_string_lossy(),
+            "~/.codex/providerdock-model-catalog.json",
             &json_pretty(&catalog),
         )?;
 
@@ -338,9 +338,9 @@ impl Agent for CodexAgent {
                     let auth_path = expand_home("~/.codex/auth.json");
                     let mut auth = read_jsonc_strict(&auth_path)?;
                     auth["OPENAI_API_KEY"] = json!(def_sub.api_key);
-                    atomic_write(
+                    atomic_write_private(
                         &format!("{}_auth", plan.agent_id),
-                        &auth_path.to_string_lossy(),
+                        "~/.codex/auth.json",
                         &json_pretty(&auth),
                     )?;
                 }
@@ -355,7 +355,7 @@ impl Agent for CodexAgent {
         };
         record_managed_provider_keys(&plan.agent_id, &[provider_key]);
         let content = build_codex_config(ctx)?;
-        atomic_write(&plan.agent_id, "~/.codex/config.toml", &content)?;
+        atomic_write_private(&plan.agent_id, "~/.codex/config.toml", &content)?;
         Ok(format!(
             "已写入 {}",
             expand_home("~/.codex/config.toml").display()
@@ -388,7 +388,8 @@ impl Agent for CodexAgent {
         } else if real.exists() {
             // Fresh install (no pre-existing config.toml): strip our managed block cleanly.
             let managed_keys = read_managed_provider_keys("codex");
-            let text = fs::read_to_string(&real).unwrap_or_default();
+            let text = fs::read_to_string(&real)
+                .map_err(|e| format!("读取 Codex 配置失败：{} ({})", real.display(), e))?;
             let stripped = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
                 "codex",
                 "~/.codex/config.toml",
@@ -415,7 +416,8 @@ impl Agent for CodexAgent {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         let real = expand_home("~/.codex/config.toml");
         let existing_raw = if real.exists() {
-            fs::read_to_string(&real).unwrap_or_default()
+            fs::read_to_string(&real)
+                .map_err(|e| format!("读取 Codex 配置失败：{} ({})", real.display(), e))?
         } else {
             String::new()
         };
@@ -425,7 +427,7 @@ impl Agent for CodexAgent {
             &existing_raw,
             servers,
         )?;
-        atomic_write("codex", "~/.codex/config.toml", &merged.text)?;
+        atomic_write_private("codex", "~/.codex/config.toml", &merged.text)?;
         crate::agents::config_io::record_mcp_owned_names(
             "codex",
             "~/.codex/config.toml",

@@ -40,7 +40,8 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
     let plan = ctx.plan;
     let real = expand_home(config_path());
     let mut doc: DocumentMut = if real.exists() {
-        let text = fs::read_to_string(&real).unwrap_or_default();
+        let text = fs::read_to_string(&real)
+            .map_err(|e| format!("读取 Grok Build 配置失败：{} ({})", real.display(), e))?;
         text.parse()
             .map_err(|e| format!("{} 解析失败：{}", real.display(), e))?
     } else {
@@ -88,7 +89,7 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
                 )),
             );
             table.insert("api_backend", toml_edit::value("chat_completions"));
-            table.insert("api_key", toml_edit::value("local-gateway-token"));
+            table.insert("api_key", toml_edit::value(crate::gateway::agent_gateway_token()));
         } else {
             let ep = match sub {
                 Some(s) => crate::agents::endpoint_for_sub(s, WireProtocol::OpenAiChat),
@@ -105,9 +106,9 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
             }
         }
         let ctx_win = spec
-            .map(|s| (s.context_limit_k * 1000).max(1000))
+            .map(|s| i64::from(s.context_limit_k).saturating_mul(1000).max(1000))
             .unwrap_or(200000);
-        table.insert("context_window", toml_edit::value(ctx_win as i64));
+        table.insert("context_window", toml_edit::value(ctx_win));
         if root.get("model").is_none() {
             root.insert("model", Item::Table(Table::new()));
         }
@@ -201,7 +202,7 @@ impl Agent for GrokBuildAgent {
 
     fn setup(&self, ctx: &PlanCtx<'_>) -> Result<String, String> {
         let content = build_grok_config(ctx)?;
-        atomic_write("grok-build", config_path(), &content)?;
+        atomic_write_private("grok-build", config_path(), &content)?;
         Ok(format!("已写入 {}", expand_home(config_path()).display()))
     }
 
@@ -214,7 +215,8 @@ impl Agent for GrokBuildAgent {
             return Ok(());
         }
         // 全新安装（无备份）：按托管命名规则移除模型表与 MCP 条目。
-        let text = fs::read_to_string(&real).unwrap_or_default();
+        let text = fs::read_to_string(&real)
+            .map_err(|e| format!("读取 Grok Build 配置失败：{} ({})", real.display(), e))?;
         let text = strip_grok_managed_models(&text);
         let cleaned = crate::agents::config_io::remove_owned_mcp_servers_from_toml(
             "grok-build",
@@ -235,7 +237,8 @@ impl Agent for GrokBuildAgent {
     fn sync_mcp(&self, servers: &[Value]) -> Result<(), String> {
         let real = expand_home(config_path());
         let existing_raw = if real.exists() {
-            fs::read_to_string(&real).unwrap_or_default()
+            fs::read_to_string(&real)
+                .map_err(|e| format!("读取 Grok Build 配置失败：{} ({})", real.display(), e))?
         } else {
             String::new()
         };
@@ -245,7 +248,7 @@ impl Agent for GrokBuildAgent {
             &existing_raw,
             servers,
         )?;
-        atomic_write("grok-build", config_path(), &merged.text)?;
+        atomic_write_private("grok-build", config_path(), &merged.text)?;
         crate::agents::config_io::record_mcp_owned_names(
             "grok-build",
             config_path(),

@@ -92,12 +92,12 @@ impl Agent for AntigravityAgent {
             let spec = ctx.find_spec(&b.sub_id, &b.model_id);
             let max_tokens = spec
                 .filter(|s| s.context_limit_k > 0)
-                .map(|s| s.context_limit_k * 1000)
-                .unwrap_or(200000);
+                .map(|s| i64::from(s.context_limit_k).saturating_mul(1000))
+                .unwrap_or(200_000);
             let max_out = spec
                 .filter(|s| s.max_output_tokens_k > 0)
-                .map(|s| s.max_output_tokens_k * 1000)
-                .unwrap_or(64000);
+                .map(|s| i64::from(s.max_output_tokens_k).saturating_mul(1000))
+                .unwrap_or(64_000);
             let supports_img = spec
                 .map(|s| {
                     s.input_modalities
@@ -175,7 +175,7 @@ impl Agent for AntigravityAgent {
             }
         };
         let gw_key = if is_proxy {
-            "local-gateway-token".to_string()
+            crate::gateway::agent_gateway_token()
         } else {
             def_sub.map(|s| s.api_key.clone()).unwrap_or_default()
         };
@@ -195,7 +195,7 @@ impl Agent for AntigravityAgent {
         let path = "~/.gemini/config/config.json";
         let real = expand_home(path);
         let _ = read_jsonc_strict(&real)?;
-        atomic_write("antigravity", path, &self.preview_config(ctx))?;
+        atomic_write_private("antigravity", path, &self.preview_config(ctx))?;
         Ok(format!("已写入 {}", path))
     }
 

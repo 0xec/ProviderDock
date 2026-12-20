@@ -20,7 +20,6 @@ const MODELS: &str = "~/.codebuddy/models.json";
 const SETTINGS: &str = "~/.codebuddy/settings.json";
 const MCP: &str = "~/.codebuddy/mcp.json";
 const VENDOR: &str = "ProviderDock";
-const GATEWAY_TOKEN: &str = "local-gateway-token";
 const ANTHROPIC_DIRECT_ERR: &str =
     "CodeBuddy 不接受 Anthropic 协议，请改用本地路由或 OpenAI 兼容订阅";
 
@@ -130,7 +129,14 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<(Vec<ModelRow>, String), String> {
         }
         if used.contains(&id) {
             let slug = sanitize_ascii_slug(&binding.sub_id).unwrap_or_else(|| "sub".into());
-            id = format!("{id}-{slug}");
+            let base_id = format!("{id}-{slug}");
+            let mut candidate = base_id.clone();
+            let mut n = 2u32;
+            while used.contains(&candidate) {
+                candidate = format!("{base_id}-{n}");
+                n += 1;
+            }
+            id = candidate;
         }
         used.insert(id.clone());
 
@@ -148,7 +154,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<(Vec<ModelRow>, String), String> {
             };
             (
                 url,
-                GATEWAY_TOKEN.to_string(),
+                crate::gateway::agent_gateway_token(),
                 proto == WireProtocol::OpenAiResponses,
             )
         } else if proto == WireProtocol::OpenAiResponses {
@@ -284,7 +290,7 @@ fn strip_models() -> Result<Vec<String>, String> {
     }
     let pretty =
         serde_json::to_string_pretty(&root).map_err(|e| format!("序列化 models.json 失败：{e}"))?;
-    atomic_write("codebuddy", MODELS, &format!("{pretty}\n"))?;
+    atomic_write_private("codebuddy", MODELS, &format!("{pretty}\n"))?;
     Ok(owned)
 }
 

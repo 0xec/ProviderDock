@@ -251,7 +251,7 @@ pub(crate) fn write_mcp_owned_entries(
         "targetPath": norm.display().to_string(),
         "entries": map,
     });
-    let _ = fs::write(path, json_pretty(&payload));
+    let _ = crate::util::write_atomic(&path, json_pretty(&payload).as_bytes());
 }
 
 pub(super) fn read_mcp_owned_names(agent_id: &str, path_template: &str) -> Vec<String> {

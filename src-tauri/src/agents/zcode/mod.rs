@@ -24,7 +24,6 @@ use std::path::PathBuf;
 pub struct ZcodeAgent;
 
 const PROVIDER_FILE: &str = "~/.zcode/v2/provider_config.json";
-const GATEWAY_TOKEN: &str = "local-gateway-token";
 
 fn is_our_id(id: &str) -> bool {
     id == "providerdock" || id.starts_with("providerdock-")
@@ -139,7 +138,7 @@ fn build_groups(ctx: &PlanCtx<'_>) -> Result<Vec<Group>, String> {
             endpoint_for_sub(sub, proto)
         };
         let api_key = if proxy {
-            GATEWAY_TOKEN.to_string()
+            crate::gateway::agent_gateway_token()
         } else {
             sub.api_key.clone()
         };

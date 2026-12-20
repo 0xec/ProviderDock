@@ -60,21 +60,18 @@ fn quote_yaml_off_keys(yaml: &str) -> String {
 }
 
 pub(crate) fn strip_managed_block(existing: &str, start_marker: &str, end_marker: &str) -> String {
+    let lines: Vec<&str> = existing.lines().collect();
     let mut kept = Vec::new();
-    let mut skipping = false;
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed == start_marker {
-            skipping = true;
-            continue;
-        }
-        if skipping {
-            if trimmed == end_marker {
-                skipping = false;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == start_marker {
+            if let Some(rel_end) = lines[i + 1..].iter().position(|l| l.trim() == end_marker) {
+                i = i + 1 + rel_end + 1;
+                continue;
             }
-            continue;
         }
-        kept.push(line);
+        kept.push(lines[i]);
+        i += 1;
     }
     while kept.last().is_some_and(|l| l.trim().is_empty()) {
         kept.pop();
@@ -166,18 +163,29 @@ pub(crate) fn backup_path_in(backup_root: &Path, key: &str, name: &str) -> PathB
     backup_root.join(key).join(format!("{}.orig", name))
 }
 
+pub(crate) fn absent_path_in(backup_root: &Path, key: &str, name: &str) -> PathBuf {
+    backup_root.join(key).join(format!("{}.absent", name))
+}
+
 pub(crate) fn ensure_backup_named(backup_root: &Path, key: &str, name: &str, real: &Path) {
-    if !real.is_file() {
+    let bak = backup_path_in(backup_root, key, name);
+    let absent = absent_path_in(backup_root, key, name);
+    if bak.exists() || absent.exists() {
         return;
     }
-    let bak = backup_path_in(backup_root, key, name);
-    if bak.exists() {
+    if !real.is_file() {
+        if let Some(parent) = absent.parent() {
+            let _ = crate::util::ensure_private_dir(parent);
+        }
+        let _ = crate::util::write_atomic_private(&absent, b"");
         return;
     }
     if let Some(parent) = bak.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = crate::util::ensure_private_dir(parent);
     }
-    let _ = fs::copy(real, &bak);
+    if let Ok(bytes) = fs::read(real) {
+        let _ = crate::util::write_atomic_private(&bak, &bytes);
+    }
 }
 
 pub(crate) fn restore_backup_plain(
@@ -187,13 +195,22 @@ pub(crate) fn restore_backup_plain(
     real: &Path,
 ) -> Result<bool, String> {
     let bak = backup_path_in(backup_root, key, name);
-    if !bak.is_file() {
-        return Ok(false);
+    if bak.is_file() {
+        let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
+        write_atomic(real, &bytes)
+            .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
+        return Ok(true);
     }
-    let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
-    write_atomic(real, &bytes)
-        .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
-    Ok(true)
+    let absent = absent_path_in(backup_root, key, name);
+    if absent.is_file() {
+        if real.exists() {
+            fs::remove_file(real)
+                .map_err(|e| format!("移除新建配置失败：{} ({})", real.display(), e))?;
+        }
+        let _ = fs::remove_file(&absent);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub(crate) fn write_patch_text(path: &Path, content: &str) -> Result<(), String> {

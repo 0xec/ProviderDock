@@ -121,8 +121,8 @@ pub fn model_spec_to_opencode(spec: Option<&ModelSpec>, fallback_name: &str) -> 
             obj.insert(
                 "limit".into(),
                 json!({
-                    "context": spec.context_limit_k * 1000,
-                    "output": spec.max_output_tokens_k * 1000,
+                    "context": i64::from(spec.context_limit_k).saturating_mul(1000),
+                    "output": i64::from(spec.max_output_tokens_k).saturating_mul(1000),
                 }),
             );
             (

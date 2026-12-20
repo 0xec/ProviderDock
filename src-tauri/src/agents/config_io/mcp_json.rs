@@ -470,23 +470,35 @@ pub fn ensure_mcp_free_backup(
     key: &str,
 ) {
     let bak = backup_file_path(backup_key, path);
-    if bak.exists() || !path.exists() {
+    let absent = bak.with_extension("absent");
+    if bak.exists() || absent.exists() {
+        return;
+    }
+    if !path.exists() {
+        if let Some(parent) = absent.parent() {
+            let _ = crate::util::ensure_private_dir(parent);
+        }
+        let _ = crate::util::write_atomic_private(&absent, b"");
         return;
     }
     if let Some(parent) = bak.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = crate::util::ensure_private_dir(parent);
     }
     let owned = read_mcp_owned_entries(mcp_agent_id, &path.to_string_lossy());
     let root = match read_jsonc_cst_strict(path) {
         Ok(root) if !owned.is_empty() => root,
         // Nothing to strip (or unparsable config): preserve the file verbatim.
         _ => {
-            let _ = fs::copy(path, &bak);
+            if let Ok(bytes) = fs::read(path) {
+                let _ = crate::util::write_atomic_private(&bak, &bytes);
+            }
             return;
         }
     };
     let Some(target_obj) = find_cst_object(&root, key) else {
-        let _ = fs::copy(path, &bak);
+        if let Ok(bytes) = fs::read(path) {
+            let _ = crate::util::write_atomic_private(&bak, &bytes);
+        }
         return;
     };
     for entry in &owned {
@@ -498,5 +510,5 @@ pub fn ensure_mcp_free_backup(
             cst_remove_prop(&target_obj, &entry.name);
         }
     }
-    let _ = fs::write(&bak, cst_to_string_trailing_nl(&root));
+    let _ = crate::util::write_atomic(&bak, cst_to_string_trailing_nl(&root).as_bytes());
 }

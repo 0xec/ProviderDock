@@ -36,7 +36,7 @@ pub fn write_custom_env(
     } else {
         root["env"] = Value::Object(env);
     }
-    atomic_write("claude", path, &json_pretty(&root))
+    atomic_write_private("claude", path, &json_pretty(&root))
 }
 
 pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) -> String {
@@ -58,7 +58,10 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
                 plan.gateway_port
             )),
         );
-        env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("local-gateway-token"));
+        env.insert(
+            "ANTHROPIC_AUTH_TOKEN".into(),
+            json!(crate::gateway::agent_gateway_token()),
+        );
     } else {
         env.insert(
             "ANTHROPIC_BASE_URL".into(),
@@ -244,7 +247,7 @@ impl Agent for ClaudeCodeAgent {
         let path = "~/.claude/settings.json";
         let real = expand_home(path);
         let _ = read_jsonc_strict(&real)?;
-        atomic_write("claude", path, &self.preview_config(ctx))?;
+        atomic_write_private("claude", path, &self.preview_config(ctx))?;
         Ok(format!("已写入 {}", path))
     }
 

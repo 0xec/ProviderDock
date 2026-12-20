@@ -200,7 +200,7 @@ fn scan_mcp_entry_mapping(fallback_name: &str, cfg: &Mapping, out: &mut Vec<Valu
                 }
             }
         }
-        parts.join(" ")
+        crate::agents::config_io::join_shell_args(&parts)
     };
 
     let mut env_obj = Map::new();
