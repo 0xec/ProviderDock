@@ -27,13 +27,15 @@ fn build_models_url(base: &str, proto: WireProtocol) -> Result<String, String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Endpoint 仅支持 http:// 或 https://".into());
     }
-    let suffix = if proto == WireProtocol::Anthropic {
-        let path_trim = parsed.path().trim_end_matches('/');
-        if path_trim.ends_with("/v1") {
-            "/models"
-        } else {
-            "/v1/models"
-        }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Endpoint 不允许包含内嵌凭据".into());
+    }
+    let path_trim = parsed.path().trim_end_matches('/');
+    let suffix = if path_trim.is_empty()
+        || path_trim == "/"
+        || (proto == WireProtocol::Anthropic && !path_trim.ends_with("/v1"))
+    {
+        "/v1/models"
     } else {
         "/models"
     };
@@ -64,8 +66,8 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
         .get(&sub.provider_id)
         .map(|p| p.resolve_endpoint(sub, proto))
         .unwrap_or_else(|| sub.endpoint.trim().trim_end_matches('/').to_string());
-    if base.is_empty() || sub.api_key.trim().is_empty() {
-        return Err("请先配置 Endpoint 与 API Key".into());
+    if base.is_empty() {
+        return Err("请先配置 Endpoint".into());
     }
     let url = build_models_url(&base, proto)?;
     let client = shared_models_client();
@@ -74,10 +76,11 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
         .get(&url)
         .header("Accept", "application/json");
     if proto == WireProtocol::Anthropic {
-        req = req
-            .header("x-api-key", stripped_key)
-            .header("anthropic-version", "2023-06-01");
-    } else {
+        if !stripped_key.is_empty() {
+            req = req.header("x-api-key", stripped_key);
+        }
+        req = req.header("anthropic-version", "2023-06-01");
+    } else if !stripped_key.is_empty() {
         req = req.header("Authorization", format!("Bearer {stripped_key}"));
     }
     let resp = req.send().await.map_err(|e| e.without_url().to_string())?;

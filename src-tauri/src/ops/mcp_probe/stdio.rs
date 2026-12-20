@@ -295,7 +295,20 @@ pub(super) async fn probe_stdio(
     if let Some(obj) = user_env.as_object() {
         for (k, v) in obj {
             if let Some(s) = v.as_str() {
-                cmd.env(k, s);
+                if k.eq_ignore_ascii_case("PATH") {
+                    let mut merged: Vec<std::path::PathBuf> =
+                        env::split_paths(s).collect();
+                    for dir in &path_dirs {
+                        if !merged.contains(dir) {
+                            merged.push(dir.clone());
+                        }
+                    }
+                    if let Ok(joined) = env::join_paths(&merged) {
+                        cmd.env(k, joined);
+                    }
+                } else {
+                    cmd.env(k, s);
+                }
             }
         }
     }

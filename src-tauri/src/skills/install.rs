@@ -25,6 +25,14 @@ fn is_disallowed_repo_host(host: &str) -> bool {
                     || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
             }
             std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    let oct = mapped.octets();
+                    return oct[0] == 0
+                        || mapped.is_loopback()
+                        || mapped.is_private()
+                        || mapped.is_link_local()
+                        || (oct[0] == 100 && (oct[1] & 0xC0) == 64);
+                }
                 v6.is_loopback()
                     || v6.is_unspecified()
                     || (v6.segments()[0] & 0xfe00) == 0xfc00

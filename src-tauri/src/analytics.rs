@@ -151,7 +151,7 @@ pub fn compute_analytics_at(
             }
         };
         if let Some(ref cutoff) = cutoff_str {
-            if date < *cutoff {
+            if date < *cutoff || date > today_str {
                 continue;
             }
         }
@@ -266,8 +266,8 @@ pub fn compute_analytics_at(
         by_date
             .0
             .keys()
-            .next()
-            .and_then(|earliest| chrono::NaiveDate::parse_from_str(earliest, "%Y-%m-%d").ok())
+            .filter_map(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .min()
             .map(|earliest| {
                 let diff = today_date.signed_duration_since(earliest).num_days();
                 (diff.max(0) as usize).saturating_add(1).clamp(1, 3650)

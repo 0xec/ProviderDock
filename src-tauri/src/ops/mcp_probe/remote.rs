@@ -237,7 +237,7 @@ async fn try_streamable_http(
     let resp = req
         .send()
         .await
-        .map_err(|e| StreamableError::Terminal(format!("请求失败: {}", e)))?;
+        .map_err(|e| StreamableError::Terminal(format!("请求失败: {}", e.without_url())))?;
     let status = resp.status();
     let code = status.as_u16();
     if code == 401 || code == 403 {
@@ -302,7 +302,7 @@ async fn try_legacy_sse(
     let mut sse_resp = req
         .send()
         .await
-        .map_err(|e| format!("SSE 连接失败: {}", e))?;
+        .map_err(|e| format!("SSE 连接失败: {}", e.without_url()))?;
     let status = sse_resp.status();
     let code = status.as_u16();
     if code == 401 || code == 403 {
@@ -369,7 +369,7 @@ async fn try_legacy_sse(
     let post_resp = post_req
         .send()
         .await
-        .map_err(|e| format!("发送初始化请求失败: {}", e))?;
+        .map_err(|e| format!("发送初始化请求失败: {}", e.without_url()))?;
     let post_status = post_resp.status();
     let post_code = post_status.as_u16();
     if post_code == 401 || post_code == 403 {

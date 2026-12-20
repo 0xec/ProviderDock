@@ -157,9 +157,15 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
     app.gateway.port.store(port, Ordering::SeqCst);
     set_setting(app, "gatewayPort", &port.to_string());
     app.notify_sync_dirty();
+    let mut warning = String::new();
     if was_running {
         app.gateway.stop();
-        let _ = app.gateway.start(port, app.clone(), app.models_dev.clone());
+        if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+            warning = format!("⚠ 无法在端口 {} 启动本地路由网关（端口可能被占用）", port);
+        }
+    }
+    if !warning.is_empty() {
+        return warning;
     }
     with_refreshed_agents(app, format!("✓ 路由端口已设为 {}", port))
 }

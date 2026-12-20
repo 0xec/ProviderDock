@@ -1064,6 +1064,13 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
         self.update_streamable_state(resp_session, None).await;
 
         if code == 202 || code == 204 {
+            if req_handle.is_some() {
+                self.emit_request_error(
+                    req_handle,
+                    format!("服务端返回 HTTP {} 但未提供 JSON-RPC 响应", code),
+                )
+                .await;
+            }
             return StreamableOutcome::Handled;
         }
 
@@ -1183,7 +1190,18 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
                         }
                     }
                 }
-                Ok(None) => return,
+                Ok(None) => {
+                    if let Some(req) = req_handle {
+                        if !req.is_cancelled() {
+                            self.emit_request_error(
+                                Some(req),
+                                "SSE 流在返回响应前已关闭".into(),
+                            )
+                            .await;
+                        }
+                    }
+                    return;
+                }
                 Err(e) => {
                     self.emit_request_error(
                         req_handle,

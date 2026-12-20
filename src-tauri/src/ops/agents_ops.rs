@@ -104,13 +104,62 @@ fn is_valid_env_key(key: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn is_forbidden_env_key(key: &str) -> bool {
+pub(crate) fn is_forbidden_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     upper.starts_with("DYLD_")
         || matches!(
             upper.as_str(),
-            "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT" | "NODE_OPTIONS"
+            "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "LD_AUDIT"
+                | "LD_CONFIG"
+                | "GCONV_PATH"
+                | "NODE_OPTIONS"
+                | "BUN_OPTIONS"
+                | "BASH_ENV"
+                | "ENV"
+                | "PATH"
+                | "SHELL"
+                | "IFS"
+                | "PYTHONSTARTUP"
+                | "PYTHONPATH"
+                | "RUBYOPT"
+                | "PERL5OPT"
+                | "JAVA_TOOL_OPTIONS"
+                | "GIT_SSH_COMMAND"
+                | "GIT_EXEC_PATH"
+                | "GIT_EXTERNAL_DIFF"
+                | "NODE_EXTRA_CA_CERTS"
+                | "NODE_TLS_REJECT_UNAUTHORIZED"
+                | "SSL_CERT_FILE"
+                | "COMSPEC"
+                | "PATHEXT"
         )
+}
+
+pub(crate) fn validate_agent_env_map(
+    env: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut normalized = BTreeMap::new();
+    for (raw_key, value) in env {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return Err("ENV 名称不能为空".into());
+        }
+        if !is_valid_env_key(key) {
+            return Err(format!(
+                "ENV 名称非法（仅支持字母、数字、下划线且不能以数字开头）：{}",
+                key
+            ));
+        }
+        if is_forbidden_env_key(key) {
+            return Err(format!("出于安全原因，禁止设置环境变量：{}", key));
+        }
+        if normalized.insert(key.to_string(), value).is_some() {
+            return Err(format!("ENV 名称重复：{}", key));
+        }
+    }
+    Ok(normalized)
 }
 
 pub fn save_agent_env(
@@ -122,22 +171,7 @@ pub fn save_agent_env(
         return Err("仅 Claude Code 支持自定义 ENV".into());
     }
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    let mut normalized = BTreeMap::new();
-    for (raw_key, value) in env {
-        let key = raw_key.trim();
-        if key.is_empty() {
-            return Err("ENV 名称不能为空".into());
-        }
-        if !is_valid_env_key(key) {
-            return Err(format!("ENV 名称非法（仅支持字母、数字、下划线且不能以数字开头）：{}", key));
-        }
-        if is_forbidden_env_key(key) {
-            return Err(format!("出于安全原因，禁止设置环境变量：{}", key));
-        }
-        if normalized.insert(key.to_string(), value).is_some() {
-            return Err(format!("ENV 名称重复：{}", key));
-        }
-    }
+    let normalized = validate_agent_env_map(env)?;
 
     let previous = plan.env.clone();
     if plan.enabled {

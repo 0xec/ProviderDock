@@ -15,9 +15,17 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
         "core.hooksPath=/dev/null",
         "-c",
         "core.symlinks=false",
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "submodule.recurse=false",
     ])
     .args(args)
     .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    )
     .env("GIT_TERMINAL_PROMPT", "0")
     .env("GCM_INTERACTIVE", "never")
     .env("GIT_ALLOW_PROTOCOL", "https");

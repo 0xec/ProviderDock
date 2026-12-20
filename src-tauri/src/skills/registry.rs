@@ -47,6 +47,9 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
             if dir_name.starts_with('.') {
                 continue;
             }
+            if validate_skill_id(&dir_name).is_err() {
+                continue;
+            }
             let entry_path = entry.path();
             if !entry_path.is_dir() {
                 continue;
@@ -70,6 +73,28 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
                     raw_target
                 };
                 if target.exists() && target.is_dir() {
+                    if let (Ok(canon_target), Ok(canon_central)) =
+                        (std::fs::canonicalize(&target), std::fs::canonicalize(&central))
+                    {
+                        if canon_central.starts_with(&canon_target) {
+                            crate::logger::warn(
+                                "providerdock.skills",
+                                &format!("跳过迁移 {}：符号链接指向中央目录或其祖先目录", dir_name),
+                            );
+                            continue;
+                        }
+                    }
+                    let has_skill_md = target
+                        .join("SKILL.md")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink());
+                    if !has_skill_md {
+                        crate::logger::warn(
+                            "providerdock.skills",
+                            &format!("跳过迁移 {}：外部符号链接目录缺少常规 SKILL.md", dir_name),
+                        );
+                        continue;
+                    }
                     if central_path.exists() {
                         crate::logger::warn(
                             "providerdock.skills",
@@ -256,6 +281,7 @@ pub fn set_enabled_for_agent(skill_id: &str, agent_id: &str, enabled: bool) -> R
         .symlink_metadata()
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
+        && link_points_to(&link_path, &central_path)
     {
         remove_symlink(&link_path)
             .map_err(|_| format!("移除符号链接失败: {}", link_path.display()))?;

@@ -66,6 +66,7 @@ pub fn floating_widget_snapshot(app: &AppInner) -> Value {
             "isWindowMode": s.quota_mode == QuotaMode::Window,
             "isNoQuota": s.quota_mode == QuotaMode::None,
             "quotaMode": s.quota_mode.label(),
+            "refreshIntervalMinutes": s.refresh_interval_minutes,
             "windows": win_list,
             "balanceText": balance_text,
             "statusMetrics": metric_list,
@@ -81,8 +82,7 @@ pub fn floating_widget_snapshot(app: &AppInner) -> Value {
 }
 
 pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
-    let subs = app.subs();
-    let plans = app.plans();
+    let (subs, plans) = app.routing_snapshot();
     let mut list = vec![];
     for s in &subs {
         let prov = app.provider_for(&s.provider_id);
@@ -173,6 +173,7 @@ pub fn subscriptions_model(app: &AppInner) -> Vec<Value> {
             "isWindowMode": s.quota_mode == QuotaMode::Window,
             "isNoQuota": s.quota_mode == QuotaMode::None,
             "quotaMode": s.quota_mode.label(),
+            "refreshIntervalMinutes": s.refresh_interval_minutes,
             "windows": win_list,
             "balanceText": balance_text,
             "statusMetrics": metric_list,
