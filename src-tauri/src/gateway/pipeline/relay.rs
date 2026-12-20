@@ -101,7 +101,7 @@ impl Relay<'_> {
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
-                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    stream_err = Some(format!("upstream stream interrupted: {}", e.without_url()));
                     break;
                 }
             };

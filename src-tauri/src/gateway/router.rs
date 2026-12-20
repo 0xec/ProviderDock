@@ -87,7 +87,7 @@ pub fn resolve_route(
     }
 
     for s in subs {
-        if s.id == target_sub_id || (target_sub_id.is_empty() && !s.endpoint.is_empty()) {
+        if !target_sub_id.is_empty() && s.id == target_sub_id {
             let model_spec = s
                 .models
                 .iter()

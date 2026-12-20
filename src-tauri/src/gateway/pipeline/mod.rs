@@ -24,14 +24,31 @@ use tokio::net::TcpStream;
 
 fn is_allowed_host_header(host: &str) -> bool {
     let trimmed = host.trim().to_ascii_lowercase();
-    let host_only = if trimmed.starts_with('[') {
+    let (host_only, port_part) = if trimmed.starts_with('[') {
         match trimmed.find(']') {
-            Some(end) => &trimmed[..=end],
+            Some(end) => {
+                let h = &trimmed[..=end];
+                let rest = &trimmed[end + 1..];
+                if rest.is_empty() {
+                    (h, None)
+                } else if let Some(p) = rest.strip_prefix(':') {
+                    (h, Some(p))
+                } else {
+                    return false;
+                }
+            }
             None => return false,
         }
+    } else if let Some((h, p)) = trimmed.split_once(':') {
+        (h, Some(p))
     } else {
-        trimmed.split(':').next().unwrap_or("")
+        (trimmed.as_str(), None)
     };
+    if let Some(p) = port_part {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
     matches!(host_only, "127.0.0.1" | "localhost" | "[::1]")
 }
 
@@ -53,8 +70,14 @@ fn is_safe_upstream_suffix(path: &str) -> bool {
     if path.contains('\\') || path.contains('#') || path.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return false;
     }
+    let path_lower = path_only.to_ascii_lowercase();
+    if path_lower.contains("%2f") || path_lower.contains("%5c") || path_lower.contains("%00") {
+        return false;
+    }
     for seg in path_only.split('/') {
-        if seg == ".." {
+        let seg_lower = seg.to_ascii_lowercase();
+        let decoded_dot = seg_lower.replace("%2e", ".");
+        if seg == ".." || decoded_dot == ".." {
             return false;
         }
     }
@@ -79,6 +102,18 @@ pub async fn handle_request(
     models_dev: Arc<ModelsDev>,
     http_client: reqwest::Client,
 ) {
+    if let Some(ref host) = req.host {
+        if !is_allowed_host_header(host) {
+            write_simple(
+                &mut socket,
+                403,
+                br#"{"error":"invalid Host header"}"#,
+                "application/json",
+            )
+            .await;
+            return;
+        }
+    }
     if req.path == "/health" {
         write_simple(
             &mut socket,
@@ -101,18 +136,6 @@ pub async fn handle_request(
         .await;
         return;
     }
-    if let Some(ref host) = req.host {
-        if !is_allowed_host_header(host) {
-            write_simple(
-                &mut socket,
-                403,
-                br#"{"error":"invalid Host header"}"#,
-                "application/json",
-            )
-            .await;
-            return;
-        }
-    }
     if !req.body.is_empty() {
         if let Some(ref ct) = req.content_type {
             if is_forbidden_simple_content_type(ct) {
@@ -129,7 +152,9 @@ pub async fn handle_request(
     }
     if let Some(expected) = app.gateway.expected_auth_token() {
         let provided = req.auth_token.as_deref().unwrap_or("");
-        if !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        if expected.is_empty()
+            || !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        {
             write_simple(
                 &mut socket,
                 401,
@@ -390,7 +415,7 @@ fn log_forwarding(
         &format!(
             "Forwarding: {} {} agent={} sub={} model={}->{} stream={} mode={}->{:?} upstream={}{}",
             req.method,
-            req.path,
+            sanitize_url_for_log(&req.path),
             agent_id,
             sub_name,
             incoming_model,

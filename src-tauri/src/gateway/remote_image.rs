@@ -91,7 +91,7 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
 async fn validate_remote_image_url(
     url: &str,
 ) -> Result<(reqwest::Url, Option<Vec<std::net::SocketAddr>>), String> {
-    let parsed =
+    let mut parsed =
         reqwest::Url::parse(url).map_err(|e| format!("invalid image URL: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("unsupported image reference scheme".into());
@@ -103,6 +103,12 @@ async fn validate_remote_image_url(
         .host_str()
         .ok_or_else(|| "image URL missing host".to_string())?;
     let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if host != host_lower {
+        // Normalize trailing dots so reqwest DNS pinning matches the exact request host.
+        if parsed.set_host(Some(&host_lower)).is_err() {
+            return Err("invalid image URL host".into());
+        }
+    }
     if host_lower == "localhost"
         || host_lower.ends_with(".localhost")
         || host_lower.ends_with(".local")
@@ -160,6 +166,7 @@ pub fn sniff_media_type(bytes: &[u8]) -> Option<String> {
 }
 
 /// Media type from an explicit hint, else the URL extension; `None` when unrecognized.
+#[cfg(test)]
 pub fn try_guess_media_type(hint: Option<&str>, url: &str) -> Option<String> {
     if let Some(h) = hint
         .map(str::trim)
@@ -284,6 +291,7 @@ fn build_pinned_image_client(
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     if let Some(resolved) = addrs {
         builder = builder.resolve_to_addrs(host, resolved);
@@ -406,9 +414,10 @@ async fn resolve_ref(
         return Err("image download returned an empty body".into());
     }
 
+    // Require magic-byte verification for remote downloads too so non-image responses
+    // (HTML/JSON/text) cannot be mislabeled by URL extension and exfiltrated.
+    let _ = (&content_type, &final_url, hint);
     let media_type = sniff_media_type(&bytes)
-        .or_else(|| content_type.as_deref().and_then(|ct| try_guess_media_type(Some(ct), &final_url)))
-        .or_else(|| try_guess_media_type(hint, &final_url))
         .ok_or_else(|| "downloaded asset is not a recognized image".to_string())?;
     if !media_type.starts_with("image/") {
         return Err(format!("downloaded asset is not an image ({media_type})"));
@@ -503,7 +512,10 @@ async fn hydrate_value_inner(
                             );
                             report.inlined += 1;
                         }
-                        Err(e) => report.unresolved.push(format!("{url} -> {e}")),
+                        Err(e) => report.unresolved.push(format!(
+                            "{} -> {e}",
+                            crate::gateway::pipeline::sanitize_url_for_log(&url)
+                        )),
                     }
                     return;
                 }
@@ -535,7 +547,8 @@ fn data_uri(media_type: &str, data: &str) -> String {
 
 fn budget_exhausted(url: &str, report: &mut HydrateReport) {
     report.unresolved.push(format!(
-        "{url} -> image budget exceeded ({MAX_REMOTE_IMAGES_PER_REQUEST} per request)"
+        "{} -> image budget exceeded ({MAX_REMOTE_IMAGES_PER_REQUEST} per request)",
+        crate::gateway::pipeline::sanitize_url_for_log(url)
     ));
 }
 
@@ -567,7 +580,10 @@ async fn hydrate_openai_image_url(
             holder.insert("image_url".into(), nu);
             report.inlined += 1;
         }
-        Err(e) => report.unresolved.push(format!("{url} -> {e}")),
+        Err(e) => report.unresolved.push(format!(
+            "{} -> {e}",
+            crate::gateway::pipeline::sanitize_url_for_log(url)
+        )),
     }
 }
 
@@ -592,7 +608,10 @@ async fn hydrate_anthropic_source(
             holder.insert("data".into(), json!(img.data));
             report.inlined += 1;
         }
-        Err(e) => report.unresolved.push(format!("{url} -> {e}")),
+        Err(e) => report.unresolved.push(format!(
+            "{} -> {e}",
+            crate::gateway::pipeline::sanitize_url_for_log(url)
+        )),
     }
 }
 

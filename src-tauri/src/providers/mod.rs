@@ -342,16 +342,24 @@ fn endpoint_ends_with_version_segment(ep: &str) -> bool {
 }
 
 pub fn join_endpoint_path(endpoint: &str, path: &str) -> String {
-    let ep = endpoint.trim_end_matches('/');
+    let ep = endpoint.trim().trim_end_matches('/');
     let mut p = path.to_string();
+    let (ep_no_query, ep_query) = match ep.split_once('?') {
+        Some((base, q)) => (base.trim_end_matches('/'), Some(q)),
+        None => (ep, None),
+    };
     let path_has_v1_prefix = p == "/v1" || p.starts_with("/v1/");
-    if path_has_v1_prefix && endpoint_ends_with_version_segment(ep) {
+    if path_has_v1_prefix && endpoint_ends_with_version_segment(ep_no_query) {
         p = p[3..].to_string();
     }
     if !p.starts_with('/') {
         p.insert(0, '/');
     }
-    format!("{}{}", ep, p)
+    match ep_query {
+        Some(q) if !p.contains('?') => format!("{}{}?{}", ep_no_query, p, q),
+        Some(q) => format!("{}{}&{}", ep_no_query, p, q),
+        None => format!("{}{}", ep_no_query, p),
+    }
 }
 
 pub fn endpoint_looks_anthropic(endpoint: &str) -> bool {

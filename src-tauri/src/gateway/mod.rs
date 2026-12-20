@@ -7,7 +7,6 @@ pub mod router;
 use crate::modelsdev::ModelsDev;
 use crate::state::AppState;
 use rand::RngCore;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +25,9 @@ pub fn ensure_gateway_auth_token() -> (String, bool) {
         return (String::new(), false);
     };
     if let Some(ref cached) = *guard {
-        return (cached.0.clone(), false);
+        if cached.0.len() >= 32 {
+            return (cached.0.clone(), false);
+        }
     }
     let dir = crate::paths::app_dir();
     let _ = crate::util::ensure_private_dir(&dir);
@@ -49,35 +50,21 @@ pub fn ensure_gateway_auth_token() -> (String, bool) {
     rand::thread_rng().fill_bytes(&mut bytes);
     let generated = hex_encode(&bytes);
 
-    let create_res: std::io::Result<()> = (|| {
-        #[cfg(unix)]
-        let mut f = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&token_path)?
-        };
-        #[cfg(not(unix))]
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&token_path)?;
-        f.write_all(generated.as_bytes())?;
-        f.sync_all()?;
-        Ok(())
-    })();
-
-    let (token, created) = match create_res {
+    // Write atomically so a crash/disk-full never leaves a 0-byte or truncated token file.
+    let write_res = crate::util::write_atomic_private(&token_path, generated.as_bytes());
+    let (token, created) = match write_res {
         Ok(()) => (generated, true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let tok = std::fs::read_to_string(&token_path)
+        Err(_) => {
+            // Best-effort re-read only if valid (>= 32 bytes); otherwise fail closed with generated token.
+            let existing = std::fs::read_to_string(&token_path)
+                .ok()
                 .map(|s| s.trim().to_string())
-                .unwrap_or_else(|_| generated.clone());
-            (tok, false)
+                .filter(|t| t.len() >= 32);
+            match existing {
+                Some(tok) => (tok, false),
+                None => (generated, true),
+            }
         }
-        Err(_) => (generated, true),
     };
     *guard = Some((token.clone(), created));
     (token, created)
@@ -117,6 +104,7 @@ pub struct Gateway {
     pub port: AtomicU16,
     pub http_client: reqwest::Client,
     expected_auth_token: Mutex<Option<String>>,
+    lifecycle: Mutex<()>,
     server: Mutex<Option<RunningServer>>,
 }
 
@@ -124,10 +112,16 @@ impl Gateway {
     pub fn new() -> Arc<Self> {
         let http_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(300))
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(16)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_default()
+            });
         #[cfg(test)]
         let initial_token = None;
         #[cfg(not(test))]
@@ -137,6 +131,7 @@ impl Gateway {
             port: AtomicU16::new(0),
             http_client,
             expected_auth_token: Mutex::new(initial_token),
+            lifecycle: Mutex::new(()),
             server: Mutex::new(None),
         })
     }
@@ -157,6 +152,10 @@ impl Gateway {
     }
 
     pub fn start(self: &Arc<Self>, port: u16, app: AppState, models_dev: Arc<ModelsDev>) -> bool {
+        let _lifecycle = match self.lifecycle.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
         let stale = {
             let mut slot = match self.server.lock() {
                 Ok(g) => g,
@@ -242,6 +241,7 @@ impl Gateway {
     }
 
     pub fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().ok();
         let old = self.server.lock().ok().and_then(|mut s| s.take());
         self.running.store(false, Ordering::SeqCst);
         if let Some(mut srv) = old {
@@ -281,8 +281,8 @@ async fn run_server(
             break;
         }
         let accept = tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
                 continue;

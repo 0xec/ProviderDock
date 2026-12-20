@@ -206,8 +206,10 @@ pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Par
                             _ => return None,
                         }
                     } else if k_low == "transfer-encoding" {
-                        let lower = v_trim.to_ascii_lowercase();
-                        if lower.contains("chunked") {
+                        if is_chunked {
+                            return None;
+                        }
+                        if v_trim.eq_ignore_ascii_case("chunked") {
                             is_chunked = true;
                         } else {
                             return None;
@@ -255,7 +257,11 @@ fn extract_bearer_or_raw(val: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
+    {
         let tok = trimmed[7..].trim();
         if tok.is_empty() {
             None
@@ -298,9 +304,24 @@ fn build_request(head_bytes: &[u8], body: Vec<u8>) -> Option<ParsedHttpRequest> 
                         }
                     }
                 }
-                "host" => host = Some(val.clone()),
-                "origin" => origin = Some(val.clone()),
-                "content-type" => content_type = Some(val.clone()),
+                "host" => {
+                    if host.is_some() {
+                        return None;
+                    }
+                    host = Some(val.clone());
+                }
+                "origin" => {
+                    if origin.is_some() {
+                        return None;
+                    }
+                    origin = Some(val.clone());
+                }
+                "content-type" => {
+                    if content_type.is_some() {
+                        return None;
+                    }
+                    content_type = Some(val.clone());
+                }
                 "authorization" if auth_token.is_none() => {
                     auth_token = extract_bearer_or_raw(&val);
                 }

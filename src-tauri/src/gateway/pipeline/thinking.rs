@@ -234,6 +234,7 @@ pub(super) fn apply_passthrough_thinking_override(
             }
             obj.remove("temperature");
             obj.remove("top_p");
+            obj.remove("top_k");
             obj.insert(
                 "thinking".into(),
                 json!({"type": "enabled", "budget_tokens": budget}),
