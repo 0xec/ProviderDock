@@ -33,6 +33,8 @@ export type Subscription = {
   endpoint: string;
   quotaEndpoint: string;
   apiKey: string;
+  hasApiKey?: boolean;
+  apiKeyMask?: string;
   teamId: string;
   projectId: string;
   isWindowMode: boolean;
@@ -307,10 +309,33 @@ export type CloudSyncState = {
   rollbackPath: string;
 };
 
+export type AnalyticsEntry = {
+  name: string;
+  requests: number;
+  tokens: string;
+  cachePct: string;
+  cost: string;
+};
+
+export type Analytics = {
+  totalCost: string;
+  totalRequests: string;
+  totalTokens: string;
+  avgCachePct: string;
+  bySub: AnalyticsEntry[];
+  byModel: AnalyticsEntry[];
+  bars: { label: string; ratio: number; value: string; hasData: boolean }[];
+};
+
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
+  floatingWidgetSnapshot: () =>
+    invoke<{ subscriptions: Subscription[]; settings: Settings }>(
+      "get_floating_widget_snapshot"
+    ),
   settings: () => invoke<Settings>("get_settings"),
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  getAvailableUpdate: () => invoke<UpdateInfo | null>("get_available_update"),
 
   toggleAgentEnabled: (agentId: string) =>
     invoke<string>("toggle_agent_enabled", { agentId }),
@@ -429,7 +454,7 @@ export const api = {
   updateAllSkills: () => invoke<string>("update_all_skills"),
 
   analytics: (agentFilter: string, metricIdx: number, range = "30") =>
-    invoke<any>("compute_analytics", { agentFilter, metricIdx, range }),
+    invoke<Analytics>("compute_analytics", { agentFilter, metricIdx, range }),
   logsPage: (agentFilter: string, range: string, page: number, pageSize = 20) =>
     invoke<{ items: UsageLog[]; total: number }>("get_usage_logs_page", {
       agentFilter,

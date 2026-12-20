@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -31,7 +31,7 @@ export default function SkillsPage() {
   const [results, setResults] = useState<SkillSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [installing, setInstalling] = useState(false);
-  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [searched, setSearched] = useState(false);
 
   const installedIds = useMemo(
@@ -42,16 +42,21 @@ export default function SkillsPage() {
     installedIds.has(r.skillId.toLowerCase()) || installedIds.has(r.name.toLowerCase());
 
   const updatable = skills.filter((s) => s.updateAvailable).length;
-  const selectedCount = results.filter((r) => !isInstalled(r) && selected[r.id]).length;
+  const selectedCount = results.filter((r) => !isInstalled(r) && selected.has(r.id)).length;
 
   const searchSeqRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      searchSeqRef.current += 1;
+    };
+  }, []);
 
   const closeSearch = () => {
     searchSeqRef.current += 1;
     setSearching(false);
     setSearched(false);
     setResults([]);
-    setSelected({});
+    setSelected(new Set());
   };
 
   const doSearch = async () => {
@@ -62,7 +67,7 @@ export default function SkillsPage() {
     const reqId = ++searchSeqRef.current;
     setSearching(true);
     setSearched(true);
-    setSelected({});
+    setSelected(new Set());
     try {
       const r = await api.searchSkills(query.trim());
       if (reqId !== searchSeqRef.current) return;
@@ -84,12 +89,12 @@ export default function SkillsPage() {
   };
 
   const installSelected = async () => {
-    const items = results.filter((r) => !isInstalled(r) && selected[r.id]);
+    const items = results.filter((r) => !isInstalled(r) && selected.has(r.id));
     if (items.length === 0) return;
     setInstalling(true);
     try {
       toast(await api.installSkills(items));
-      setSelected({});
+      setSelected(new Set());
       await reload();
     } catch (e) {
       toast(`⚠ 安装失败: ${String(e)}`);
@@ -210,7 +215,7 @@ export default function SkillsPage() {
                 >
                   {results.map((r, idx) => {
                     const installed = isInstalled(r);
-                    const checked = !!selected[r.id];
+                    const checked = selected.has(r.id);
                     return (
                       <Flex
                         key={r.id}
@@ -220,7 +225,12 @@ export default function SkillsPage() {
                         gap={12}
                         onClick={() => {
                           if (!installed) {
-                            setSelected((p) => ({ ...p, [r.id]: !p[r.id] }));
+                            setSelected((p) => {
+                              const next = new Set(p);
+                              if (next.has(r.id)) next.delete(r.id);
+                              else next.add(r.id);
+                              return next;
+                            });
                           }
                         }}
                         style={{

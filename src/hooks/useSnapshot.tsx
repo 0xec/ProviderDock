@@ -131,6 +131,7 @@ export function useSnapshotState({
       }, 150);
     };
     listen<UsageLog | null>("usage-updated", (event) => {
+      if (disposed) return;
       const entry = event.payload;
       if (entry) {
         setSnap((prev) => {
@@ -163,11 +164,20 @@ export function useSnapshotState({
     // Listen for cloud sync updates to refresh snapshot in UI
     let unlistenCloudSync: (() => void) | undefined;
     listen("cloud-sync-updated", () => {
-      scheduleReload();
+      if (!disposed) scheduleReload();
     })
       .then((fn) => {
         if (disposed) fn();
         else unlistenCloudSync = fn;
+      })
+      .catch(() => {});
+    let unlistenSubs: (() => void) | undefined;
+    listen("subscriptions-updated", () => {
+      if (!disposed) scheduleReload();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSubs = fn;
       })
       .catch(() => {});
     return () => {
@@ -177,6 +187,7 @@ export function useSnapshotState({
       unlisten?.();
       unlistenFloatWidget?.();
       unlistenCloudSync?.();
+      unlistenSubs?.();
     };
   }, [reload]);
 

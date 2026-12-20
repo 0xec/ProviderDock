@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -65,9 +65,11 @@ export default function McpPage() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   // 远程 MCP 请求头：KEY:VALUE 行列表，保存时随表单一起写入
-  const [headerRows, setHeaderRows] = useState<{ key: string; value: string }[]>([]);
+  const nextKvIdRef = useRef(1);
+  const makeKvRow = (key = "", value = "") => ({ id: nextKvIdRef.current++, key, value });
+  const [headerRows, setHeaderRows] = useState<{ id: number; key: string; value: string }[]>([]);
   // 本地命令环境变量：KEY:VALUE 行列表
-  const [envRows, setEnvRows] = useState<{ key: string; value: string }[]>([]);
+  const [envRows, setEnvRows] = useState<{ id: number; key: string; value: string }[]>([]);
   const [form] = Form.useForm();
 
   const openNew = () => {
@@ -83,25 +85,30 @@ export default function McpPage() {
     setEditing(m);
     setIsRemote(isRemoteTransport(m.transport));
     setError("");
-    const rows = Object.entries(m.headers ?? {}).map(([key, value]) => ({ key, value }));
+    const rows = Object.entries(m.headers ?? {}).map(([key, value]) => makeKvRow(key, value));
     setHeaderRows(rows);
-    const env = Object.entries(m.env ?? {}).map(([key, value]) => ({ key, value }));
+    const env = Object.entries(m.env ?? {}).map(([key, value]) => makeKvRow(key, value));
     setEnvRows(env);
     form.setFieldsValue({ name: m.name, transport: m.transport, desc: m.desc });
     setOpen(true);
   };
 
   // 解析 KEY:VALUE 行 → 对象；返回 null 表示存在格式错误
-  const rowsToRecord = (rows: { key: string; value: string }[]): Record<string, string> | null => {
+  const rowsToRecord = (
+    rows: { key: string; value: string }[],
+    caseInsensitive: boolean,
+    trimValue: boolean,
+  ): Record<string, string> | null => {
     const out: Record<string, string> = {};
     const seen = new Set<string>();
     for (const row of rows) {
       const key = row.key.trim();
-      const value = row.value.trim();
-      if (!key && !value) continue;
-      if (!key) return null;
-      if (seen.has(key.toLowerCase())) return null;
-      seen.add(key.toLowerCase());
+      const value = trimValue ? row.value.trim() : row.value;
+      if (!key && !row.value.trim()) continue;
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype") return null;
+      const cmp = caseInsensitive ? key.toLowerCase() : key;
+      if (seen.has(cmp)) return null;
+      seen.add(cmp);
       out[key] = value;
     }
     return out;
@@ -126,25 +133,33 @@ export default function McpPage() {
         setError("远程服务器地址需以 http:// 或 https:// 开头");
         return;
       }
+      if (!isRemote && isRemoteTransport(transport)) {
+        setError("本地命令不能填写 http:// 或 https:// 地址，请切换为远程模式");
+        return;
+      }
       let headers: Record<string, string> | undefined;
       if (isRemote && headerRows.some((r) => r.key.trim() || r.value.trim())) {
-        const parsed = rowsToRecord(headerRows);
+        const parsed = rowsToRecord(headerRows, true, true);
         if (!parsed) {
-          setError("请求头格式错误：每行需为 KEY: VALUE，且 KEY 不能为空或重复");
+          setError("请求头格式错误：每行需为合法的 KEY: VALUE，且 KEY 不能为空或重复");
           return;
         }
         headers = parsed;
       }
       let env: Record<string, string> | undefined;
       if (!isRemote && envRows.some((r) => r.key.trim() || r.value.trim())) {
-        const parsed = rowsToRecord(envRows);
+        const parsed = rowsToRecord(envRows, false, false);
         if (!parsed) {
-          setError("环境变量格式错误：每行需为 KEY: VALUE，且 KEY 不能为空或重复");
+          setError("环境变量格式错误：每行需为合法的 KEY: VALUE，且 KEY 不能为空或重复");
           return;
         }
         env = parsed;
       }
       const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "", headers, env);
+      if (!msg || msg.trim().startsWith("⚠") || msg.includes("失败")) {
+        setError(msg || "保存 MCP 失败");
+        return;
+      }
       if (editing?.id) clearMcpTest(editing.id);
       setOpen(false);
       toast(msg);
@@ -434,7 +449,7 @@ export default function McpPage() {
             >
               <Flex vertical gap={8}>
                 {envRows.map((row, index) => (
-                  <Flex key={index} align="center" gap={8}>
+                  <Flex key={row.id} align="center" gap={8}>
                     <Input
                       value={row.key}
                       onChange={(e) =>
@@ -471,7 +486,7 @@ export default function McpPage() {
                   type="dashed"
                   size="small"
                   icon={<PlusOutlined />}
-                  onClick={() => setEnvRows((prev) => [...prev, { key: "", value: "" }])}
+                  onClick={() => setEnvRows((prev) => [...prev, makeKvRow()])}
                 >
                   添加环境变量
                 </Button>
@@ -486,7 +501,7 @@ export default function McpPage() {
             >
               <Flex vertical gap={8}>
                 {headerRows.map((row, index) => (
-                  <Flex key={index} align="center" gap={8}>
+                  <Flex key={row.id} align="center" gap={8}>
                     <Input
                       value={row.key}
                       onChange={(e) =>
@@ -523,7 +538,7 @@ export default function McpPage() {
                   type="dashed"
                   size="small"
                   icon={<PlusOutlined />}
-                  onClick={() => setHeaderRows((prev) => [...prev, { key: "", value: "" }])}
+                  onClick={() => setHeaderRows((prev) => [...prev, makeKvRow()])}
                 >
                   添加请求头
                 </Button>

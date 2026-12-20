@@ -148,25 +148,36 @@ export default function CloudSyncSection() {
   const [uploading, setUploading] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
+  const loadSeqRef = useRef(0);
+  const disposedRef = useRef(false);
+
   const loadState = useCallback(async (forceResetDraft = false) => {
+    const seq = ++loadSeqRef.current;
     try {
       const s = await api.getCloudSyncState();
+      if (disposedRef.current || seq !== loadSeqRef.current) return;
       setServerState(s);
-      if (forceResetDraft || !dirtyRef.current) {
+      if (forceResetDraft && !dirtyRef.current) {
+        setDraft(draftFromState(s));
+        setDirty(false);
+      } else if (!dirtyRef.current) {
         setDraft(draftFromState(s));
         setDirty(false);
       }
     } catch (e) {
-      toast(`⚠ 读取云同步配置失败: ${String(e)}`);
+      if (!disposedRef.current && seq === loadSeqRef.current) {
+        toast(`⚠ 读取云同步配置失败: ${String(e)}`);
+      }
     }
   }, [toast]);
 
   useEffect(() => {
+    disposedRef.current = false;
     void loadState(true);
     let disposed = false;
     let unlisten: (() => void) | undefined;
     listen("cloud-sync-updated", () => {
-      void loadState(false);
+      if (!disposed) void loadState(false);
     })
       .then((fn) => {
         if (disposed) fn();
@@ -175,6 +186,7 @@ export default function CloudSyncSection() {
       .catch(() => {});
     return () => {
       disposed = true;
+      disposedRef.current = true;
       unlisten?.();
     };
   }, [loadState]);
@@ -190,19 +202,29 @@ export default function CloudSyncSection() {
       toast("⚠ 定时同步间隔需为大于等于 30 的整数（单位：秒）");
       return null;
     }
+    const encKeyTrimmed = draft.encryptionKey.trim();
+    const secretTrimmed = draft.secretAccessKey.trim();
+    if (draft.encryptionKey.length > 0 && !encKeyTrimmed) {
+      toast("⚠ 端到端加密口令不能全为空白字符");
+      return null;
+    }
+    if (draft.secretAccessKey.length > 0 && !secretTrimmed) {
+      toast("⚠ Secret Access Key 不能全为空白字符");
+      return null;
+    }
     return {
       provider: draft.provider,
       enabled: draft.enabled,
       autoSync: draft.autoSync,
       syncIntervalSeconds: interval,
       profile: draft.profile.trim() || "default",
-      encryptionKey: draft.encryptionKey,
+      encryptionKey: encKeyTrimmed,
       clearEncryptionKey: draft.clearEncryptionKey,
       s3: {
         region: draft.region.trim(),
         bucket: draft.bucket.trim(),
         accessKeyId: draft.accessKeyId.trim(),
-        secretAccessKey: draft.secretAccessKey,
+        secretAccessKey: secretTrimmed,
         endpoint: draft.endpoint.trim(),
         rootDir: draft.rootDir.trim() || "providerdock-sync",
       },
@@ -414,6 +436,8 @@ export default function CloudSyncSection() {
                     <Button
                       size="small"
                       icon={<FolderOpenOutlined />}
+                      disabled={dirty}
+                      title={dirty ? "请先保存当前更改后再打开同步目录" : undefined}
                       onClick={async () => {
                         try {
                           await api.openIcloudSyncDir();

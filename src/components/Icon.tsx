@@ -18,6 +18,7 @@ export function useIcon(name: string, color: string) {
       setSrc(cached);
       return;
     }
+    setSrc("");
     let alive = true;
     let p = pending.get(key);
     if (!p) {

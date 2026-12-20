@@ -78,8 +78,13 @@ export function useMcpTestsState({
       let okCount = 0;
       let failCount = 0;
       for (const item of settled) {
-        if (item.status === "fulfilled" && item.value?.ok) {
-          okCount += 1;
+        if (item.status === "fulfilled") {
+          if (item.value === null) continue;
+          if (item.value.ok) {
+            okCount += 1;
+          } else {
+            failCount += 1;
+          }
         } else {
           failCount += 1;
         }

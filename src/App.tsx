@@ -57,6 +57,7 @@ function TitleBar({
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
 }) {
+  const { modal } = AntApp.useApp();
   const { settings, reload } = useSnapshot();
   const toast = useToast();
   const { updateInfo } = useUpdater();
@@ -64,6 +65,7 @@ function TitleBar({
   const dark = isDarkMode(settings);
   const gatewayRunning = settings.gatewayRunning ?? settings.gatewayAutoStart;
   const [busy, setBusy] = useState(false);
+  const [gatewayBusy, setGatewayBusy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const win = useMemo(() => getCurrentWindow(), []);
   const isMacOS =
@@ -148,7 +150,7 @@ function TitleBar({
             <Button
               size="small"
               type="text"
-              onClick={() => openReleasePage(updateInfo)}
+              onClick={() => openReleasePage(updateInfo, modal)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -206,12 +208,18 @@ function TitleBar({
             <Button
               size="small"
               type="text"
+              loading={gatewayBusy}
+              disabled={gatewayBusy}
               onClick={async () => {
+                if (gatewayBusy) return;
+                setGatewayBusy(true);
                 try {
                   await api.setSetting("gatewayAutoStart", String(!gatewayRunning));
                   await reload();
                 } catch (e) {
                   toast(`⚠ 切换路由网关失败: ${String(e)}`);
+                } finally {
+                  setGatewayBusy(false);
                 }
               }}
               style={{

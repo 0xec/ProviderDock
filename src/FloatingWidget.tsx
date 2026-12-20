@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App as AntApp, Button, ConfigProvider, Flex, Space, Tooltip, Typography } from "antd";
 import {
   ReloadOutlined,
@@ -11,7 +11,7 @@ import {
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import zhCN from "antd/locale/zh_CN";
-import { api, FLOAT_EFFECTS, type Snapshot, type Subscription } from "./api";
+import { api, FLOAT_EFFECTS, type Settings, type Subscription } from "./api";
 import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
 import { BrandAvatar, staggerDelay } from "./components/ui";
 import { formatResetCountdown } from "./utils/format";
@@ -29,31 +29,29 @@ function shortWindowTag(label: string): string {
   return label;
 }
 
-function useSnapshot() {
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+function useWidgetSnapshot() {
+  const [snap, setSnap] = useState<{ subscriptions: Subscription[]; settings: Settings } | null>(null);
+  const seqRef = useRef(0);
+  const disposedRef = useRef(false);
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setSnap(await api.snapshot());
+      const next = await api.floatingWidgetSnapshot();
+      if (!disposedRef.current && seq === seqRef.current) {
+        setSnap(next);
+      }
     } catch {
       /* ignore */
     }
   }, []);
   useEffect(() => {
+    disposedRef.current = false;
     load();
     const t = window.setInterval(load, 15000);
     let disposed = false;
-    let unlistenUsage: (() => void) | undefined;
     let unlistenSubs: (() => void) | undefined;
-    listen("usage-updated", () => {
-      load();
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenUsage = fn;
-      })
-      .catch(() => {});
     listen("subscriptions-updated", () => {
-      load();
+      if (!disposed) load();
     })
       .then((fn) => {
         if (disposed) fn();
@@ -62,8 +60,8 @@ function useSnapshot() {
       .catch(() => {});
     return () => {
       disposed = true;
+      disposedRef.current = true;
       window.clearInterval(t);
-      unlistenUsage?.();
       unlistenSubs?.();
     };
   }, [load]);
@@ -71,11 +69,12 @@ function useSnapshot() {
 }
 
 function WidgetBody({ dark }: { dark: boolean }) {
-  const { snap, reload } = useSnapshot();
+  const { snap, reload } = useWidgetSnapshot();
   const [mini, setMini] = useState(false);
   const [ready, setReady] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [opacity, setOpacity] = useState(1);
+  const refreshingRef = useRef(false);
   const win = useMemo(() => getCurrentWindow(), []);
   const motion = uiMotionEnabled(snap?.settings ?? null);
 
@@ -109,13 +108,16 @@ function WidgetBody({ dark }: { dark: boolean }) {
 
   // Adopt the configured default shape (0 = expanded card, 1 = edge pill).
   useEffect(() => {
-    const apply = () => {
-      if (!snap) return;
-      setMini((snap.settings.winWidgetMode ?? 0) === 1);
-      setReady(true);
+    if (!snap) return;
+    setMini((snap.settings.winWidgetMode ?? 0) === 1);
+    setReady(true);
+  }, [snap?.settings.winWidgetMode]);
+
+  useEffect(() => {
+    const onModeEvent = () => {
+      reload();
     };
-    apply();
-    window.addEventListener(WIDGET_MODE_EVENT, apply);
+    window.addEventListener(WIDGET_MODE_EVENT, onModeEvent);
     let disposed = false;
     let unlisten: (() => void) | undefined;
     listen(WIDGET_MODE_EVENT, () => {
@@ -138,11 +140,11 @@ function WidgetBody({ dark }: { dark: boolean }) {
       .catch(() => {});
     return () => {
       disposed = true;
-      window.removeEventListener(WIDGET_MODE_EVENT, apply);
+      window.removeEventListener(WIDGET_MODE_EVENT, onModeEvent);
       unlisten?.();
       unlistenFloatWidget?.();
     };
-  }, [snap?.settings.winWidgetMode, reload]);
+  }, [reload]);
 
   const allSubs = snap?.subscriptions ?? [];
   const widgetSubOrder = snap?.settings.widgetSubOrder ?? [];
@@ -177,22 +179,36 @@ function WidgetBody({ dark }: { dark: boolean }) {
   const show = (p: number) => (remaining ? p : 100 - p);
 
   const latestRefresh = useMemo(() => {
-    let best = "";
+    let bestText = "";
+    let bestScore = -1;
     for (const s of subs) {
       const text = s.lastQuotaRefreshText?.trim();
-      if (text && text > best) {
-        best = text;
+      if (!text) continue;
+      const parsed = Date.parse(text);
+      const timeMatch = /(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(text);
+      const score = Number.isFinite(parsed)
+        ? parsed
+        : timeMatch
+        ? Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3] ?? 0)
+        : 0;
+      if (score > bestScore || (score === bestScore && text > bestText)) {
+        bestScore = score;
+        bestText = text;
       }
     }
-    return best || "尚未刷新";
+    return bestText || "尚未刷新";
   }, [subs]);
 
   const refreshAll = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
     try {
       await api.refreshAllQuotas();
       await reload();
     } catch (e) {
       console.error("Failed to refresh quotas:", e);
+    } finally {
+      refreshingRef.current = false;
     }
   };
 
@@ -264,7 +280,9 @@ function WidgetBody({ dark }: { dark: boolean }) {
           WebkitUserSelect: "none",
         }}
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target as HTMLElement).closest("button")) win.startDragging();
+          if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+            win.startDragging().catch(() => {});
+          }
         }}
       >
         <Text type="success">●</Text>
@@ -350,7 +368,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
               size="small"
               icon={<CloseOutlined style={{ color: textMuted }} />}
               onClick={async () => {
-                await win.hide();
+                await win.hide().catch(() => {});
                 // Sync with floatVisible setting so settings page toggle updates
                 try {
                   await api.setSetting("floatVisible", "false");
@@ -532,25 +550,8 @@ function SubRow({
 }
 
 export default function FloatingWidget() {
-  const { config, settings, refresh } = useThemeSettings();
+  const { config, settings } = useThemeSettings();
   const dark = isDarkMode(settings);
-
-  // The float widget is a separate webview: it never receives the main
-  // window's local THEME_EVENT, so listen to the backend broadcast instead.
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    listen("theme-changed", () => refresh())
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [refresh]);
 
   return (
     <ConfigProvider locale={zhCN} theme={config}>

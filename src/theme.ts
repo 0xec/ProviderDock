@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { theme as antdTheme, type ThemeConfig } from "antd";
 import { emit, listen } from "@tauri-apps/api/event";
 import { api, type Settings } from "./api";
@@ -192,20 +192,33 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
 export function useThemeSettings() {
   const [settings, setSettings] = useState<Partial<Settings> | null>(null);
   const [darkPref, setDarkPref] = useState(systemPrefersDark());
+  const seqRef = useRef(0);
+  const disposedRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setSettings(await api.settings());
+      const next = await api.settings();
+      if (!disposedRef.current && seq === seqRef.current) {
+        setSettings(next);
+      }
     } catch {
       /* ignore */
     }
   }, []);
 
   useEffect(() => {
+    disposedRef.current = false;
     refresh();
     let disposed = false;
+    let timer: number | undefined;
     const onTheme = () => {
-      if (!disposed) refresh();
+      if (disposed) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (!disposed) refresh();
+      }, 40);
     };
     window.addEventListener(THEME_EVENT, onTheme);
     let unlisten: (() => void) | undefined;
@@ -224,12 +237,15 @@ export function useThemeSettings() {
       .catch(() => {});
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onMq = () => {
+      if (disposed) return;
       setDarkPref(mq.matches);
-      refresh();
+      onTheme();
     };
     mq.addEventListener?.("change", onMq);
     return () => {
       disposed = true;
+      disposedRef.current = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       window.removeEventListener(THEME_EVENT, onTheme);
       unlisten?.();
       unlistenBackend?.();

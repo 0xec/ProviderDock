@@ -93,7 +93,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editSub, setEditSub] = useState<Subscription | null>(null);
   const [addModelOpen, setAddModelOpen] = useState(false);
-  const [paramModel, setParamModel] = useState<ModelSpec | null>(null);
+  const [paramTarget, setParamTarget] = useState<{ subId: string; model: ModelSpec } | null>(null);
   const dragFrom = useRef(-1);
   const dragOver = useRef(-1);
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
@@ -491,7 +491,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                             size="small"
                             variant="filled"
                             color="default"
-                            onClick={() => setParamModel(m)}
+                            onClick={() => sub && setParamTarget({ subId: sub.id, model: m })}
                           >
                             编辑
                           </Button>
@@ -533,9 +533,19 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
       {sub && (
         <AddModelModal open={addModelOpen} sub={sub} onClose={() => setAddModelOpen(false)} onDone={async (msg) => { setAddModelOpen(false); toast(msg); await reload(); }} />
       )}
-      {sub && paramModel && (
-        <ParamModal sub={sub} model={paramModel} onClose={() => setParamModel(null)} onDone={async (msg) => { toast(msg); await reload(); }} />
-      )}
+      {paramTarget && (() => {
+        const targetSub = subscriptions.find((s) => s.id === paramTarget.subId);
+        if (!targetSub) return null;
+        return (
+          <ParamModal
+            sub={targetSub}
+            model={paramTarget.model}
+            onClose={() => setParamTarget(null)}
+            onDone={async (msg) => { toast(msg); await reload(); }}
+            onPartialError={() => { void reload(); }}
+          />
+        );
+      })()}
     </Flex>
   );
 }
@@ -660,7 +670,7 @@ function QuotaSection({ sub }: { sub: Subscription }) {
             >
               {windows.map((w, i) => {
                 const has = w.remainingPercent >= 0;
-                const p = has ? display(w.remainingPercent) : 0;
+                const p = has ? Math.max(0, Math.min(100, display(w.remainingPercent))) : 0;
                 return (
                   <div key={i} style={{ ...groupStyle, padding: "12px 16px" }}>
                     <Flex justify="space-between" align="center">
@@ -772,7 +782,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         name: sub.name,
         endpoint: sub.endpoint,
         quotaEndpoint: sub.quotaEndpoint,
-        apiKey: sub.apiKey,
+        apiKey: "",
         teamId: sub.teamId,
         projectId: sub.projectId,
         refreshMinutes: sub.refreshIntervalMinutes,
@@ -815,11 +825,15 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
         apiKey: v.apiKey ?? "",
         teamId: v.teamId ?? "",
         projectId: v.projectId ?? "",
-        refreshMinutes: v.refreshMinutes ?? 15,
+        refreshMinutes: Math.min(10080, Math.max(1, Math.round(Number(v.refreshMinutes ?? 15)))),
         quotaMode: v.quotaMode ?? "balance",
         protocol: v.protocol ?? "__default__",
         showInFloating: v.showInFloating ?? true,
       });
+      if (!res?.id) {
+        toast(`⚠ ${res?.toast || "保存订阅失败"}`);
+        return;
+      }
       onSaved(res.toast);
     } catch (e: any) {
       if (e?.errorFields) return;
@@ -868,7 +882,16 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
             </MacFormRow>
             <MacFormRow label="Token / Key" last>
               <Form.Item name="apiKey" style={{ marginBottom: 0 }}>
-                <Input.Password size="small" style={{ width: 280 }} placeholder="sk-..." autoComplete="off" />
+                <Input.Password
+                  size="small"
+                  style={{ width: 280 }}
+                  placeholder={
+                    sub?.hasApiKey
+                      ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
+                      : "sk-..."
+                  }
+                  autoComplete="off"
+                />
               </Form.Item>
             </MacFormRow>
           </div>
@@ -919,7 +942,7 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
             <MacFormRow label="刷新频率">
               <Flex align="center" gap={6}>
                 <Form.Item name="refreshMinutes" style={{ marginBottom: 0 }}>
-                  <InputNumber size="small" min={1} style={{ width: 72 }} />
+                  <InputNumber size="small" min={1} max={10080} precision={0} style={{ width: 72 }} />
                 </Form.Item>
                 <Text type="secondary" style={{ fontSize: 12 }}>分钟</Text>
               </Flex>
@@ -968,13 +991,19 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   const { message } = AntApp.useApp();
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      fetchSeqRef.current += 1;
+      return;
+    }
     setSelected([]);
     setQuery("");
     setErr("");
     setRemote([]);
     // 打开对话框时自动拉取一次远端模型，免去手动点击。
     void fetchRemote(true);
+    return () => {
+      fetchSeqRef.current += 1;
+    };
   }, [open, sub.id]);
 
   useEffect(() => {
@@ -1159,7 +1188,7 @@ function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Sub
   );
 }
 
-function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model: ModelSpec; onClose: () => void; onDone: (msg: string) => void }) {
+function ParamModal({ sub, model, onClose, onDone, onPartialError }: { sub: Subscription; model: ModelSpec; onClose: () => void; onDone: (msg: string) => void; onPartialError: () => void }) {
   const { message } = AntApp.useApp();
   const [ctx, setCtx] = useState<number | null>(model.contextLimitK);
   const [out, setOut] = useState<number | null>(model.maxOutputTokensK);
@@ -1226,6 +1255,7 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
       onClose();
     } catch (e) {
       message.error(`保存参数失败: ${e instanceof Error ? e.message : String(e)}`);
+      onPartialError();
     } finally {
       setSaving(false);
     }
@@ -1246,12 +1276,12 @@ function ParamModal({ sub, model, onClose, onDone }: { sub: Subscription; model:
         <Row gutter={12}>
           <Col span={12}>
             <Form.Item label="上下文 (K)">
-              <InputNumber min={1} precision={0} value={ctx} onChange={(v) => setCtx(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
+              <InputNumber min={1} max={100000} precision={0} value={ctx} onChange={(v) => setCtx(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
             </Form.Item>
           </Col>
           <Col span={12}>
             <Form.Item label="输出 (K)">
-              <InputNumber min={1} precision={0} value={out} onChange={(v) => setOut(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
+              <InputNumber min={1} max={100000} precision={0} value={out} onChange={(v) => setOut(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
             </Form.Item>
           </Col>
         </Row>

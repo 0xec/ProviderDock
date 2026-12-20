@@ -9,8 +9,9 @@ import {
   type SetStateAction,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type {
-  AgentInfo,
+import {
+  api,
+  type AgentInfo,
   McpServer,
   McpTestResult,
   ProviderInfo,
@@ -98,6 +99,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let disposed = false;
+    api
+      .getAvailableUpdate()
+      .then((info) => {
+        if (!disposed && info?.hasUpdate) setUpdateInfo(info);
+      })
+      .catch(() => {});
     let unlisten: (() => void) | undefined;
     listen<UpdateInfo>("update-available", (event) => {
       const info = event.payload;

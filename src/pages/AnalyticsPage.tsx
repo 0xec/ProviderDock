@@ -19,25 +19,15 @@ import {
 import CountUpPkg from "react-countup";
 import { Column } from "@ant-design/charts";
 import { useSnapshot, useToast } from "../store";
-import { api, type UsageLog } from "../api";
+import { api, type Analytics, type UsageLog } from "../api";
 import { Icon } from "../components/Icon";
-import { SurfaceCard } from "../components/ui";
+import { SurfaceCard, toHex } from "../components/ui";
 import { uiMotionEnabled } from "../theme";
 
 const CountUp =
   ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
 
 const { Text } = Typography;
-
-type Analytics = {
-  totalCost: string;
-  totalRequests: string;
-  totalTokens: string;
-  avgCachePct: string;
-  bySub: any[];
-  byModel: any[];
-  bars: { label: string; ratio: number; value: string; hasData: boolean }[];
-};
 
 const METRICS = [
   { label: "Tokens", value: 2 },
@@ -86,16 +76,6 @@ function makeCountUpFormatter(
       preserveValue
     />
   );
-}
-
-function toHex(color: string, backdrop: string): string {
-  const m = /^rgba?\(([^)]+)\)$/.exec(color.trim());
-  if (!m) return color;
-  const parts = m[1].split(",").map((p) => parseFloat(p.trim()));
-  const alpha = parts.length > 3 ? parts[3] : 1;
-  const bg = [1, 3, 5].map((i) => parseInt(backdrop.slice(i, i + 2), 16));
-  const rgb = [0, 1, 2].map((i) => Math.round(parts[i] * alpha + bg[i] * (1 - alpha)));
-  return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
 function ResizableTitle(
@@ -200,6 +180,12 @@ export default function AnalyticsPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (agentFilter !== "all" && agents.length > 0 && !agents.some((a) => a.id === agentFilter || a.name === agentFilter)) {
+      setAgentFilter("all");
+    }
+  }, [agents, agentFilter]);
+
+  useEffect(() => {
     let cancelled = false;
     api
       .analytics(agentFilter, metricIdx, range)
@@ -208,11 +194,13 @@ export default function AnalyticsPage() {
           setChartState({ data: res, key: `${range}-${metricIdx}-${agentFilter}` });
         }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (!cancelled) toast(`⚠ 加载用量统计失败: ${String(e)}`);
+      });
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, metricIdx, range, syncSeq, usageLogs.length, usageLogs[0]?.id]);
+  }, [agentFilter, metricIdx, range, syncSeq, usageLogs.length, usageLogs[0]?.id, toast]);
 
   const [page, setPage] = useState(1);
   const [logItems, setLogItems] = useState<UsageLog[]>([]);
@@ -234,14 +222,16 @@ export default function AnalyticsPage() {
           setLogTotal(res?.total ?? 0);
         }
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!cancelled) toast(`⚠ 加载请求日志失败: ${String(e)}`);
+      })
       .finally(() => {
         if (!cancelled) setLogsLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, range, page, syncSeq, usageLogs.length, usageLogs[0]?.id]);
+  }, [agentFilter, range, page, syncSeq, usageLogs.length, usageLogs[0]?.id, toast]);
 
   const agentIndex = useMemo(() => {
     const byKey = new Map<string, { id: string; name: string; glyph?: string }>();
@@ -428,6 +418,10 @@ export default function AnalyticsPage() {
               className="ui-session-id"
               style={{ cursor: "pointer", fontFamily: "Menlo, monospace", fontSize: 12 }}
               onClick={() => {
+                if (!navigator.clipboard?.writeText) {
+                  toast("当前环境不支持剪贴板复制");
+                  return;
+                }
                 void navigator.clipboard
                   .writeText(id)
                   .then(() => toast("会话 ID 已复制"))

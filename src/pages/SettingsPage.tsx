@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import {
+  App as AntApp,
   Button,
   Checkbox,
   ColorPicker,
@@ -9,7 +10,6 @@ import {
   Layout,
   List,
   Menu,
-  Modal,
   Segmented,
   Select,
   Slider,
@@ -83,6 +83,7 @@ function SettingRow({
 }
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
+  const { modal } = AntApp.useApp();
   const { settings, agents, subscriptions, run, reload } = useSnapshot();
   const toast = useToast();
   const { updateInfo, setUpdateInfo } = useUpdater();
@@ -90,6 +91,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const [category, setCategory] = useState("0");
   const [port, setPort] = useState<number | null>(settings.gatewayPort ?? 18080);
   const [floatOpacity, setFloatOpacity] = useState(settings.floatOpacity ?? 1);
+  const draggingOpacityRef = useRef(false);
   const [appVersion, setAppVersion] = useState("");
   const [showBuildTime, setShowBuildTime] = useState(false);
   const versionClicks = useRef(initialVersionClickState);
@@ -111,7 +113,17 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   }, [showBuildTime]);
 
   useEffect(() => {
-    getVersion().then(setAppVersion).catch(() => setAppVersion(""));
+    let alive = true;
+    getVersion()
+      .then((v) => {
+        if (alive) setAppVersion(v);
+      })
+      .catch(() => {
+        if (alive) setAppVersion("");
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
 
@@ -122,7 +134,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   }, [settings.gatewayPort]);
 
   useEffect(() => {
-    if (settings.floatOpacity !== undefined) {
+    if (settings.floatOpacity !== undefined && !draggingOpacityRef.current) {
       setFloatOpacity(settings.floatOpacity);
     }
   }, [settings.floatOpacity]);
@@ -158,6 +170,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     [optimisticExcluded, settings.widgetSubSelected]
   );
 
+  const widgetWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const toggleWidgetSubSelected = async (id: string, checked: boolean) => {
     const current = new Set(pendingExcludedRef.current ?? settings.widgetSubSelected ?? []);
     if (checked) current.delete(id);
@@ -165,7 +178,11 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     pendingExcludedRef.current = current;
     const nextIds = [...current];
     setOptimisticExcluded(nextIds);
-    const ok = await saveSetting("widgetSubSelected", JSON.stringify(nextIds));
+    const runSave = widgetWriteChainRef.current.then(() =>
+      saveSetting("widgetSubSelected", JSON.stringify(nextIds))
+    );
+    widgetWriteChainRef.current = runSave.catch(() => false);
+    const ok = await runSave;
     if (pendingExcludedRef.current === current) {
       pendingExcludedRef.current = null;
       if (!ok) {
@@ -189,9 +206,17 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
     const next = [...orderedWidgetSubs];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
-    const nextIds = next.map((s) => s.id);
+    const visibleIds = next.map((s) => s.id);
+    const visibleSet = new Set(visibleIds);
+    const prevAll = optimisticOrder ?? settings.widgetSubOrder ?? [];
+    const hiddenIds = prevAll.filter((id) => !visibleSet.has(id));
+    const nextIds = [...visibleIds, ...hiddenIds];
     setOptimisticOrder(nextIds);
-    const ok = await saveSetting("widgetSubOrder", JSON.stringify(nextIds));
+    const runSave = widgetWriteChainRef.current.then(() =>
+      saveSetting("widgetSubOrder", JSON.stringify(nextIds))
+    );
+    widgetWriteChainRef.current = runSave.catch(() => false);
+    const ok = await runSave;
     if (!ok) {
       setOptimisticOrder(null);
     }
@@ -411,7 +436,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               label="备份目录"
               description={<Text code>{settings.backupDir}</Text>}
             >
-              <Button size="small" onClick={() => api.openBackupDir()}>
+              <Button
+                size="small"
+                onClick={() => {
+                  api.openBackupDir().catch((e) => toast(`⚠ 打开备份目录失败: ${String(e)}`));
+                }}
+              >
                 打开备份目录
               </Button>
             </SettingRow>
@@ -420,7 +450,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               description={<Text code>{settings.logFile}</Text>}
               last
             >
-              <Button size="small" onClick={() => api.openLogDir()}>
+              <Button
+                size="small"
+                onClick={() => {
+                  api.openLogDir().catch((e) => toast(`⚠ 打开日志目录失败: ${String(e)}`));
+                }}
+              >
                 打开日志目录
               </Button>
             </SettingRow>
@@ -454,13 +489,21 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   tooltip={{ formatter: (v) => `${v}%` }}
                   onChange={(v) => {
                     // 拖动过程中只实时更新预览，不弹提示（避免每个刻度都 toast）
+                    draggingOpacityRef.current = true;
                     const opacity = v / 100;
                     setFloatOpacity(opacity);
-                    void api.setFloatingOpacity(opacity);
+                    void api.setFloatingOpacity(opacity).catch(() => {});
                   }}
                   onAfterChange={(v) => {
-                    // 鼠标松开后才持久化并提示一次
-                    void saveSetting("floatOpacity", String(v / 100), `✓ 悬浮窗透明度已设为 ${v}%`);
+                    // 鼠标松开后仅刷新并提示一次（setFloatingOpacity 已持久化）
+                    draggingOpacityRef.current = false;
+                    void api
+                      .setFloatingOpacity(v / 100)
+                      .then(() => {
+                        toast(`✓ 悬浮窗透明度已设为 ${v}%`);
+                        return reload();
+                      })
+                      .catch((e) => toast(`⚠ 设置悬浮窗透明度失败: ${String(e)}`));
                   }}
                   style={{ flex: 1 }}
                 />
@@ -671,12 +714,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                         if (info.hasUpdate) {
                           setUpdateInfo(info);
                           toast(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
-                          Modal.confirm({
+                          modal.confirm({
                             title: "发现新版本",
                             content: `发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}），是否前往下载？`,
                             okText: "前往下载",
                             cancelText: "取消",
-                            onOk: () => openReleasePage(info),
+                            onOk: () => openReleasePage(info, modal),
                           });
                         } else {
                           setUpdateInfo(null);

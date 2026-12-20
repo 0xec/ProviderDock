@@ -74,7 +74,9 @@ function renderHighlightedText(
   return <>{parts}</>;
 }
 
-type EnvRow = { key: string; value: string };
+type EnvRow = { id: number; key: string; value: string };
+let nextEnvRowId = 1;
+const makeEnvRow = (key = "", value = ""): EnvRow => ({ id: nextEnvRowId++, key, value });
 
 /** 思考档位自动映射编辑区。 */
 function AgentThinkingSection({ agent }: { agent: AgentInfo }) {
@@ -93,7 +95,7 @@ function AgentThinkingSection({ agent }: { agent: AgentInfo }) {
 
 function AgentEnvSection({ agent }: { agent: AgentInfo }) {
   const { run } = useSnapshot();
-  const [rows, setRows] = useState<EnvRow[]>([{ key: "", value: "" }]);
+  const [rows, setRows] = useState<EnvRow[]>(() => [makeEnvRow()]);
   const [error, setError] = useState("");
   const skipAutoSave = useRef(true);
   const lastSavedKeyRef = useRef("");
@@ -112,7 +114,7 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     lastSavedKeyRef.current = savedEnvKey;
     skipAutoSave.current = true;
     const entries = Object.entries(agent.env ?? {});
-    setRows(entries.length ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }]);
+    setRows(entries.length ? entries.map(([key, value]) => makeEnvRow(key, value)) : [makeEnvRow()]);
     setError("");
   }, [agent.id, savedEnvKey]);
 
@@ -136,6 +138,10 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
         if (reportError) setError("ENV 名称不能为空");
         return;
       }
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        if (reportError) setError(`非法 ENV 名称：${key}`);
+        return;
+      }
       if (Object.prototype.hasOwnProperty.call(env, key)) {
         if (reportError) setError(`ENV 名称重复：${key}`);
         return;
@@ -145,11 +151,17 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     const nextEnvKey = JSON.stringify(
       Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
     );
-    if (nextEnvKey === lastSavedKeyRef.current || nextEnvKey === targetSavedKey) return;
-    lastSavedKeyRef.current = nextEnvKey;
     if (reportError) setError("");
-    run(() => api.saveAgentEnv(targetAgentId, env));
+    if (nextEnvKey === lastSavedKeyRef.current || nextEnvKey === targetSavedKey) return;
+    run(async () => {
+      const msg = await api.saveAgentEnv(targetAgentId, env);
+      lastSavedKeyRef.current = nextEnvKey;
+      return msg;
+    });
   };
+
+  const flushEnvRef = useRef(flushEnv);
+  flushEnvRef.current = flushEnv;
 
   useEffect(() => {
     if (skipAutoSave.current) {
@@ -160,11 +172,10 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     pendingEnvRef.current = { agentId: agent.id, rows, savedEnvKey };
     const timer = window.setTimeout(() => {
       pendingEnvRef.current = null;
-      flushEnv(agent.id, rows, savedEnvKey, true);
+      flushEnvRef.current(agent.id, rows, savedEnvKey, true);
     }, 500);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, agent.id, savedEnvKey, run]);
+  }, [rows, agent.id, savedEnvKey]);
 
   useEffect(() => {
     const currentId = agent.id;
@@ -172,10 +183,9 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
       const pending = pendingEnvRef.current;
       if (pending && pending.agentId === currentId) {
         pendingEnvRef.current = null;
-        flushEnv(pending.agentId, pending.rows, pending.savedEnvKey, false);
+        flushEnvRef.current(pending.agentId, pending.rows, pending.savedEnvKey, false);
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent.id]);
 
   const updateRow = (index: number, patch: Partial<EnvRow>) => {
@@ -191,7 +201,7 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
       <Flex vertical gap={10}>
         {error && <Alert type="error" showIcon message={error} />}
         {rows.map((row, index) => (
-          <Flex key={index} align="center" gap={8}>
+          <Flex key={row.id} align="center" gap={8}>
             <Input
               value={row.key}
               onChange={(e) => updateRow(index, { key: e.target.value })}
@@ -211,12 +221,15 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
               danger
               icon={<DeleteOutlined />}
               aria-label="删除 ENV 配置项"
-              onClick={() => setRows((prev) => prev.filter((_, i) => i !== index))}
+              onClick={() => {
+                setRows((prev) => prev.filter((_, i) => i !== index));
+                setError("");
+              }}
             />
           </Flex>
         ))}
         <Flex align="center" gap={12} wrap>
-          <Button icon={<PlusOutlined />} onClick={() => setRows((prev) => [...prev, { key: "", value: "" }])}>
+          <Button icon={<PlusOutlined />} onClick={() => setRows((prev) => [...prev, makeEnvRow()])}>
             添加配置项
           </Button>
           <Text type="secondary" style={{ fontSize: 12 }}>
@@ -340,21 +353,25 @@ export default function AgentsPage({
     setPreviewLoading(true);
     setShowPreview(true);
     try {
-      const [cur, gen] = await Promise.all([
+      const [curRes, genRes] = await Promise.allSettled([
         api.readAgentConfigFile(targetId),
         api.previewAgentConfig(targetId),
       ]);
       if (seq !== previewSeqRef.current) return;
-      setCurrentConfig(cur);
-      setGeneratedPreview(gen);
-    } catch (e: unknown) {
-      if (seq !== previewSeqRef.current) return;
-      setCurrentConfig({
-        path: targetPath,
-        exists: false,
-        content: "",
-      });
-      setGeneratedPreview(e instanceof Error ? e.message : String(e));
+      if (curRes.status === "fulfilled") {
+        setCurrentConfig(curRes.value);
+      } else {
+        setCurrentConfig({
+          path: targetPath,
+          exists: false,
+          content: String(curRes.reason?.message ?? curRes.reason),
+        });
+      }
+      if (genRes.status === "fulfilled") {
+        setGeneratedPreview(genRes.value);
+      } else {
+        setGeneratedPreview(String(genRes.reason?.message ?? genRes.reason));
+      }
     } finally {
       if (seq === previewSeqRef.current) {
         setPreviewLoading(false);

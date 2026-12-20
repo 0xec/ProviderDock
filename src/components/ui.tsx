@@ -26,12 +26,33 @@ export function SurfaceCard({ style, ...rest }: CardProps) {
 // Ant Design's semantic text tokens are rgba() strings, which cannot be
 // embedded in an SVG data URI as a paint value — flatten to #rrggbb.
 export function toHex(color: string, backdrop: string): string {
-  const m = /^rgba?\(([^)]+)\)$/.exec(color.trim());
+  const trimmed = color.trim();
+  const hexShort = /^#([0-9a-fA-F]{3})$/.exec(trimmed);
+  if (hexShort) {
+    const [r, g, b] = hexShort[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const m = /^rgba?\(([^)]+)\)$/i.exec(trimmed);
   if (!m) return color;
   const parts = m[1].split(",").map((p) => parseFloat(p.trim()));
-  const alpha = parts.length > 3 ? parts[3] : 1;
-  const bg = [1, 3, 5].map((i) => parseInt(backdrop.slice(i, i + 2), 16));
-  const rgb = [0, 1, 2].map((i) => Math.round(parts[i] * alpha + bg[i] * (1 - alpha)));
+  if (parts.length < 3 || parts.slice(0, 3).some((n) => !Number.isFinite(n))) {
+    return color;
+  }
+  const rawAlpha = parts.length > 3 ? parts[3] : 1;
+  const alpha = Number.isFinite(rawAlpha) ? Math.max(0, Math.min(1, rawAlpha)) : 1;
+  const bgHex = /^#([0-9a-fA-F]{3})$/.test(backdrop.trim())
+    ? "#" + backdrop.trim().slice(1).split("").map((c) => c + c).join("")
+    : /^#[0-9a-fA-F]{6}$/.test(backdrop.trim())
+    ? backdrop.trim()
+    : "#141414";
+  const bg = [1, 3, 5].map((i) => parseInt(bgHex.slice(i, i + 2), 16));
+  const rgb = [0, 1, 2].map((i) => {
+    const mixed = Math.round(parts[i] * alpha + bg[i] * (1 - alpha));
+    return Math.max(0, Math.min(255, mixed));
+  });
   return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
@@ -153,7 +174,9 @@ export function BrandAvatar({
   // An SVG data URI cannot inherit `currentColor`, so resolve it to the
   // design system's text colour before substituting it into the markup.
   const resolved =
-    color === "currentColor" ? toHex(token.colorText, token.colorBgBase) : color;
+    color === "currentColor" || /^rgba?\(/i.test(color.trim())
+      ? toHex(color === "currentColor" ? token.colorText : color, token.colorBgBase)
+      : color;
   const src = useIcon(name, resolved);
   if (src) {
     return <Avatar shape={shape} size={size} src={src} alt={name} />;
