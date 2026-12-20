@@ -866,11 +866,19 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
                   options={providers.map((p) => ({ label: p.name, value: p.id }))}
                   onChange={(id) => {
                     const np = providers.find((p) => p.id === id);
-                    if (np && !sub) {
-                      const mode = np.defaultQuotaMode as "window" | "balance" | "none";
-                      const ep = np.endpointsByMode?.[mode] ?? np.endpoint;
-                      form.setFieldsValue({ endpoint: ep, quotaMode: np.defaultQuotaMode });
-                    }
+                    if (!np) return;
+                    const mode = np.defaultQuotaMode as "window" | "balance" | "none";
+                    const ep = np.endpointsByMode?.[mode] ?? np.endpoint;
+                    const switched = !!sub && sub.providerId !== id;
+                    form.setFieldsValue({
+                      endpoint: ep,
+                      quotaMode: np.defaultQuotaMode,
+                      quotaEndpoint: "",
+                      protocol: "__default__",
+                      teamId: "",
+                      projectId: "",
+                      ...(switched ? { apiKey: "" } : {}),
+                    });
                   }}
                 />
               </Form.Item>
@@ -886,9 +894,11 @@ function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscr
                   size="small"
                   style={{ width: 280 }}
                   placeholder={
-                    sub?.hasApiKey
+                    sub && selectedProvider === sub.providerId && sub.hasApiKey
                       ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
-                      : "sk-..."
+                      : sub && sub.hasApiKey
+                        ? "切换平台后需要重新填写 Token"
+                        : "sk-..."
                   }
                   autoComplete="off"
                 />

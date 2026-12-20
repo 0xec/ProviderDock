@@ -74,6 +74,9 @@ pub fn save_subscription(
         app.with_routing_mut(|subs, _| match subs.iter_mut().find(|s| s.id == sub_id) {
             Some(s) => {
                 let prev_mode = s.quota_mode;
+                let provider_changed = s.provider_id != provider_id;
+                let prev_endpoint = s.endpoint.clone();
+                let prev_quota_endpoint = s.quota_endpoint.clone();
                 s.provider_id = provider_id.to_string();
                 s.name = if name.trim().is_empty() {
                     prov_desc
@@ -83,28 +86,43 @@ pub fn save_subscription(
                 } else {
                     name.trim().to_string()
                 };
-                if !protocol_trimmed.is_empty() {
+                if !protocol_trimmed.is_empty() || provider_changed {
                     s.protocol = protocol.clone();
                 }
-                let trimmed_ep = endpoint.trim().to_string();
+                let trimmed_ep = endpoint.trim();
+                // When the provider changes, an endpoint carried over unchanged from
+                // the previous provider (or left blank) must fall back to the new
+                // provider's default rather than keep routing to the old host.
                 s.endpoint = if let Some(p) = prov.as_ref() {
-                    let old_default = p.default_endpoint_for_mode(prev_mode);
                     let new_default = p.default_endpoint_for_mode(resolved_mode);
-                    if trimmed_ep.is_empty()
-                        || (prev_mode != resolved_mode
-                            && trimmed_ep == old_default
-                            && !new_default.is_empty())
-                    {
+                    let mode_changed_default = !provider_changed
+                        && prev_mode != resolved_mode
+                        && trimmed_ep == p.default_endpoint_for_mode(prev_mode)
+                        && !new_default.is_empty();
+                    let use_new_default = trimmed_ep.is_empty()
+                        || (provider_changed && trimmed_ep == prev_endpoint)
+                        || mode_changed_default;
+                    if use_new_default {
                         new_default
                     } else {
-                        trimmed_ep
+                        trimmed_ep.to_string()
                     }
                 } else {
-                    trimmed_ep
+                    trimmed_ep.to_string()
                 };
-                s.quota_endpoint = quota_endpoint.trim().to_string();
-                // Empty API key on edit preserves the existing stored secret (matches redacted snapshot).
-                if !api_key.trim().is_empty() {
+                let trimmed_quota_ep = quota_endpoint.trim();
+                // Quota endpoints are provider-specific; clear a stale custom one on switch.
+                s.quota_endpoint =
+                    if provider_changed && trimmed_quota_ep == prev_quota_endpoint {
+                        String::new()
+                    } else {
+                        trimmed_quota_ep.to_string()
+                    };
+                // Switching providers must never carry the old vendor's API key over.
+                if provider_changed {
+                    s.api_key = api_key.trim().to_string();
+                } else if !api_key.trim().is_empty() {
+                    // Empty API key on edit preserves the existing stored secret (matches redacted snapshot).
                     s.api_key = api_key.trim().to_string();
                 }
                 s.team_id = team_id.trim().to_string();
@@ -115,6 +133,13 @@ pub fn save_subscription(
                     s.balance_text.clear();
                     s.metrics.clear();
                     s.quota_snapshot = None;
+                } else if provider_changed {
+                    // Quota data belongs to the previous provider; force a fresh fetch.
+                    s.windows.clear();
+                    s.balance_text.clear();
+                    s.metrics.clear();
+                    s.quota_snapshot = None;
+                    s.last_quota_refresh_text.clear();
                 }
                 s.refresh_interval_minutes = refresh_clamped;
                 s.show_in_floating = show_in_floating;

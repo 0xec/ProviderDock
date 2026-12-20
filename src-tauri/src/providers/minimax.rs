@@ -57,8 +57,16 @@ impl Provider for MiniMaxProvider {
         ep.to_string()
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.minimaxi.com", "api.minimax.io"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
-        let url = if sub.quota_endpoint.trim().is_empty() {
+        let custom = sub.quota_endpoint.trim();
+        if custom.is_empty() && !self.allows_builtin_quota_endpoint(sub) {
+            return None;
+        }
+        let url = if custom.is_empty() {
             let host = reqwest::Url::parse(sub.endpoint.trim())
                 .ok()
                 .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
@@ -69,7 +77,7 @@ impl Provider for MiniMaxProvider {
                 "https://api.minimaxi.com/v1/token_plan/remains"
             }
         } else {
-            sub.quota_endpoint.trim()
+            custom
         };
         Some(QuotaRequest::get(url).bearer(&sub.api_key))
     }

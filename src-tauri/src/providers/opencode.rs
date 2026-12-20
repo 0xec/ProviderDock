@@ -181,14 +181,23 @@ impl Provider for OpenCodeProvider {
             })
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["opencode.ai"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let custom = sub.quota_endpoint.trim();
         if !custom.is_empty() {
             return Some(QuotaRequest::get(custom).bearer(&sub.api_key));
         }
-        let is_go_path = reqwest::Url::parse(sub.endpoint.trim())
-            .ok()
-            .is_some_and(|u| u.path().to_ascii_lowercase().contains("/go"));
+        if !self.allows_builtin_quota_endpoint(sub) {
+            return None;
+        }
+        let is_go_path = reqwest::Url::parse(sub.endpoint.trim()).ok().is_some_and(|u| {
+            u.path()
+                .split('/')
+                .any(|seg| seg.eq_ignore_ascii_case("go"))
+        });
         if sub.quota_mode == QuotaMode::Window || is_go_path {
             return Some(
                 QuotaRequest::get("https://opencode.ai/inference/go/v1/usage").bearer(&sub.api_key),

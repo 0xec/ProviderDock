@@ -47,16 +47,37 @@ fn write_atomic_inner(
         seq
     ));
 
+    #[cfg(unix)]
+    let desired_mode = {
+        if private_file {
+            0o600
+        } else {
+            // Preserve an existing destination's permission bits so overwriting a
+            // secret-bearing config (e.g. 0600 MCP/agent config) never widens it;
+            // brand-new files default to owner-only 0600 as well.
+            match fs::symlink_metadata(real) {
+                Ok(meta) if meta.file_type().is_file() => {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o777
+                }
+                _ => 0o600,
+            }
+        }
+    };
+
     let write_res: std::io::Result<()> = (|| {
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::OpenOptionsExt;
             let mut opts = fs::OpenOptions::new();
             opts.write(true).create_new(true);
-            if private_file {
-                opts.mode(0o600);
-            }
-            opts.open(&tmp)?
+            opts.mode(desired_mode);
+            let file = opts.open(&tmp)?;
+            // `mode` is masked by umask; apply the exact bits afterwards since the
+            // temp file is owned by us and not yet published.
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(desired_mode))?;
+            file
         };
         #[cfg(not(unix))]
         let mut file = fs::OpenOptions::new()
@@ -144,6 +165,43 @@ mod tests {
         // Overwrite through the same path exercised by config writers.
         write_atomic(&path, b"world").expect("overwrite");
         assert_eq!(std::fs::read(&path).unwrap(), b"world");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_private_mode_and_defaults_to_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("providerdock-util-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // New file defaults to 0600.
+        let fresh = dir.join("fresh.json");
+        write_atomic(&fresh, b"{}").unwrap();
+        assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Overwriting a 0600 secret-bearing config must not widen it.
+        let secret = dir.join("settings.json");
+        std::fs::write(&secret, b"{}").unwrap();
+        std::fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&secret, b"{\"a\":1}").unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Existing non-private modes are preserved exactly.
+        let shared = dir.join("shared.json");
+        std::fs::write(&shared, b"{}").unwrap();
+        std::fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&shared, b"{}").unwrap();
+        assert_eq!(
+            fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

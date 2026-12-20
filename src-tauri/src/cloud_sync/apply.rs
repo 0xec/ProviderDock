@@ -5,6 +5,7 @@ use super::config::{ensure_device_id, SYNCED_SETTING_KEYS};
 use super::payload::{export_local_payload_with_dirs, CloudSyncPayload};
 use super::plugins::apply_provider_plugins_tx;
 use super::skills_archive;
+use crate::model::AgentConfigPlan;
 use crate::state::AppState;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,28 @@ pub fn apply_remote_payload(
         &crate::paths::cloud_sync_rollback_path(),
         true,
     )
+}
+
+/// Strip forbidden or malformed ENV keys from synced agent plans before they
+/// are persisted or rendered into agent configs. Cloud payloads are untrusted
+/// input: an ENV blocklist bypass would load arbitrary code into the agent process.
+fn sanitize_payload_agent_plans(plans: &[AgentConfigPlan]) -> (Vec<AgentConfigPlan>, Vec<String>) {
+    let mut out = Vec::with_capacity(plans.len());
+    let mut warnings = Vec::new();
+    for plan in plans {
+        let mut sanitized = plan.clone();
+        let (safe_env, dropped) = crate::agents::env_policy::sanitize_env_map(&plan.env);
+        if !dropped.is_empty() {
+            warnings.push(format!(
+                "已忽略 {} 中不安全的 ENV: {}",
+                plan.agent_id,
+                dropped.join(", ")
+            ));
+        }
+        sanitized.env = safe_env;
+        out.push(sanitized);
+    }
+    (out, warnings)
 }
 
 pub(crate) fn apply_remote_payload_with_dirs(
@@ -79,6 +102,8 @@ pub(crate) fn apply_remote_payload_with_dirs(
         }
     }
 
+    let (safe_agent_plans, env_warnings) = sanitize_payload_agent_plans(&payload.agent_plans);
+
     let (skills_tx, expected_skill_ids) = skills_archive::apply_central_skills_tx(
         central_skills_dir,
         &payload.skills_archive_gzip_base64,
@@ -96,7 +121,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
         let db = app.db.lock().map_err(|_| "内部数据库锁异常".to_string())?;
         db.apply_cloud_sync_snapshot(
             &payload.subscriptions,
-            &payload.agent_plans,
+            &safe_agent_plans,
             &payload.mcp_servers,
             &payload.skills,
             &payload.settings,
@@ -111,7 +136,8 @@ pub(crate) fn apply_remote_payload_with_dirs(
         return Err(e);
     }
 
-    let mut warnings = skills_tx.commit(&payload.skills, &expected_skill_ids, sync_external_configs);
+    let mut warnings = env_warnings;
+    warnings.extend(skills_tx.commit(&payload.skills, &expected_skill_ids, sync_external_configs));
     plugins_tx.commit();
 
     app.reload_from_db();

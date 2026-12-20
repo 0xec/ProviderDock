@@ -108,10 +108,17 @@ impl Provider for StepFunProvider {
         }
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.stepfun.com", "platform.stepfun.com"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let raw_key = strip_bearer(&sub.api_key);
         let oasis = raw_key.starts_with("eyJ") || raw_key.contains("Oasis-Token=");
         let custom = sub.quota_endpoint.trim();
+        if custom.is_empty() && !self.allows_builtin_quota_endpoint(sub) {
+            return None;
+        }
 
         let req = if sub.quota_mode == QuotaMode::Balance {
             let url = if custom.is_empty() {

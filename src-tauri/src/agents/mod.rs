@@ -5,6 +5,7 @@ pub mod claude_desktop;
 pub mod codebuddy;
 pub mod codex;
 pub mod config_io;
+pub mod env_policy;
 pub mod dsh;
 pub mod grok_build;
 pub mod kimi;
