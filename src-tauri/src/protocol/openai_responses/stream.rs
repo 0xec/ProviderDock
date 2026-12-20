@@ -751,6 +751,7 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
                 }
             }
             CanonicalStreamEvent::Error { message } => {
+                self.finished = true;
                 out.push(Self::event(
                     "error",
                     json!({"type": "error", "error": {"message": message}}),

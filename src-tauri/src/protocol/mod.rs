@@ -81,11 +81,30 @@ pub struct SseParser {
     buf: Vec<u8>,
     current_event: Option<String>,
     data_lines: Vec<String>,
+    data_bytes: usize,
 }
+
+const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 impl SseParser {
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<(Option<String>, String)> {
-        self.buf.extend_from_slice(chunk);
+        if self.buf.len().saturating_add(chunk.len()) <= MAX_SSE_LINE_BYTES {
+            self.buf.extend_from_slice(chunk);
+        } else {
+            let room = MAX_SSE_LINE_BYTES.saturating_sub(self.buf.len());
+            if room > 0 {
+                self.buf.extend_from_slice(&chunk[..room]);
+            }
+            // Drop oversized unterminated line to bound memory usage.
+            if !self.buf.contains(&b'\n') {
+                self.buf.clear();
+                self.data_lines.clear();
+                self.data_bytes = 0;
+                self.current_event = None;
+                return vec![];
+            }
+        }
         let mut events = vec![];
         while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
@@ -98,6 +117,7 @@ impl SseParser {
                     let ev = self.current_event.take();
                     let data = self.data_lines.join("\n");
                     self.data_lines.clear();
+                    self.data_bytes = 0;
                     events.push((ev, data));
                 } else {
                     self.current_event = None;
@@ -108,7 +128,14 @@ impl SseParser {
                 self.current_event = Some(rest.trim().to_string());
             } else if let Some(rest) = text.strip_prefix("data:") {
                 let payload = rest.strip_prefix(' ').unwrap_or(rest);
-                self.data_lines.push(payload.to_string());
+                if self.data_bytes.saturating_add(payload.len()) <= MAX_SSE_EVENT_BYTES {
+                    self.data_bytes = self.data_bytes.saturating_add(payload.len());
+                    self.data_lines.push(payload.to_string());
+                } else {
+                    self.data_lines.clear();
+                    self.data_bytes = 0;
+                    self.current_event = None;
+                }
             }
         }
         events
@@ -122,13 +149,17 @@ impl SseParser {
             let trimmed = text.trim();
             if let Some(rest) = trimmed.strip_prefix("data:") {
                 let payload = rest.strip_prefix(' ').unwrap_or(rest);
-                self.data_lines.push(payload.to_string());
+                if self.data_bytes.saturating_add(payload.len()) <= MAX_SSE_EVENT_BYTES {
+                    self.data_bytes = self.data_bytes.saturating_add(payload.len());
+                    self.data_lines.push(payload.to_string());
+                }
             }
         }
         if !self.data_lines.is_empty() {
             let ev = self.current_event.take();
             let data = self.data_lines.join("\n");
             self.data_lines.clear();
+            self.data_bytes = 0;
             events.push((ev, data));
         }
         events

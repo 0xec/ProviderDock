@@ -129,8 +129,9 @@ pub(super) fn encode_response(resp: &CanonicalResponse) -> Result<Value, Protoco
         resp.usage
             .input_tokens
             .saturating_sub(resp.usage.cache_read_tokens)
+            .max(0)
     } else {
-        resp.usage.input_tokens
+        resp.usage.input_tokens.max(0)
     };
     let mut usage = json!({
         "input_tokens": uncached_input,

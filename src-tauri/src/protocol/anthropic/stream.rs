@@ -206,6 +206,7 @@ impl StreamDecoder for AnthropicStreamDecoder {
                     .and_then(|v| v.as_str())
                     .unwrap_or("upstream stream error")
                     .to_string();
+                self.finished = true;
                 out.push(CanonicalStreamEvent::Error { message: msg });
             }
             _ => {}
@@ -556,8 +557,37 @@ impl StreamEncoder for AnthropicStreamEncoder {
                     }
                 } else {
                     self.close_all_open(&mut out);
-                    self.emit_tool_start(*index, id, name, &mut out);
+                    let buffered_pos = self.pending_tools.iter().position(|(i, _)| i == index);
+                    let (final_id, final_name, buffered_args, buffered_ended) = match buffered_pos {
+                        Some(pos) => {
+                            let (_, tool) = self.pending_tools.remove(pos);
+                            (
+                                if id.is_empty() { tool.id } else { id.clone() },
+                                if name.is_empty() { tool.name } else { name.clone() },
+                                tool.args,
+                                tool.ended,
+                            )
+                        }
+                        None => (id.clone(), name.clone(), vec![], false),
+                    };
+                    self.emit_tool_start(*index, &final_id, &final_name, &mut out);
                     self.active_tool = Some(*index);
+                    if let Some(&blk) = self.index_map.get(&(BlockKind::ToolCall, *index)) {
+                        for chunk in buffered_args {
+                            out.push(Self::event(
+                                "content_block_delta",
+                                json!({
+                                    "type": "content_block_delta",
+                                    "index": blk,
+                                    "delta": {"type": "input_json_delta", "partial_json": chunk}
+                                }),
+                            ));
+                        }
+                    }
+                    if buffered_ended {
+                        self.close_block(BlockKind::ToolCall, *index, &mut out);
+                        self.flush_pending_tools(false, &mut out);
+                    }
                 }
             }
             CanonicalStreamEvent::ToolCallArgsDelta {
@@ -628,8 +658,9 @@ impl StreamEncoder for AnthropicStreamEncoder {
                         self.last_usage
                             .input_tokens
                             .saturating_sub(self.last_usage.cache_read_tokens)
+                            .max(0)
                     } else {
-                        self.last_usage.input_tokens
+                        self.last_usage.input_tokens.max(0)
                     };
                     let mut delta_usage = json!({
                         "input_tokens": uncached_input,
@@ -655,6 +686,7 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 }
             }
             CanonicalStreamEvent::Error { message } => {
+                self.finished = true;
                 out.push(Self::event(
                     "error",
                     json!({"type": "error", "error": {"type": "api_error", "message": message}}),

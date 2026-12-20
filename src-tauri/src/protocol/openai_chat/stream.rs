@@ -494,6 +494,7 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
                 }
             }
             CanonicalStreamEvent::Error { message } => {
+                self.finished = true;
                 out.push(Self::sse_data(json!({"error": {"message": message}})));
             }
             _ => {}
