@@ -128,7 +128,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<Prepared, String> {
                 "http://127.0.0.1:{}/route/mimocode/v1",
                 ctx.plan.gateway_port
             ),
-            crate::gateway::agent_gateway_token(),
+            crate::gateway_auth::agent_gateway_token(),
         )
     } else {
         let (endpoint, key) = pairs.into_iter().next().ok_or("没有可写入的上游")?;

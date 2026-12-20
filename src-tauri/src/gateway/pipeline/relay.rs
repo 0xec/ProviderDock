@@ -6,8 +6,8 @@ use crate::gateway::router::RouteResolution;
 use crate::modelsdev::ModelsDev;
 use crate::protocol::ir::{merge_usage_payload, CanonicalStreamEvent};
 use crate::protocol::{codec_for, extract_usage_with_vendor, SseParser, Usage};
+use crate::gateway::GatewayHost;
 use crate::providers::Provider;
-use crate::state::AppState;
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 pub(super) struct Relay<'a> {
-    pub app: &'a AppState,
+    pub app: &'a dyn GatewayHost,
     pub models_dev: &'a Arc<ModelsDev>,
     pub route: &'a RouteResolution,
     pub model_id: &'a str,

@@ -154,7 +154,7 @@ fn build_codex_config_from_with_managed(
         provider.insert("wire_api", toml_edit::value("responses"));
         provider.insert(
             "experimental_bearer_token",
-            toml_edit::value(crate::gateway::agent_gateway_token()),
+            toml_edit::value(crate::gateway_auth::agent_gateway_token()),
         );
     } else {
         let ep = match def_sub {

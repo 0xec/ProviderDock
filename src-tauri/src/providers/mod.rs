@@ -248,7 +248,7 @@ pub trait Provider: Send + Sync {
                     sub.id,
                     sub.provider_id,
                     if req.post { "POST" } else { "GET" },
-                    crate::gateway::pipeline::sanitize_url_for_log(&req.url)
+                    crate::net_guard::sanitize_url_for_log(&req.url)
                 ),
             );
 

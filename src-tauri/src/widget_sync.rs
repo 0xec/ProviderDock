@@ -1,8 +1,12 @@
-use crate::state::{AppInner, AppState};
+use crate::state::AppInner;
 #[cfg(target_os = "macos")]
 use crate::snapshot::subscriptions_model;
 #[cfg(target_os = "macos")]
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
+
+pub type WidgetRefreshFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 #[cfg(target_os = "macos")]
 mod macos_bridge {
@@ -111,7 +115,10 @@ pub fn sync_widget_state(app: &AppInner) {
 }
 
 #[cfg(target_os = "macos")]
-static REFRESH_APP: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
+type WidgetRefreshHandler = Arc<dyn Fn() -> WidgetRefreshFuture + Send + Sync>;
+
+#[cfg(target_os = "macos")]
+static REFRESH_HANDLER: std::sync::OnceLock<WidgetRefreshHandler> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
 static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -136,8 +143,7 @@ extern "C" fn on_widget_refresh_requested() {
         return;
     }
     LAST_REFRESH_EPOCH_SECS.store(now_secs, Ordering::Relaxed);
-    if let Some(app) = REFRESH_APP.get() {
-        let hub = app.clone();
+    if let Some(handler) = REFRESH_HANDLER.get().cloned() {
         tauri::async_runtime::spawn(async move {
             struct Guard;
             impl Drop for Guard {
@@ -146,27 +152,23 @@ extern "C" fn on_widget_refresh_requested() {
                 }
             }
             let _guard = Guard;
-            for sub in hub.subs() {
-                if sub.api_key.trim().is_empty() || sub.quota_mode == crate::model::QuotaMode::None
-                {
-                    continue;
-                }
-                let _ = crate::ops::quota::fetch_quota_for(&hub, &sub).await;
-            }
+            handler().await;
         });
     } else {
         REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
     }
 }
 
-pub fn init_widget_refresh_listener(app: &AppState) {
+pub fn init_widget_refresh_listener(
+    on_refresh: impl Fn() -> WidgetRefreshFuture + Send + Sync + 'static,
+) {
     #[cfg(target_os = "macos")]
     {
-        let _ = REFRESH_APP.set(app.clone());
+        let _ = REFRESH_HANDLER.set(Arc::new(on_refresh));
         macos_bridge::start_listener(on_widget_refresh_requested);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
+        let _ = on_refresh;
     }
 }

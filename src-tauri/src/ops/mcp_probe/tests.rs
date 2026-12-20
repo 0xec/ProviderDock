@@ -231,7 +231,7 @@ async fn remote_probe_falls_back_to_legacy_sse_on_405() {
 
 #[test]
 fn sse_buffer_preserves_split_utf8_and_handles_crlf() {
-    use super::SseBuffer;
+    use crate::ops::mcp_transport::SseBuffer;
 
     // 1. 3-byte & 4-byte UTF-8 split across chunks + CRLF split across chunk boundary
     let mut sse = SseBuffer::default();

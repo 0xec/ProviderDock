@@ -87,7 +87,7 @@ impl OpenCodeAgent {
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {
                         "baseURL": format!("http://127.0.0.1:{}/route/opencode/v1", plan.gateway_port),
-                        "apiKey": crate::gateway::agent_gateway_token()
+                        "apiKey": crate::gateway_auth::agent_gateway_token()
                     },
                     "models": Value::Object(models)
                 }),

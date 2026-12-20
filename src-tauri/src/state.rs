@@ -5,8 +5,52 @@ use crate::providers::{self, Provider};
 use crate::storage::Db;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::Emitter;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+
+pub struct CloudSyncRuntime {
+    pub op_lock: AsyncMutex<()>,
+    pub config_changed: Notify,
+    pub auto_upload_notify: Notify,
+    pub applying_remote: AtomicBool,
+    pub syncing: AtomicBool,
+}
+
+impl Default for CloudSyncRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CloudSyncRuntime {
+    pub fn new() -> Self {
+        Self {
+            op_lock: AsyncMutex::new(()),
+            config_changed: Notify::new(),
+            auto_upload_notify: Notify::new(),
+            applying_remote: AtomicBool::new(false),
+            syncing: AtomicBool::new(false),
+        }
+    }
+
+    pub fn notify_dirty(&self) {
+        if !self.applying_remote.load(Ordering::SeqCst) {
+            self.auto_upload_notify.notify_one();
+        }
+    }
+
+    pub fn notify_config_changed(&self) {
+        self.config_changed.notify_one();
+    }
+
+    pub fn is_syncing(&self) -> bool {
+        self.syncing.load(Ordering::SeqCst)
+    }
+}
+
+type SubscriptionsUpdatedHook = Arc<dyn Fn(&AppInner) + Send + Sync>;
 
 struct RouterState {
     pub subs: Vec<SubscriptionAccount>,
@@ -20,8 +64,9 @@ pub struct AppInner {
     router: RwLock<RouterState>,
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
-    pub cloud_sync: Arc<crate::cloud_sync::CloudSyncRuntime>,
-    available_update: Mutex<Option<crate::updater::UpdateInfo>>,
+    pub cloud_sync: Arc<CloudSyncRuntime>,
+    available_update: Mutex<Option<UpdateInfo>>,
+    on_subscriptions_updated: OnceLock<SubscriptionsUpdatedHook>,
 }
 
 pub type AppState = Arc<AppInner>;
@@ -66,8 +111,9 @@ impl AppInner {
             router: RwLock::new(RouterState { subs, plans }),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
-            cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
+            cloud_sync: Arc::new(CloudSyncRuntime::new()),
             available_update: Mutex::new(None),
+            on_subscriptions_updated: OnceLock::new(),
         })
     }
 
@@ -94,19 +140,27 @@ impl AppInner {
             router: RwLock::new(RouterState { subs, plans }),
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
-            cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
+            cloud_sync: Arc::new(CloudSyncRuntime::new()),
             available_update: Mutex::new(None),
+            on_subscriptions_updated: OnceLock::new(),
         })
     }
 
-    pub fn set_available_update(&self, info: Option<crate::updater::UpdateInfo>) {
+    pub fn set_available_update(&self, info: Option<UpdateInfo>) {
         if let Ok(mut g) = self.available_update.lock() {
             *g = info;
         }
     }
 
-    pub fn available_update(&self) -> Option<crate::updater::UpdateInfo> {
+    pub fn available_update(&self) -> Option<UpdateInfo> {
         self.available_update.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_on_subscriptions_updated(
+        &self,
+        hook: impl Fn(&AppInner) + Send + Sync + 'static,
+    ) {
+        let _ = self.on_subscriptions_updated.set(Arc::new(hook));
     }
 
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
@@ -184,7 +238,9 @@ impl AppInner {
         if let Some(handle) = self.app_handle.get() {
             let _ = handle.emit("subscriptions-updated", &json!({}));
         }
-        crate::widget_sync::sync_widget_state(self);
+        if let Some(cb) = self.on_subscriptions_updated.get() {
+            cb(self);
+        }
     }
 
     pub fn emit_theme_changed(&self) {
@@ -261,5 +317,19 @@ impl AppInner {
             .icon_file_for(name)
             .or_else(|| crate::agents::registry().icon_file_for(name))?;
         crate::icons::load_icon(file)
+    }
+}
+
+impl crate::gateway::GatewayHost for AppInner {
+    fn routing_snapshot(&self) -> (Vec<SubscriptionAccount>, Vec<AgentConfigPlan>) {
+        AppInner::routing_snapshot(self)
+    }
+
+    fn record_usage(&self, entry: Value) {
+        AppInner::record_usage(self, entry);
+    }
+
+    fn expected_auth_token(&self) -> Option<String> {
+        self.gateway.expected_auth_token()
     }
 }

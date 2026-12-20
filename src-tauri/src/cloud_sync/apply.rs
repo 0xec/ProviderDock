@@ -119,7 +119,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
         export_local_payload_with_dirs(app, &device_id, central_skills_dir, provider_plugins_dir)?;
     write_rollback_backup(rollback_path, &local_snapshot)?;
 
-    let old_port = crate::ops::common::gateway_port(app);
+    let old_port = crate::settings::gateway_port(app);
     let previous_claude_env = local_snapshot
         .agent_plans
         .iter()
@@ -182,7 +182,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
     app.reload_from_db();
 
     if sync_external_configs {
-        let new_port = crate::ops::common::gateway_port(app);
+        let new_port = crate::settings::gateway_port(app);
         app.gateway.port.store(new_port, Ordering::SeqCst);
         if app.gateway.is_running() && new_port != old_port {
             app.gateway.stop();
@@ -190,6 +190,13 @@ pub(crate) fn apply_remote_payload_with_dirs(
                 .start(new_port, app.clone(), app.models_dev.clone());
         }
 
+        let subs = app.subs();
+        let all_mcp = app
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.load_mcp_servers().ok())
+            .unwrap_or_default();
         let registry = crate::agents::registry();
         for plan in app.plans() {
             let installed = registry
@@ -201,7 +208,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
             }
             if plan.enabled {
                 if plan.agent_id == "claude" {
-                    match crate::ops::agents_ops::validate_agent_env_map(plan.env.clone()) {
+                    match crate::agents::env_policy::validate_env_map(plan.env.clone()) {
                         Ok(safe_env) => {
                             if let Err(e) = crate::agents::claude_code::write_custom_env(
                                 &previous_claude_env,
@@ -215,14 +222,32 @@ pub(crate) fn apply_remote_payload_with_dirs(
                         }
                     }
                 }
-                if let Err(e) = crate::ops::common::setup_copy(app, &plan.agent_id, &plan) {
+                let mut copy = plan.clone();
+                copy.gateway_port = new_port;
+                let ctx = crate::agents::PlanCtx {
+                    plan: &copy,
+                    subscriptions: &subs,
+                };
+                if let Err(e) = crate::agents::setup(&plan.agent_id, &ctx) {
                     warnings.push(format!("刷新 {} 配置失败: {}", plan.agent_id, e));
                 }
             }
-            let mcp_res = if prev_agents_with_mcp.contains(&plan.agent_id) {
-                crate::ops::mcp::sync_mcp_to_agent(app, &plan.agent_id)
+            let enabled_mcp: Vec<serde_json::Value> = all_mcp
+                .iter()
+                .filter(|m| {
+                    m.get("targets")
+                        .and_then(|t| t.get(&plan.agent_id))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            let mcp_res = if prev_agents_with_mcp.contains(&plan.agent_id)
+                || !enabled_mcp.is_empty()
+            {
+                crate::agents::sync_mcp(&plan.agent_id, &enabled_mcp)
             } else {
-                crate::ops::mcp::sync_enabled_mcp_if_any(app, &plan.agent_id)
+                Ok(())
             };
             if let Err(e) = mcp_res {
                 warnings.push(format!("刷新 {} MCP 失败: {}", plan.agent_id, e));

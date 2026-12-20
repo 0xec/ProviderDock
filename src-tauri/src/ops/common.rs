@@ -9,10 +9,7 @@ use crate::state::AppState;
 /// else the default. `set_gateway_port` keeps the persisted value and the
 /// runtime atomic in sync, so the setting is the single source of truth.
 pub fn gateway_port(app: &AppState) -> u16 {
-    settings::get_setting(app, "gatewayPort")
-        .and_then(|v| v.parse::<u16>().ok())
-        .filter(|p| *p >= 1024)
-        .unwrap_or(18080)
+    settings::gateway_port(app)
 }
 
 /// Atomically mutate one agent plan and persist it under `db.lock()` ->

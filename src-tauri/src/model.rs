@@ -438,3 +438,13 @@ pub struct ProviderDescriptor {
     pub default_endpoint: String,
     pub default_models: Vec<ModelSpec>,
 }
+
+/// Information about the latest available application release.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub download_url: String,
+    pub has_update: bool,
+}

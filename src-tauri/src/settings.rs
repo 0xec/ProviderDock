@@ -26,3 +26,11 @@ pub(crate) fn set_setting(app: &AppInner, key: &str, value: &str) -> Result<(), 
     let db = app.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     db.set_setting(key, value).map_err(|e| e.to_string())
 }
+
+/// The persisted gateway routing port when valid (>= 1024), else the default.
+pub(crate) fn gateway_port(app: &AppInner) -> u16 {
+    get_setting(app, "gatewayPort")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+        .unwrap_or(18080)
+}

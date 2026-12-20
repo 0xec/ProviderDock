@@ -275,7 +275,7 @@ impl Agent for OmpAgent {
                 omp_provider_value(
                     "openai-completions",
                     &format!("http://127.0.0.1:{}/route/omp/v1", plan.gateway_port),
-                    &crate::gateway::agent_gateway_token(),
+                    &crate::gateway_auth::agent_gateway_token(),
                     models,
                 ),
             );

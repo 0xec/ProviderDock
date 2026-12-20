@@ -278,7 +278,7 @@ impl Agent for ClaudeDesktopAgent {
                 "http://127.0.0.1:{}/route/claude-desktop",
                 plan.gateway_port
             ));
-            root["inferenceGatewayApiKey"] = json!(crate::gateway::agent_gateway_token());
+            root["inferenceGatewayApiKey"] = json!(crate::gateway_auth::agent_gateway_token());
         } else {
             root["inferenceGatewayBaseUrl"] = json!(anthropic_endpoint_for_sub(def_sub));
             let key = match def_sub {

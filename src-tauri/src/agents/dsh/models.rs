@@ -239,7 +239,7 @@ pub(crate) fn build_models_plan(ctx: &PlanCtx<'_>) -> BuiltModelsPlan {
         let multi_proto = proto_order.len() > 1;
         managed_creds.insert(
             GATEWAY_API_KEY_ENV.to_string(),
-            crate::gateway::agent_gateway_token(),
+            crate::gateway_auth::agent_gateway_token(),
         );
 
         let mut default_pair = None;

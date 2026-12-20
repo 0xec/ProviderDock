@@ -13,10 +13,11 @@ mod usage;
 use crate::agents;
 use crate::gateway::http::{write_simple, HttpHead, ParsedHttpRequest};
 use crate::gateway::router::RouteResolution;
+use crate::gateway::GatewayHost;
 use crate::modelsdev::ModelsDev;
+use crate::net_guard::sanitize_url_for_log;
 use crate::protocol::{codec_for, ProtocolCodec};
 use crate::providers::UpstreamBuildCtx;
-use crate::state::AppState;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
@@ -92,7 +93,7 @@ pub(crate) enum Preflight {
 /// Validate the request head (Host, Origin, Content-Type, auth) before any body
 /// bytes are read, so unauthenticated clients cannot make the gateway buffer
 /// large payloads.
-pub(crate) fn preflight(head: &HttpHead, app: &AppState) -> Preflight {
+pub(crate) fn preflight(head: &HttpHead, app: &dyn GatewayHost) -> Preflight {
     if !head.host.as_deref().is_some_and(is_allowed_host_header) {
         return Preflight::Respond {
             status: 403,
@@ -121,10 +122,10 @@ pub(crate) fn preflight(head: &HttpHead, app: &AppState) -> Preflight {
             }
         }
     }
-    if let Some(expected) = app.gateway.expected_auth_token() {
+    if let Some(expected) = app.expected_auth_token() {
         let provided = head.auth_token.as_deref().unwrap_or("");
         if expected.is_empty()
-            || !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            || !crate::gateway_auth::constant_time_eq(provided.as_bytes(), expected.as_bytes())
         {
             return Preflight::Respond {
                 status: 401,
@@ -135,21 +136,10 @@ pub(crate) fn preflight(head: &HttpHead, app: &AppState) -> Preflight {
     Preflight::Continue
 }
 
-pub(crate) fn sanitize_url_for_log(url: &str) -> String {
-    if let Ok(mut parsed) = reqwest::Url::parse(url) {
-        let _ = parsed.set_username("");
-        let _ = parsed.set_password(None);
-        parsed.set_query(None);
-        parsed.set_fragment(None);
-        return parsed.to_string();
-    }
-    url.split(['?', '#']).next().unwrap_or(url).to_string()
-}
-
 pub async fn handle_request(
     mut socket: TcpStream,
     req: ParsedHttpRequest,
-    app: AppState,
+    app: Arc<dyn GatewayHost>,
     models_dev: Arc<ModelsDev>,
     http_client: reqwest::Client,
 ) {
@@ -201,10 +191,10 @@ pub async fn handle_request(
             }
         }
     }
-    if let Some(expected) = app.gateway.expected_auth_token() {
+    if let Some(expected) = app.expected_auth_token() {
         let provided = req.auth_token.as_deref().unwrap_or("");
         if expected.is_empty()
-            || !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            || !crate::gateway_auth::constant_time_eq(provided.as_bytes(), expected.as_bytes())
         {
             write_simple(
                 &mut socket,
@@ -392,7 +382,7 @@ pub async fn handle_request(
     };
 
     let relay = relay::Relay {
-        app: &app,
+        app: app.as_ref(),
         models_dev: &models_dev,
         route: &route,
         model_id: &model_id,

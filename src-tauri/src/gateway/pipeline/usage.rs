@@ -3,8 +3,8 @@
 use crate::gateway::router::RouteResolution;
 use crate::modelsdev::ModelsDev;
 use crate::protocol::ir as effort_log;
+use crate::gateway::GatewayHost;
 use crate::protocol::{cache_hit_percent, estimate_cost, total_input_tokens, Pricing, Usage};
-use crate::state::AppState;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Instant;
@@ -82,7 +82,7 @@ pub(super) fn compute_tps(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_usage(
-    app: &AppState,
+    app: &dyn GatewayHost,
     models_dev: &Arc<ModelsDev>,
     route: &RouteResolution,
     model_id: &str,

@@ -175,7 +175,7 @@ impl Agent for AntigravityAgent {
             }
         };
         let gw_key = if is_proxy {
-            crate::gateway::agent_gateway_token()
+            crate::gateway_auth::agent_gateway_token()
         } else {
             def_sub.map(|s| s.api_key.clone()).unwrap_or_default()
         };

@@ -127,7 +127,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<RenderPlan, String> {
             endpoint_for_sub(sub, proto)
         };
         let (env_key, env_val) = if proxy {
-            (GATEWAY_ENV.to_string(), crate::gateway::agent_gateway_token())
+            (GATEWAY_ENV.to_string(), crate::gateway_auth::agent_gateway_token())
         } else {
             (
                 qwen_env_key(&binding.sub_id, &mut direct_keys),

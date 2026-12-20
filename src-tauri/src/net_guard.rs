@@ -115,6 +115,26 @@ pub(crate) fn validate_http_endpoint_url(raw: &str, label: &str) -> Result<(), S
     Ok(())
 }
 
+/// Return a URL string with userinfo, query parameters, and fragment stripped
+/// so logs never leak credentials or signed URL tokens.
+pub(crate) fn sanitize_reqwest_url(url: &reqwest::Url) -> String {
+    let mut cleaned = url.clone();
+    let _ = cleaned.set_username("");
+    let _ = cleaned.set_password(None);
+    cleaned.set_query(None);
+    cleaned.set_fragment(None);
+    cleaned.to_string()
+}
+
+/// Parse and sanitize an arbitrary URL string for safe logging; falls back to
+/// stripping `?` and `#` suffixes when the input is not a full URL (e.g. paths).
+pub(crate) fn sanitize_url_for_log(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        return sanitize_reqwest_url(&parsed);
+    }
+    url.split(['?', '#']).next().unwrap_or(url).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

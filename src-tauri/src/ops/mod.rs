@@ -12,6 +12,7 @@ pub mod hooks;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod mcp_probe;
+pub(crate) mod mcp_transport;
 pub mod quota;
 pub mod remote_models;
 pub mod settings;

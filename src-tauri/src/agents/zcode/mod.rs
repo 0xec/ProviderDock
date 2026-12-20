@@ -138,7 +138,7 @@ fn build_groups(ctx: &PlanCtx<'_>) -> Result<Vec<Group>, String> {
             endpoint_for_sub(sub, proto)
         };
         let api_key = if proxy {
-            crate::gateway::agent_gateway_token()
+            crate::gateway_auth::agent_gateway_token()
         } else {
             sub.api_key.clone()
         };

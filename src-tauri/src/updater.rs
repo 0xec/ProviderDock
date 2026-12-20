@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -32,14 +31,7 @@ fn is_valid_release_url(url: &str) -> bool {
         && parsed.path().starts_with(&expected_prefix)
 }
 
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub download_url: String,
-    pub has_update: bool,
-}
+pub use crate::model::UpdateInfo;
 
 fn extract_tag_from_release_url(url: &str) -> Option<String> {
     let (_, after) = url.split_once("/releases/tag/")?;

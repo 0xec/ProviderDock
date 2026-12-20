@@ -61,7 +61,7 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
         );
         env.insert(
             "ANTHROPIC_AUTH_TOKEN".into(),
-            json!(crate::gateway::agent_gateway_token()),
+            json!(crate::gateway_auth::agent_gateway_token()),
         );
     } else {
         env.insert(

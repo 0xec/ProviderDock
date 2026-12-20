@@ -11,6 +11,7 @@ mod cloud_sync;
 mod commands;
 mod crypto;
 mod gateway;
+mod gateway_auth;
 mod icons;
 mod logger;
 mod model;
@@ -137,12 +138,26 @@ pub fn run() {
 
             window::setup_tray(app.handle())?;
             state.set_app_handle(app.handle().clone());
-            widget_sync::init_widget_refresh_listener(&state);
+            state.set_on_subscriptions_updated(widget_sync::sync_widget_state);
+            let widget_refresh_state = state.clone();
+            widget_sync::init_widget_refresh_listener(move || {
+                let hub = widget_refresh_state.clone();
+                Box::pin(async move {
+                    for sub in hub.subs() {
+                        if sub.api_key.trim().is_empty()
+                            || sub.quota_mode == model::QuotaMode::None
+                        {
+                            continue;
+                        }
+                        let _ = ops::quota::fetch_quota_for(&hub, &sub).await;
+                    }
+                })
+            });
             widget_sync::sync_widget_state(&state);
 
             // Ensure per-install local gateway auth token exists; if newly generated
             // on upgrade, refresh enabled agent configs so they pick up the new token.
-            let (_, gateway_token_created) = gateway::ensure_gateway_auth_token();
+            let (_, gateway_token_created) = gateway_auth::ensure_gateway_auth_token();
 
             // Seed gateway port from the persisted setting (single source of truth).
             let port = ops::common::gateway_port(&state);

@@ -154,7 +154,7 @@ fn prepare(ctx: &PlanCtx<'_>) -> Result<(Vec<ModelRow>, String), String> {
             };
             (
                 url,
-                crate::gateway::agent_gateway_token(),
+                crate::gateway_auth::agent_gateway_token(),
                 proto == WireProtocol::OpenAiResponses,
             )
         } else if proto == WireProtocol::OpenAiResponses {

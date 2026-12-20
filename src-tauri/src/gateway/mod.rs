@@ -5,93 +5,23 @@ pub mod remote_image;
 pub mod router;
 
 use crate::modelsdev::ModelsDev;
-use crate::state::AppState;
-use rand::RngCore;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_CONCURRENT_CONNECTIONS: usize = 256;
-static GATEWAY_TOKEN_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Load or atomically create `~/.providerdock/.gateway.token` (`0o600` on Unix).
-/// Returns `(token, was_newly_created)`.
-pub fn ensure_gateway_auth_token() -> (String, bool) {
-    let Ok(mut guard) = GATEWAY_TOKEN_CACHE.lock() else {
-        return (String::new(), false);
-    };
-    if let Some(ref cached) = *guard {
-        if cached.0.len() >= 32 {
-            return (cached.0.clone(), false);
-        }
-    }
-    let dir = crate::paths::app_dir();
-    let _ = crate::util::ensure_private_dir(&dir);
-    let token_path = dir.join(".gateway.token");
-
-    if let Ok(raw) = std::fs::read_to_string(&token_path) {
-        let tok = raw.trim().to_string();
-        if tok.len() >= 32 {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
-            }
-            *guard = Some((tok.clone(), false));
-            return (tok, false);
-        }
-    }
-
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    let generated = hex_encode(&bytes);
-
-    // Write atomically so a crash/disk-full never leaves a 0-byte or truncated token file.
-    let write_res = crate::util::write_atomic_private(&token_path, generated.as_bytes());
-    let (token, created) = match write_res {
-        Ok(()) => (generated, true),
-        Err(_) => {
-            // Best-effort re-read only if valid (>= 32 bytes); otherwise fail closed with generated token.
-            let existing = std::fs::read_to_string(&token_path)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|t| t.len() >= 32);
-            match existing {
-                Some(tok) => (tok, false),
-                None => (generated, true),
-            }
-        }
-    };
-    *guard = Some((token.clone(), created));
-    (token, created)
-}
-
-/// Token embedded into generated agent configs for authenticating to the local gateway.
-pub fn agent_gateway_token() -> String {
-    #[cfg(test)]
-    {
-        "local-gateway-token".to_string()
-    }
-    #[cfg(not(test))]
-    {
-        ensure_gateway_auth_token().0
-    }
-}
-
-/// Constant-time byte equality check for bearer token verification.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+/// Minimal host contract required by the local gateway runtime so `gateway`
+/// never depends directly on `state::AppState`.
+pub trait GatewayHost: Send + Sync + 'static {
+    fn routing_snapshot(
+        &self,
+    ) -> (
+        Vec<crate::model::SubscriptionAccount>,
+        Vec<crate::model::AgentConfigPlan>,
+    );
+    fn record_usage(&self, entry: serde_json::Value);
+    fn expected_auth_token(&self) -> Option<String>;
 }
 
 struct RunningServer {
@@ -125,7 +55,7 @@ impl Gateway {
         #[cfg(test)]
         let initial_token = None;
         #[cfg(not(test))]
-        let initial_token = Some(ensure_gateway_auth_token().0);
+        let initial_token = Some(crate::gateway_auth::ensure_gateway_auth_token().0);
         Arc::new(Self {
             running: AtomicBool::new(false),
             port: AtomicU16::new(0),
@@ -151,7 +81,12 @@ impl Gateway {
         self.running.load(Ordering::SeqCst)
     }
 
-    pub fn start(self: &Arc<Self>, port: u16, app: AppState, models_dev: Arc<ModelsDev>) -> bool {
+    pub fn start(
+        self: &Arc<Self>,
+        port: u16,
+        app: Arc<dyn GatewayHost>,
+        models_dev: Arc<ModelsDev>,
+    ) -> bool {
         let _lifecycle = match self.lifecycle.lock() {
             Ok(g) => g,
             Err(_) => return false,
@@ -257,7 +192,7 @@ impl Gateway {
 async fn run_server(
     port: u16,
     gw: Arc<Gateway>,
-    app: AppState,
+    app: Arc<dyn GatewayHost>,
     models_dev: Arc<ModelsDev>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     bind_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
@@ -305,7 +240,7 @@ async fn run_server(
                 return;
             };
             // Reject/answer from headers alone before reading the (up to 64 MiB) body.
-            match pipeline::preflight(&head, &app) {
+            match pipeline::preflight(&head, app.as_ref()) {
                 pipeline::Preflight::Continue => {}
                 pipeline::Preflight::Respond { status, body } => {
                     http::write_simple(&mut socket, status, body.as_bytes(), "application/json")

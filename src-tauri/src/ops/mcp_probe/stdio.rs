@@ -1,9 +1,9 @@
 //! Local stdio probing (NDJSON and Content-Length framing).
 
 use super::jsonrpc::{initialize_request_payload, parse_initialize_response};
-use super::util::compact_snippet;
 use super::McpTestResult;
 use crate::agents::config_io::{m_env, parse_shell_args};
+use crate::ops::mcp_transport::compact_snippet;
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -170,7 +170,7 @@ async fn drain_stderr(mut stderr: ChildStderr) -> String {
 async fn read_stdio_initialize(
     stdout: ChildStdout,
 ) -> Result<(Option<String>, Option<String>), String> {
-    use crate::ops::mcp_bridge::{read_bounded_line, LineRead};
+    use crate::ops::mcp_transport::{read_bounded_line, LineRead};
     let mut reader = BufReader::new(stdout);
     loop {
         let line_bytes = match read_bounded_line(&mut reader, MAX_CONTENT_LENGTH).await {

@@ -467,7 +467,7 @@ async fn hydrate_value_inner(
                         }
                         Err(e) => report.unresolved.push(format!(
                             "{} -> {e}",
-                            crate::gateway::pipeline::sanitize_url_for_log(&url)
+                            crate::net_guard::sanitize_url_for_log(&url)
                         )),
                     }
                     return;
@@ -501,7 +501,7 @@ fn data_uri(media_type: &str, data: &str) -> String {
 fn budget_exhausted(url: &str, report: &mut HydrateReport) {
     report.unresolved.push(format!(
         "{} -> image budget exceeded ({MAX_REMOTE_IMAGES_PER_REQUEST} per request)",
-        crate::gateway::pipeline::sanitize_url_for_log(url)
+        crate::net_guard::sanitize_url_for_log(url)
     ));
 }
 
@@ -535,7 +535,7 @@ async fn hydrate_openai_image_url(
         }
         Err(e) => report.unresolved.push(format!(
             "{} -> {e}",
-            crate::gateway::pipeline::sanitize_url_for_log(url)
+            crate::net_guard::sanitize_url_for_log(url)
         )),
     }
 }
@@ -563,7 +563,7 @@ async fn hydrate_anthropic_source(
         }
         Err(e) => report.unresolved.push(format!(
             "{} -> {e}",
-            crate::gateway::pipeline::sanitize_url_for_log(url)
+            crate::net_guard::sanitize_url_for_log(url)
         )),
     }
 }

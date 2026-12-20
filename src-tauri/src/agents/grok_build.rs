@@ -89,7 +89,7 @@ fn build_grok_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
                 )),
             );
             table.insert("api_backend", toml_edit::value("chat_completions"));
-            table.insert("api_key", toml_edit::value(crate::gateway::agent_gateway_token()));
+            table.insert("api_key", toml_edit::value(crate::gateway_auth::agent_gateway_token()));
         } else {
             let ep = match sub {
                 Some(s) => crate::agents::endpoint_for_sub(s, WireProtocol::OpenAiChat),
