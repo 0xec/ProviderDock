@@ -609,6 +609,14 @@ export default function AnalyticsPage() {
                 maxWidth: 40,
                 fill: token.colorPrimary,
               }}
+              interaction={{
+                tooltip: { shared: true },
+                elementHighlight: { background: false },
+              }}
+              state={{
+                active: { fill: token.colorPrimaryHover },
+                inactive: { opacity: 1 },
+              }}
               axis={{
                 x: {
                   title: false,
