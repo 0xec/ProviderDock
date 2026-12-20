@@ -1,7 +1,7 @@
 {
   "name": "providerdock",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Unified desktop configuration, local routing gateway, and quota monitor for AI coding agents",
   "author": "0xec <xec@live.com>",
   "license": "GPL-3.0",
