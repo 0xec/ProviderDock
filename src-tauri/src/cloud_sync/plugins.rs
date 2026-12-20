@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub(super) fn validate_plugin_filename(name: &str) -> Result<&str, String> {
     let trimmed = name.trim();
@@ -11,15 +11,51 @@ pub(super) fn validate_plugin_filename(name: &str) -> Result<&str, String> {
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control())
         || !trimmed.ends_with(".json")
     {
+        return Err(format!("非法的 Provider 插件文件名: {}", name));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err(format!("非法的 Provider 插件文件名: {}", name)),
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
         return Err(format!("非法的 Provider 插件文件名: {}", name));
     }
     Ok(trimmed)
 }
 
 const MAX_PLUGIN_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PLUGIN_COUNT: usize = 64;
 
 pub(super) fn pack_provider_plugins(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
@@ -93,11 +129,18 @@ pub(super) fn apply_provider_plugins_tx(
     dir: &Path,
     plugins: &BTreeMap<String, String>,
 ) -> Result<PluginsRestoreTx, String> {
+    if plugins.len() > MAX_PLUGIN_COUNT {
+        return Err(format!("Provider 插件数量超出限制 ({})", MAX_PLUGIN_COUNT));
+    }
+    let mut validated: Vec<(String, &str)> = Vec::with_capacity(plugins.len());
     for (name, content) in plugins {
-        validate_plugin_filename(name)?;
+        let clean = validate_plugin_filename(name)?;
         if content.len() > MAX_PLUGIN_JSON_BYTES {
-            return Err(format!("Provider 插件 {} 超过 2MB 限制", name));
+            return Err(format!("Provider 插件 {} 超过 2MB 限制", clean));
         }
+        serde_json::from_str::<serde_json::Value>(content)
+            .map_err(|e| format!("Provider 插件 {} JSON 格式无效: {}", clean, e))?;
+        validated.push((clean.to_string(), content.as_str()));
     }
     if plugins.is_empty() && !dir.exists() {
         return Ok(PluginsRestoreTx {
@@ -143,13 +186,13 @@ pub(super) fn apply_provider_plugins_tx(
         }
     }
 
-    for (name, content) in plugins {
-        let dst = dir.join(name);
+    for (clean_name, content) in validated {
+        let dst = dir.join(&clean_name);
         if let Err(e) = crate::util::write_atomic(&dst, content.as_bytes()) {
             tx.rollback();
-            return Err(format!("写入 Provider 插件 {} 失败: {}", name, e));
+            return Err(format!("写入 Provider 插件 {} 失败: {}", clean_name, e));
         }
-        tx.written.push(name.clone());
+        tx.written.push(clean_name);
     }
     Ok(tx)
 }

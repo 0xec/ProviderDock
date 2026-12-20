@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
+const MAX_S3_OBJECT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_S3_ERROR_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedS3Config {
     pub region: String,
@@ -36,9 +39,8 @@ pub struct S3Client {
 impl S3Client {
     pub fn new(cfg: ResolvedS3Config) -> Result<Self, String> {
         let bucket = cfg.bucket.trim();
-        if bucket.is_empty() {
-            return Err("请填写存储桶 (Bucket)".into());
-        }
+        validate_bucket_name(bucket)?;
+        validate_region(cfg.region.trim())?;
         if cfg.access_key_id.trim().is_empty() {
             return Err("请填写 Access Key ID".into());
         }
@@ -46,11 +48,13 @@ impl S3Client {
             return Err("请填写 Secret Access Key".into());
         }
         let target = resolve_target_endpoint(&cfg)?;
-        let prefix = normalize_prefix(&cfg.root_dir, &cfg.profile);
+        let prefix = normalize_prefix_checked(&cfg.root_dir, &cfg.profile)?;
         let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))?;
+            .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e.without_url()))?;
         Ok(Self {
             cfg,
             http,
@@ -180,13 +184,16 @@ impl S3Client {
             .sign_and_build(Method::GET, url, &canonical_uri, &canonical_query, b"", None)
             .send()
             .await
-            .map_err(|e| format!("连接 S3 服务失败: {}", e))?;
+            .map_err(|e| format!("连接 S3 服务失败: {}", e.without_url()))?;
 
         let status = resp.status();
         if status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body_bytes = read_s3_bytes_bounded(resp, MAX_S3_ERROR_BYTES)
+            .await
+            .unwrap_or_default();
+        let body = String::from_utf8_lossy(&body_bytes);
         Err(format_s3_error("测试连接失败", status, &body))
     }
 
@@ -198,25 +205,25 @@ impl S3Client {
             .sign_and_build(Method::GET, url, &canonical_uri, "", b"", None)
             .send()
             .await
-            .map_err(|e| format!("下载 S3 对象 {} 失败: {}", key, e))?;
+            .map_err(|e| format!("下载 S3 对象 {} 失败: {}", key, e.without_url()))?;
 
         let status = resp.status();
         if status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let body_bytes = read_s3_bytes_bounded(resp, MAX_S3_ERROR_BYTES)
+                .await
+                .unwrap_or_default();
+            let body = String::from_utf8_lossy(&body_bytes);
             return Err(format_s3_error(
                 &format!("下载 {} 失败", filename),
                 status,
                 &body,
             ));
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取 S3 响应内容失败: {}", e))?;
-        Ok(Some(bytes.to_vec()))
+        let bytes = read_s3_bytes_bounded(resp, MAX_S3_OBJECT_BYTES).await?;
+        Ok(Some(bytes))
     }
 
     /// 上传或覆盖对象。
@@ -240,13 +247,16 @@ impl S3Client {
             .body(body)
             .send()
             .await
-            .map_err(|e| format!("上传 S3 对象 {} 失败: {}", key, e))?;
+            .map_err(|e| format!("上传 S3 对象 {} 失败: {}", key, e.without_url()))?;
 
         let status = resp.status();
         if status.is_success() {
             return Ok(());
         }
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_bytes = read_s3_bytes_bounded(resp, MAX_S3_ERROR_BYTES)
+            .await
+            .unwrap_or_default();
+        let err_body = String::from_utf8_lossy(&err_bytes);
         Err(format_s3_error(
             &format!("上传 {} 失败", filename),
             status,
@@ -255,6 +265,89 @@ impl S3Client {
     }
 }
 
+fn validate_bucket_name(bucket: &str) -> Result<(), String> {
+    if bucket.is_empty() {
+        return Err("请填写存储桶 (Bucket)".into());
+    }
+    if bucket.len() > 63
+        || bucket.starts_with('.')
+        || bucket.ends_with('.')
+        || bucket.starts_with('-')
+        || bucket.ends_with('-')
+        || bucket.contains("..")
+        || !bucket
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'))
+    {
+        return Err(format!("存储桶名称无效: {}", bucket));
+    }
+    Ok(())
+}
+
+fn validate_region(region: &str) -> Result<(), String> {
+    if region.is_empty() {
+        return Ok(());
+    }
+    if !region
+        .bytes()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    {
+        return Err(format!("Region 格式无效: {}", region));
+    }
+    Ok(())
+}
+
+fn validate_prefix_segment(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.contains('\\') || trimmed.contains('\0') || trimmed.contains("//") {
+        return Err(format!("非法的 {} 路径: {}", label, raw));
+    }
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.chars().any(|c| c.is_control()) {
+            return Err(format!("非法的 {} 路径: {}", label, raw));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_prefix_checked(root_dir: &str, profile: &str) -> Result<String, String> {
+    let root = validate_prefix_segment(root_dir, "根目录")?;
+    let prof = validate_prefix_segment(profile, "配置名")?;
+    Ok(match (root.is_empty(), prof.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => root,
+        (true, false) => prof,
+        (false, false) => format!("{}/{}", root, prof),
+    })
+}
+
+async fn read_s3_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err("S3 响应内容超出安全大小限制".into());
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取 S3 响应内容失败: {}", e.without_url()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("S3 响应内容超出安全大小限制".into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
 pub fn normalize_prefix(root_dir: &str, profile: &str) -> String {
     let root = root_dir.trim().trim_matches('/');
     let prof = profile.trim().trim_matches('/');
@@ -291,10 +384,17 @@ fn resolve_target_endpoint(cfg: &ResolvedS3Config) -> Result<TargetEndpoint, Str
     };
     let parsed = Url::parse(with_scheme.trim_end_matches('/'))
         .map_err(|e| format!("Endpoint 格式无效: {}", e))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Endpoint 不允许包含凭据".into());
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| "Endpoint 缺少主机名".to_string())?;
     let host_lower = host.to_ascii_lowercase();
+    let is_loopback = matches!(host_lower.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
+        return Err("S3 Endpoint 必须使用 https://（仅本地回环地址允许 http://）".into());
+    }
     let bucket_prefix = format!("{}.", bucket.to_ascii_lowercase());
 
     if let Some(rest) = host_lower.strip_prefix(&bucket_prefix) {

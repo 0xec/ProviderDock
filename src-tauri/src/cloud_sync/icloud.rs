@@ -1,8 +1,7 @@
 //! 基于系统 iCloud Drive 目录的原子文件同步后端（macOS 自动为服务目录应用应用图标徽章）。
 
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
@@ -63,8 +62,43 @@ pub fn validate_profile_name(profile: &str) -> Result<String, String> {
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control())
     {
+        return Err(format!("非法的同步配置名: {}", profile));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err(format!("非法的同步配置名: {}", profile)),
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
         return Err(format!("非法的同步配置名: {}", profile));
     }
     Ok(trimmed.to_string())
@@ -120,10 +154,28 @@ impl IcloudStorage {
         {
             let placeholder = self.profile_dir.join(format!(".{}.icloud", filename));
             if placeholder.exists() {
-                let _ = std::process::Command::new("/usr/bin/brctl")
+                if let Ok(mut child) = std::process::Command::new("/usr/bin/brctl")
                     .arg("download")
                     .arg(&placeholder)
-                    .output();
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    loop {
+                        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                            break;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err("调用 iCloud 下载命令超时，请稍后重试".into());
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
                 for _ in 0..25 {
                     if target.is_file() {
                         let bytes = fs::read(&target).map_err(|e| {
@@ -143,28 +195,8 @@ impl IcloudStorage {
     pub fn write_file_atomic(&self, filename: &str, data: &[u8]) -> Result<(), String> {
         self.ensure_dir()?;
         let target = self.profile_dir.join(filename);
-        let tmp = self
-            .profile_dir
-            .join(format!(".tmp-{}-{}", filename, uuid::Uuid::new_v4().simple()));
-
-        {
-            let mut f = fs::File::create(&tmp)
-                .map_err(|e| format!("创建 iCloud 临时文件失败 {}: {}", tmp.display(), e))?;
-            f.write_all(data)
-                .map_err(|e| format!("写入 iCloud 临时文件失败 {}: {}", tmp.display(), e))?;
-            let _ = f.sync_all();
-        }
-
-        #[cfg(windows)]
-        if target.exists() {
-            let _ = fs::remove_file(&target);
-        }
-
-        if let Err(e) = fs::rename(&tmp, &target) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("写入 iCloud 文件失败 {}: {}", target.display(), e));
-        }
-        Ok(())
+        crate::util::write_atomic(&target, data)
+            .map_err(|e| format!("写入 iCloud 文件失败 {}: {}", target.display(), e))
     }
 }
 

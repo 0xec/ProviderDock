@@ -52,7 +52,12 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
     let _sync_guard = SyncingGuard::acquire(app);
     let backend = StorageBackend::from_config(&cfg)?;
     let device_id = ensure_device_id(app);
-    let (payload, content_sha) = export_local_payload(app, &device_id)?;
+    let export_app = app.clone();
+    let export_dev = device_id.clone();
+    let (payload, content_sha) =
+        tokio::task::spawn_blocking(move || export_local_payload(&export_app, &export_dev))
+            .await
+            .map_err(|e| format!("导出任务异常: {}", e))??;
 
     let mut status = load_status(app);
     if skip_if_unchanged
@@ -60,6 +65,35 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
         && status.last_synced_content_sha == content_sha
     {
         return Ok("✓ 本地配置与上次同步一致，无需重复上传".into());
+    }
+
+    // For automatic background uploads, check remote meta first so a newly linked
+    // device or a device behind remote never silently overwrites newer cloud data.
+    if skip_if_unchanged {
+        match backend.read_file(META_FILENAME).await {
+            Ok(Some(remote_meta_bytes)) => {
+                if let Ok(remote_meta) = serde_json::from_slice::<CloudSyncMeta>(&remote_meta_bytes)
+                {
+                    let unlinked = status.last_synced_content_sha.is_empty();
+                    let remote_changed_by_other = !unlinked
+                        && remote_meta.content_sha256 != status.last_synced_content_sha
+                        && remote_meta.device_id != device_id;
+                    if unlinked || remote_changed_by_other {
+                        let msg = "检测到云端已有其他备份，已跳过自动上传以防覆盖；请手动点击「从云端下载」或「上传到云端」".to_string();
+                        status.last_error = msg.clone();
+                        save_status(app, &status);
+                        return Err(msg);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let msg = format!("自动上传前检查云端清单失败，已跳过上传: {}", e);
+                status.last_error = msg.clone();
+                save_status(app, &status);
+                return Err(msg);
+            }
+        }
     }
 
     let passphrase = match decrypted_passphrase(&cfg) {
@@ -70,7 +104,14 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
             return Err(e);
         }
     };
-    let backup_bytes = match crypto::encode_envelope(&payload, passphrase.as_deref()) {
+    let is_encrypted = passphrase.is_some();
+    let payload_for_encode = payload.clone();
+    let backup_bytes = match tokio::task::spawn_blocking(move || {
+        crypto::encode_envelope(&payload_for_encode, passphrase.as_deref())
+    })
+    .await
+    .map_err(|e| format!("编码任务异常: {}", e))?
+    {
         Ok(b) => b,
         Err(e) => {
             status.last_error = e.clone();
@@ -86,7 +127,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
         device_id,
         updated_at_ms: payload.exported_at_ms,
         content_sha256: content_sha.clone(),
-        encrypted: passphrase.is_some(),
+        encrypted: is_encrypted,
         counts: CloudSyncPayloadCounts {
             subscriptions: payload.subscriptions.len(),
             agent_plans: payload.agent_plans.len(),
@@ -171,17 +212,50 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             save_status(app, &status);
             return Ok(DownloadOutcome::NoRemoteBackup);
         };
-        let local_device_id = ensure_device_id(app);
         let same_sha = !status.last_synced_content_sha.is_empty()
             && m.content_sha256 == status.last_synced_content_sha;
-        let same_device_not_newer = !m.device_id.is_empty()
-            && m.device_id == local_device_id
-            && status.last_remote_updated_at_ms > 0
+        let not_newer = status.last_remote_updated_at_ms > 0
             && m.updated_at_ms <= status.last_remote_updated_at_ms;
-        if same_sha || same_device_not_newer {
+        if same_sha || not_newer {
             status.last_error.clear();
             save_status(app, &status);
             return Ok(DownloadOutcome::UpToDate);
+        }
+        // Avoid silently clobbering unsynced local edits on automatic pull.
+        if !status.last_synced_content_sha.is_empty() {
+            let check_app = app.clone();
+            let local_dev = ensure_device_id(app);
+            if let Ok(Ok((_, local_sha))) = tokio::task::spawn_blocking(move || {
+                export_local_payload(&check_app, &local_dev)
+            })
+            .await
+            {
+                if local_sha != status.last_synced_content_sha {
+                    let msg = "本地存在未同步修改且云端有更新，已跳过自动拉取；请手动下载或上传以确认覆盖".to_string();
+                    status.last_error = msg.clone();
+                    save_status(app, &status);
+                    return Err(msg);
+                }
+            }
+        }
+    }
+
+    let passphrase = match decrypted_passphrase(&cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            status.last_error = e.clone();
+            save_status(app, &status);
+            return Err(e);
+        }
+    };
+
+    if let Some(ref m) = meta {
+        if passphrase.is_some() && !m.encrypted {
+            let err =
+                "云端清单标记为明文备份，但本地已配置「云数据加密密钥」，已拒绝降级下载".to_string();
+            status.last_error = err.clone();
+            save_status(app, &status);
+            return Err(err);
         }
     }
 
@@ -206,7 +280,12 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         }
     };
 
-    let passphrase = match decrypted_passphrase(&cfg) {
+    let payload: CloudSyncPayload = match tokio::task::spawn_blocking(move || {
+        crypto::decode_envelope(&backup_bytes, passphrase.as_deref())
+    })
+    .await
+    .map_err(|e| format!("解码任务异常: {}", e))?
+    {
         Ok(p) => p,
         Err(e) => {
             status.last_error = e.clone();
@@ -214,26 +293,29 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             return Err(e);
         }
     };
-    let payload: CloudSyncPayload =
-        match crypto::decode_envelope(&backup_bytes, passphrase.as_deref()) {
-            Ok(p) => p,
-            Err(e) => {
-                status.last_error = e.clone();
-                save_status(app, &status);
-                return Err(e);
-            }
-        };
 
-    let content_sha = meta
-        .as_ref()
-        .map(|m| m.content_sha256.clone())
-        .unwrap_or_else(|| compute_payload_content_sha256(&payload));
+    let computed_sha = compute_payload_content_sha256(&payload);
+    if let Some(ref m) = meta {
+        if !m.content_sha256.is_empty() && m.content_sha256 != computed_sha {
+            let err = "云端备份内容校验哈希与 meta.json 不一致，已中止应用".to_string();
+            status.last_error = err.clone();
+            save_status(app, &status);
+            return Err(err);
+        }
+    }
     let remote_ts = meta
         .as_ref()
         .map(|m| m.updated_at_ms)
         .unwrap_or(payload.exported_at_ms);
 
-    let warnings = match apply_remote_payload(app, &payload) {
+    let apply_app = app.clone();
+    let payload_for_apply = payload;
+    let warnings = match tokio::task::spawn_blocking(move || {
+        apply_remote_payload(&apply_app, &payload_for_apply)
+    })
+    .await
+    .map_err(|e| format!("应用任务异常: {}", e))?
+    {
         Ok(w) => w,
         Err(e) => {
             status.last_error = e.clone();
@@ -246,7 +328,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     status.last_check_at = status.last_sync_at.clone();
     status.last_direction = "download".to_string();
     status.last_error.clear();
-    status.last_synced_content_sha = content_sha;
+    status.last_synced_content_sha = computed_sha;
     status.last_remote_updated_at_ms = remote_ts;
     save_status(app, &status);
 

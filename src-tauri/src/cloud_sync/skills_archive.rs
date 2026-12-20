@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 const MAX_SINGLE_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_RAW_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ARCHIVE_JSON_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_ARCHIVE_FILES: usize = 2_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -199,7 +200,9 @@ pub fn pack_central_skills(central_dir: &Path) -> Result<String, String> {
     Ok(STANDARD.encode(compressed))
 }
 
-fn remove_agent_links_for_skill(skill_id: &str, central_skill_dir: &Path) {
+fn remove_agent_links_for_skill(skill_id: &str, central_dir: &Path) {
+    let central_skill_dir = central_dir.join(skill_id);
+    let canon_central = fs::canonicalize(central_dir).ok();
     for ag in crate::agents::builtin_agents() {
         if ag.skills_dir.is_empty() {
             continue;
@@ -217,11 +220,21 @@ fn remove_agent_links_for_skill(skill_id: &str, central_skill_dir: &Path) {
                     } else {
                         raw
                     };
-                    resolved == central_skill_dir
-                        || matches!(
-                            (fs::canonicalize(&resolved), fs::canonicalize(central_skill_dir)),
-                            (Ok(a), Ok(b)) if a == b
-                        )
+                    if resolved == central_skill_dir {
+                        return true;
+                    }
+                    if let Some(ref cc) = canon_central {
+                        if let (Some(parent), Some(fname)) =
+                            (resolved.parent(), resolved.file_name())
+                        {
+                            if fname == std::ffi::OsStr::new(skill_id) {
+                                if let Ok(cp) = fs::canonicalize(parent) {
+                                    return cp == *cc;
+                                }
+                            }
+                        }
+                    }
+                    false
                 })
                 .unwrap_or(false);
             if target_matches {
@@ -265,6 +278,12 @@ impl SkillsRestoreTx {
         let _ = fs::remove_dir_all(&self.prev_root);
         let mut warnings = Vec::new();
         if sync_agent_links {
+            // 清理已移除技能的 Agent 符号链接（DB 提交完成后再执行，避免回滚时链接丢失）
+            for old_id in &self.moved_old_ids {
+                if !expected_ids.contains(old_id) {
+                    remove_agent_links_for_skill(old_id, &self.central_dir);
+                }
+            }
             let registry = crate::agents::registry();
             for row in skill_rows {
                 let Some(skill_id) = row.get("id").and_then(|v| v.as_str()) else {
@@ -304,7 +323,6 @@ pub(super) fn apply_central_skills_tx(
     central_dir: &Path,
     archive_b64: &str,
     skill_rows: &[Value],
-    sync_agent_links: bool,
 ) -> Result<(SkillsRestoreTx, HashSet<String>), String> {
     for row in skill_rows {
         let raw_id = row.get("id").and_then(|v| v.as_str()).unwrap_or_default();
@@ -327,6 +345,13 @@ pub(super) fn apply_central_skills_tx(
         serde_json::from_slice(&json_bytes)
             .map_err(|e| format!("解析 Skills 归档内容失败: {}", e))?
     };
+
+    if archive.files.len() > MAX_ARCHIVE_FILES {
+        return Err(format!(
+            "Skills 归档文件数量超过安全限制 ({})",
+            MAX_ARCHIVE_FILES
+        ));
+    }
 
     let mut expected_ids = HashSet::new();
     let mut decoded_files: Vec<(String, String, bool, Vec<u8>)> =
@@ -383,7 +408,7 @@ pub(super) fn apply_central_skills_tx(
                 use std::os::unix::fs::PermissionsExt;
                 if let Ok(meta) = fs::metadata(&dst) {
                     let mut perms = meta.permissions();
-                    perms.set_mode(perms.mode() | 0o111);
+                    perms.set_mode(perms.mode() | 0o100);
                     let _ = fs::set_permissions(&dst, perms);
                 }
             }
@@ -413,16 +438,21 @@ pub(super) fn apply_central_skills_tx(
             if name.starts_with('.') {
                 continue;
             }
-            let p = entry.path();
-            if p.is_dir() {
-                let bak = tx.prev_root.join(&name);
-                if let Err(e) = fs::rename(&p, &bak) {
-                    tx.rollback();
-                    let _ = fs::remove_dir_all(&stage_root);
-                    return Err(format!("暂存旧 Skill 目录失败 {}: {}", p.display(), e));
-                }
-                tx.moved_old_ids.push(name);
+            let ft = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
             }
+            let p = entry.path();
+            let bak = tx.prev_root.join(&name);
+            if let Err(e) = fs::rename(&p, &bak) {
+                tx.rollback();
+                let _ = fs::remove_dir_all(&stage_root);
+                return Err(format!("暂存旧 Skill 目录失败 {}: {}", p.display(), e));
+            }
+            tx.moved_old_ids.push(name);
         }
     }
 
@@ -438,15 +468,6 @@ pub(super) fn apply_central_skills_tx(
     }
     let _ = fs::remove_dir_all(&stage_root);
 
-    // 清理已移除技能的 Agent 符号链接（此时新目录已就绪）
-    if sync_agent_links {
-        for old_id in &tx.moved_old_ids {
-            if !expected_ids.contains(old_id) {
-                remove_agent_links_for_skill(old_id, &central_dir.join(old_id));
-            }
-        }
-    }
-
     Ok((tx, expected_ids))
 }
 
@@ -460,7 +481,7 @@ pub fn restore_central_skills(
     sync_agent_links: bool,
 ) -> Result<Vec<String>, String> {
     let (tx, expected_ids) =
-        apply_central_skills_tx(central_dir, archive_b64, skill_rows, sync_agent_links)?;
+        apply_central_skills_tx(central_dir, archive_b64, skill_rows)?;
     Ok(tx.commit(skill_rows, &expected_ids, sync_agent_links))
 }
 

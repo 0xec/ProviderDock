@@ -61,7 +61,7 @@ fn resolve_candidate_config(
     let profile = cloud_sync::icloud::validate_profile_name(&input.profile)?;
 
     let secret_access_key_enc = if !input.s3.secret_access_key.trim().is_empty() {
-        crate::crypto::encrypt(input.s3.secret_access_key.trim())
+        crate::crypto::encrypt_checked(input.s3.secret_access_key.trim())?
     } else {
         existing.s3.secret_access_key_enc.clone()
     };
@@ -69,7 +69,7 @@ fn resolve_candidate_config(
     let encryption_key_enc = if input.clear_encryption_key {
         String::new()
     } else if !input.encryption_key.trim().is_empty() {
-        crate::crypto::encrypt(input.encryption_key.trim())
+        crate::crypto::encrypt_checked(input.encryption_key.trim())?
     } else {
         existing.encryption_key_enc.clone()
     };
@@ -187,7 +187,9 @@ pub fn save_cloud_sync_config(app: &AppState, input: CloudSyncConfigInput) -> Re
     app.cloud_sync.notify_config_changed();
     app.emit_cloud_sync_updated();
 
-    if candidate.enabled && candidate.auto_sync {
+    // Never auto-upload immediately after binding a new sync target/crypto config;
+    // the user should explicitly pull or push first to avoid wiping an existing remote backup.
+    if !target_or_crypto_changed && candidate.enabled && candidate.auto_sync {
         app.notify_sync_dirty();
     }
 

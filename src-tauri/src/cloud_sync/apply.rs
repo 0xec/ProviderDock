@@ -6,7 +6,6 @@ use super::payload::{export_local_payload_with_dirs, CloudSyncPayload};
 use super::plugins::apply_provider_plugins_tx;
 use super::skills_archive;
 use crate::state::AppState;
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,22 +17,12 @@ impl Drop for ApplyingRemoteGuard<'_> {
 }
 
 fn write_rollback_backup(rollback_path: &Path, payload: &CloudSyncPayload) -> Result<(), String> {
-    if let Some(parent) = rollback_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建本地回滚备份目录失败: {}", e))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(payload).map_err(|e| format!("序列化本地回滚备份失败: {}", e))?;
-    let tmp =
-        rollback_path.with_file_name(format!(".rollback-{}.tmp", uuid::Uuid::new_v4().simple()));
-    fs::write(&tmp, bytes).map_err(|e| format!("写入本地回滚临时文件失败: {}", e))?;
-    #[cfg(windows)]
-    if rollback_path.exists() {
-        let _ = fs::remove_file(rollback_path);
-    }
-    if let Err(e) = fs::rename(&tmp, rollback_path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("保存本地回滚备份失败: {}", e));
-    }
+    let json_text = serde_json::to_string_pretty(payload)
+        .map_err(|e| format!("序列化本地回滚备份失败: {}", e))?;
+    let encrypted = crate::crypto::encrypt_checked(&json_text)
+        .map_err(|e| format!("加密本地回滚备份失败: {}", e))?;
+    crate::util::write_atomic_private(rollback_path, encrypted.as_bytes())
+        .map_err(|e| format!("保存本地回滚备份失败: {}", e))?;
     Ok(())
 }
 
@@ -94,7 +83,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
         central_skills_dir,
         &payload.skills_archive_gzip_base64,
         &payload.skills,
-        sync_external_configs,
     )?;
     let plugins_tx = match apply_provider_plugins_tx(provider_plugins_dir, &payload.provider_plugins) {
         Ok(tx) => tx,

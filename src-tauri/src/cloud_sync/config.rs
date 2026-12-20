@@ -207,7 +207,12 @@ pub(super) fn decrypted_passphrase(cfg: &CloudSyncConfig) -> Result<Option<Strin
     if cfg.encryption_key_enc.trim().is_empty() {
         return Ok(None);
     }
-    let dec = crate::crypto::decrypt(&cfg.encryption_key_enc);
+    let dec = crate::crypto::decrypt_checked(&cfg.encryption_key_enc).map_err(|e| {
+        format!(
+            "云同步加密口令解密失败（{}），已中止同步以防明文泄露，请重新输入并保存加密口令",
+            e
+        )
+    })?;
     if dec.trim().is_empty() {
         Err("云同步加密口令解密失败，已中止同步以防明文泄露，请重新输入并保存加密口令".into())
     } else {
