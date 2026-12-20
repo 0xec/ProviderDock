@@ -5,17 +5,30 @@
 //! its cache without any agent context.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `real` atomically: write to a unique temp file in the same
-/// directory, then rename over the target. On Windows (where rename fails when
-/// the destination exists) fall back to a move-old-aside rename chain.
-pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Create `dir` (and parents) and tighten permissions to `0o700` on Unix.
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     if let Some(parent) = real.parent() {
-        fs::create_dir_all(parent)?;
+        if private {
+            ensure_private_dir(parent)?;
+        } else {
+            fs::create_dir_all(parent)?;
+        }
     }
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = real
@@ -28,10 +41,36 @@ pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         seq
     ));
-    fs::write(&tmp, bytes)?;
+
+    let write_res: std::io::Result<()> = (|| {
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            if private {
+                opts.mode(0o600);
+            }
+            opts.open(&tmp)?
+        };
+        #[cfg(not(unix))]
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
     match fs::rename(&tmp, real) {
         Ok(()) => Ok(()),
-        Err(_) => {
+        Err(first_err) => {
             // On Windows, rename fails if destination already exists; swap via backup file.
             let bak = real.with_file_name(format!(
                 ".{}.{}.{}.swap",
@@ -39,7 +78,7 @@ pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
                 std::process::id(),
                 seq
             ));
-            let moved_old = real.exists() && fs::rename(real, &bak).is_ok();
+            let moved_old = real.symlink_metadata().is_ok() && fs::rename(real, &bak).is_ok();
             match fs::rename(&tmp, real) {
                 Ok(()) => {
                     if moved_old {
@@ -51,13 +90,25 @@ pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
                     if moved_old {
                         let _ = fs::rename(&bak, real);
                     }
-                    let res = fs::write(real, bytes);
                     let _ = fs::remove_file(&tmp);
-                    res.map_err(|_| e)
+                    Err(if moved_old { e } else { first_err })
                 }
             }
         }
     }
+}
+
+/// Write `bytes` to `real` atomically: write to a unique temp file in the same
+/// directory, `sync_all`, then rename over the target. Never falls back to
+/// non-atomic in-place writes.
+pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_inner(real, bytes, false)
+}
+
+/// Write `bytes` to `real` atomically with owner-only permissions (`0o600`) on
+/// Unix applied at temp-file creation time (no world-readable TOCTOU window).
+pub fn write_atomic_private(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_inner(real, bytes, true)
 }
 
 #[cfg(test)]

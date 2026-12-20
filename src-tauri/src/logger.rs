@@ -37,17 +37,31 @@ fn rotate_if_needed(path: &PathBuf) {
 
 pub fn log(category: &str, level: &str, msg: &str) {
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = fs::create_dir_all(logs_dir());
+    let _ = crate::util::ensure_private_dir(&logs_dir());
+    let sanitized = redact_secrets(msg)
+        .replace('\r', "\\r")
+        .replace('\n', "\\n");
     let line = format!(
         "{} [{}] [{}] [0x0] {}\n",
         timestamp(),
         level,
         category,
-        redact_secrets(msg)
+        sanitized
     );
     let path = log_file_path();
     rotate_if_needed(&path);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+    };
+    #[cfg(not(unix))]
+    let opened = OpenOptions::new().create(true).append(true).open(&path);
+    if let Ok(mut f) = opened {
         let _ = f.write_all(line.as_bytes());
     }
     #[cfg(debug_assertions)]
@@ -95,10 +109,56 @@ fn redact_prefix_ci(text: &str, prefix: &str, replacement: &str) -> String {
     out
 }
 
+fn redact_url_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find("://") {
+        let after_scheme = pos + rel + 3;
+        out.push_str(&text[pos..after_scheme]);
+        let rest = &text[after_scheme..];
+        let end = rest.find(['/', '?', '#', ' ', '"', '\'']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if let Some(at) = authority.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&authority[at + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        pos = after_scheme + end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 fn redact_secrets(text: &str) -> String {
-    let s = redact_prefix_ci(text, "Bearer ", "Bearer ***");
-    let s = redact_prefix_ci(&s, "sk-", "sk-***");
-    let s = redact_prefix_ci(&s, "api_key=", "api_key=***");
-    let s = redact_prefix_ci(&s, "apikey=", "apikey=***");
-    redact_prefix_ci(&s, "key=", "key=***")
+    let mut s = redact_url_userinfo(text);
+    for (prefix, repl) in [
+        ("Bearer ", "Bearer ***"),
+        ("Basic ", "Basic ***"),
+        ("sk-", "sk-***"),
+        ("AIza", "AIza***"),
+        ("ghp_", "ghp_***"),
+        ("gho_", "gho_***"),
+        ("github_pat_", "github_pat_***"),
+        ("AKIA", "AKIA***"),
+        ("ASIA", "ASIA***"),
+        ("x-api-key:", "x-api-key:***"),
+        ("x-goog-api-key:", "x-goog-api-key:***"),
+        ("authorization:", "authorization:***"),
+        ("Credential=", "Credential=***"),
+        ("Signature=", "Signature=***"),
+        ("api_key=", "api_key=***"),
+        ("apikey=", "apikey=***"),
+        ("access_token=", "access_token=***"),
+        ("token=", "token=***"),
+        ("secret=", "secret=***"),
+        ("key=", "key=***"),
+        ("\"apiKey\":\"", "\"apiKey\":\"***"),
+        ("\"apiKey\": \"", "\"apiKey\": \"***"),
+        ("\"secretAccessKey\":\"", "\"secretAccessKey\":\"***"),
+        ("\"secretAccessKey\": \"", "\"secretAccessKey\": \"***"),
+    ] {
+        s = redact_prefix_ci(&s, prefix, repl);
+    }
+    s
 }

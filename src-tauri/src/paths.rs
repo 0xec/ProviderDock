@@ -4,7 +4,8 @@ pub const APP_DIR_NAME: &str = ".providerdock";
 
 pub fn app_dir() -> PathBuf {
     home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+        .or_else(dirs::data_local_dir)
+        .unwrap_or_else(std::env::temp_dir)
         .join(APP_DIR_NAME)
 }
 

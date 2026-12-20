@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 const USAGE_LOG_SELECT_COLS: &str =
     "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms, session_id, effort, request_body";
+const MAX_USAGE_LOG_ROWS: i64 = 50_000;
 
 /// Usage stats only count traffic proxied by this app; direct-connect clients
 /// never reach the gateway and rows from the removed local-log importer are
@@ -88,6 +89,7 @@ impl Db {
 
     pub fn load_usage_logs_filtered(
         &self,
+        agent_names: &[String],
         cutoff_date: Option<&str>,
         today_str: &str,
         limit: i64,
@@ -99,6 +101,13 @@ impl Db {
             clauses.push("COALESCE(NULLIF(date, ''), ?) >= ?".to_string());
             bind_vals.push(today_str.to_string());
             bind_vals.push(cutoff.to_string());
+        }
+        if !agent_names.is_empty() {
+            let placeholders = vec!["?"; agent_names.len()].join(", ");
+            clauses.push(format!("LOWER(COALESCE(agent, '')) IN ({})", placeholders));
+            for name in agent_names {
+                bind_vals.push(name.to_lowercase());
+            }
         }
         clauses.push(GATEWAY_ONLY_CLAUSE.to_string());
 
@@ -177,7 +186,16 @@ impl Db {
                 e["requestBody"].as_str().unwrap_or_default(),
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        if id % 100 == 0 {
+            let _ = self.conn.execute(
+                "DELETE FROM usage_logs WHERE id IN (
+                    SELECT id FROM usage_logs ORDER BY ts_ms DESC, id DESC LIMIT -1 OFFSET ?1
+                )",
+                params![MAX_USAGE_LOG_ROWS],
+            );
+        }
+        Ok(id)
     }
 
     pub fn clear_usage_logs(&self) -> rusqlite::Result<()> {

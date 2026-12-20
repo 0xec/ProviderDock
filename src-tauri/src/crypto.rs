@@ -1,91 +1,87 @@
 use crate::paths::app_dir;
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::sync::OnceLock;
+use std::io::Write;
+use std::sync::Mutex;
 
-static MASTER_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+static MASTER_KEY_CACHE: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
-fn write_master_key_atomic(key_path: &std::path::Path, hex: &str) -> std::io::Result<()> {
-    let tmp_path = key_path.with_file_name(format!(".master.key.{}.tmp", std::process::id()));
+fn create_master_key_exclusive(key_path: &std::path::Path, hex: &str) -> std::io::Result<()> {
     #[cfg(unix)]
-    {
-        use std::io::Write;
+    let mut f = {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .create(true)
+        fs::OpenOptions::new()
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .mode(0o600)
-            .open(&tmp_path)?;
-        f.write_all(hex.as_bytes())?;
-        f.sync_all()?;
-    }
+            .open(key_path)?
+    };
     #[cfg(not(unix))]
-    {
-        fs::write(&tmp_path, hex.as_bytes())?;
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(key_path)?;
+    if let Err(e) = f.write_all(hex.as_bytes()).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(key_path);
+        return Err(e);
     }
-    match fs::rename(&tmp_path, key_path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
-        }
-    }
+    Ok(())
 }
 
-fn master_key() -> [u8; 32] {
-    *MASTER_KEY.get_or_init(|| {
-        let dir = app_dir();
-        let _ = fs::create_dir_all(&dir);
-        let key_path = dir.join(".master.key");
-        if key_path.exists() {
-            match fs::read_to_string(&key_path) {
-                Ok(raw) => {
-                    let raw = raw.trim();
-                    if let Some(bytes) = decode_hex(raw) {
-                        if bytes.len() == 32 {
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = fs::set_permissions(
-                                    &key_path,
-                                    fs::Permissions::from_mode(0o600),
-                                );
-                            }
-                            let mut out = [0u8; 32];
-                            out.copy_from_slice(&bytes);
-                            return out;
-                        }
-                    }
-                    crate::logger::warn(
-                        "providerdock.crypto",
-                        "检测到 .master.key 文件内容损坏，拒绝覆盖原文件以保护已存密钥",
-                    );
-                }
-                Err(e) => {
-                    crate::logger::warn(
-                        "providerdock.crypto",
-                        &format!("读取 .master.key 失败（拒绝覆盖原文件）: {}", e),
-                    );
-                }
+fn read_existing_master_key(key_path: &std::path::Path) -> Result<[u8; 32], String> {
+    let raw = fs::read_to_string(key_path)
+        .map_err(|e| format!("读取 .master.key 失败（拒绝覆盖原文件）: {}", e))?;
+    let trimmed = raw.trim();
+    let bytes = decode_hex(trimmed)
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| "检测到 .master.key 文件内容损坏，拒绝覆盖原文件以保护已存密钥".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+/// Load or atomically initialize the local master key.
+/// Never falls back to an ephemeral key on I/O or corruption errors.
+pub fn master_key() -> Result<[u8; 32], String> {
+    let mut guard = MASTER_KEY_CACHE
+        .lock()
+        .map_err(|_| "主密钥锁异常".to_string())?;
+    if let Some(cached) = *guard {
+        return Ok(cached);
+    }
+
+    let dir = app_dir();
+    crate::util::ensure_private_dir(&dir)
+        .map_err(|e| format!("创建主密钥目录失败: {}", e))?;
+    let key_path = dir.join(".master.key");
+
+    let key = if key_path.exists() {
+        read_existing_master_key(&key_path)?
+    } else {
+        let mut generated = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut generated);
+        match create_master_key_exclusive(&key_path, &to_hex(&generated)) {
+            Ok(()) => generated,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another process created `.master.key` concurrently; load theirs.
+                read_existing_master_key(&key_path)?
             }
-            // Never overwrite an existing .master.key on transient I/O or corruption errors.
-            let mut ephemeral = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut ephemeral);
-            return ephemeral;
+            Err(e) => return Err(format!("写入 .master.key 失败: {}", e)),
         }
-        let mut key = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut key);
-        if let Err(e) = write_master_key_atomic(&key_path, &to_hex(&key)) {
-            crate::logger::warn(
-                "providerdock.crypto",
-                &format!("写入 .master.key 失败: {}", e),
-            );
-        }
-        key
-    })
+    };
+
+    *guard = Some(key);
+    Ok(key)
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -108,7 +104,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn keystream_xor(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
+fn keystream_xor_v1(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut counter: u64 = 0;
     while out.len() < data.len() {
@@ -124,42 +120,111 @@ fn keystream_xor(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
     data.iter().zip(out.iter()).map(|(a, b)| a ^ b).collect()
 }
 
-pub fn encrypt(plaintext: &str) -> String {
+/// Authenticated encryption using AES-256-GCM (`enc:v2:<nonce_hex>:<b64>`).
+pub fn encrypt_checked(plaintext: &str) -> Result<String, String> {
     if plaintext.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    let key = master_key();
-    let mut nonce = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let cipher = keystream_xor(&key, &nonce, plaintext.as_bytes());
-    format!("enc:v1:{}:{}", to_hex(&nonce), STANDARD.encode(cipher))
+    let key = master_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| format!("初始化本地加密器失败: {}", e))?;
+    let mut nonce_bytes = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .map_err(|e| format!("本地加密失败: {}", e))?;
+    Ok(format!("enc:v2:{}:{}", to_hex(&nonce_bytes), STANDARD.encode(ct)))
+}
+
+/// Decrypt `enc:v2:` (AES-256-GCM) or legacy `enc:v1:` ciphertexts.
+pub fn decrypt_checked(ciphertext: &str) -> Result<String, String> {
+    if ciphertext.is_empty() {
+        return Ok(String::new());
+    }
+    if let Some(rest) = ciphertext.strip_prefix("enc:v2:") {
+        let (nonce_hex, b64) = rest
+            .split_once(':')
+            .ok_or_else(|| "本地密文格式无效".to_string())?;
+        let nonce_bytes = decode_hex(nonce_hex)
+            .filter(|b| b.len() == 12)
+            .ok_or_else(|| "本地密文 nonce 无效".to_string())?;
+        let ct = STANDARD
+            .decode(b64)
+            .map_err(|_| "本地密文 Base64 解码失败".to_string())?;
+        let key = master_key()?;
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|e| format!("初始化本地解密器失败: {}", e))?;
+        let plain = cipher
+            .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_slice())
+            .map_err(|_| "本地密文校验失败或密钥不匹配".to_string())?;
+        return String::from_utf8(plain).map_err(|_| "本地解密结果非有效 UTF-8".to_string());
+    }
+    if let Some(rest) = ciphertext.strip_prefix("enc:v1:") {
+        let (nonce_hex, b64) = rest
+            .split_once(':')
+            .ok_or_else(|| "旧版密文格式无效".to_string())?;
+        let nonce_bytes = decode_hex(nonce_hex)
+            .filter(|b| b.len() == 16)
+            .ok_or_else(|| "旧版密文 nonce 无效".to_string())?;
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&nonce_bytes);
+        let cipher = STANDARD
+            .decode(b64)
+            .map_err(|_| "旧版密文 Base64 解码失败".to_string())?;
+        let key = master_key()?;
+        let plain = keystream_xor_v1(&key, &nonce, &cipher);
+        return String::from_utf8(plain).map_err(|_| "旧版解密结果非有效 UTF-8".to_string());
+    }
+    Ok(ciphertext.to_string())
+}
+
+pub fn encrypt(plaintext: &str) -> String {
+    match encrypt_checked(plaintext) {
+        Ok(c) => c,
+        Err(e) => {
+            crate::logger::warn("providerdock.crypto", &e);
+            String::new()
+        }
+    }
 }
 
 pub fn decrypt(ciphertext: &str) -> String {
-    if ciphertext.is_empty() {
-        return String::new();
+    match decrypt_checked(ciphertext) {
+        Ok(p) => p,
+        Err(e) => {
+            crate::logger::warn("providerdock.crypto", &e);
+            String::new()
+        }
     }
-    if !ciphertext.starts_with("enc:v1:") {
-        return ciphertext.to_string();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_roundtrip_and_tamper_detection() {
+        let secret = "sk-test-aead-secret-12345";
+        let enc = encrypt_checked(secret).unwrap();
+        assert!(enc.starts_with("enc:v2:"));
+        assert_eq!(decrypt_checked(&enc).unwrap(), secret);
+
+        // Tamper with ciphertext byte
+        let mut parts: Vec<String> = enc.split(':').map(String::from).collect();
+        let mut raw = STANDARD.decode(&parts[3]).unwrap();
+        raw[0] ^= 0xFF;
+        parts[3] = STANDARD.encode(raw);
+        let tampered = parts.join(":");
+        assert!(decrypt_checked(&tampered).is_err());
     }
-    let parts: Vec<&str> = ciphertext.split(':').collect();
-    if parts.len() != 4 {
-        return String::new();
+
+    #[test]
+    fn decrypts_legacy_v1_ciphertext() {
+        let key = master_key().unwrap();
+        let nonce = [7u8; 16];
+        let pt = "legacy-secret-value";
+        let ct = keystream_xor_v1(&key, &nonce, pt.as_bytes());
+        let legacy = format!("enc:v1:{}:{}", to_hex(&nonce), STANDARD.encode(ct));
+        assert_eq!(decrypt_checked(&legacy).unwrap(), pt);
     }
-    let nonce_bytes = match decode_hex(parts[2]) {
-        Some(b) => b,
-        None => return String::new(),
-    };
-    if nonce_bytes.len() != 16 {
-        return String::new();
-    }
-    let mut nonce = [0u8; 16];
-    nonce.copy_from_slice(&nonce_bytes);
-    let cipher = match STANDARD.decode(parts[3]) {
-        Ok(c) => c,
-        Err(_) => return String::new(),
-    };
-    let key = master_key();
-    let plain = keystream_xor(&key, &nonce, &cipher);
-    String::from_utf8(plain).unwrap_or_default()
 }

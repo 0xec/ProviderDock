@@ -40,7 +40,13 @@ impl Db {
                 protocol: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 endpoint: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 quota_endpoint: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                api_key: crypto::decrypt(&row.get::<_, Option<String>>(6)?.unwrap_or_default()),
+                api_key: match crypto::decrypt_checked(&row.get::<_, Option<String>>(6)?.unwrap_or_default()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        crate::logger::warn("providerdock.db", &format!("解密订阅 API Key 失败: {}", e));
+                        String::new()
+                    }
+                },
                 team_id: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                 project_id: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
                 quota_mode: QuotaMode::from_int(quota_mode),
@@ -90,6 +96,10 @@ impl Db {
             .as_ref()
             .and_then(|snap| serde_json::to_string(snap).ok())
             .unwrap_or_default();
+        let api_key_enc = crypto::encrypt_checked(&s.api_key).map_err(|e| {
+            crate::logger::warn("providerdock.db", &format!("加密订阅 API Key 失败: {}", e));
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
+        })?;
         self.conn.execute(
             "INSERT INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,
@@ -115,7 +125,7 @@ impl Db {
                 s.protocol,
                 s.endpoint,
                 s.quota_endpoint,
-                crypto::encrypt(&s.api_key),
+                api_key_enc,
                 s.team_id,
                 s.project_id,
                 s.quota_mode.as_int(),

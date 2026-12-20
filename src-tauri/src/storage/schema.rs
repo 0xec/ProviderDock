@@ -41,67 +41,33 @@ impl Db {
             );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
-        // Best-effort column additions for older DBs.
-        let _ = c.execute(
-            "ALTER TABLE subscriptions ADD COLUMN quota_endpoint TEXT",
-            [],
-        );
-        let _ = c.execute("ALTER TABLE subscriptions ADD COLUMN status_json TEXT", []);
-        let _ = c.execute(
-            "ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE mcp_servers ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE subscriptions ADD COLUMN last_quota_refresh_text TEXT",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE subscriptions ADD COLUMN show_in_floating INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE subscriptions ADD COLUMN quota_snapshot_json TEXT",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE subscriptions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN date TEXT", []);
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER", []);
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN error_body TEXT", []);
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN request_body TEXT", []);
-        let _ = c.execute(
-            "ALTER TABLE usage_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'gateway'",
-            [],
-        );
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN ext_id TEXT", []);
-        let _ = c.execute(
-            "ALTER TABLE usage_logs ADD COLUMN ts_ms INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN session_id TEXT", []);
-        let _ = c.execute("ALTER TABLE usage_logs ADD COLUMN effort TEXT", []);
-        let _ = c.execute(
-            "ALTER TABLE skills ADD COLUMN update_available INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE agent_plans ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE agent_plans ADD COLUMN lock_auxiliary_model INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = c.execute(
-            "ALTER TABLE agent_plans ADD COLUMN thinking_fallback_direction TEXT NOT NULL DEFAULT 'up'",
-            [],
-        );
+        // Column additions for older DBs.
+        let migrations: &[(&str, &str, &str)] = &[
+            ("subscriptions", "quota_endpoint", "TEXT"),
+            ("subscriptions", "status_json", "TEXT"),
+            ("mcp_servers", "headers_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("mcp_servers", "env_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("subscriptions", "last_quota_refresh_text", "TEXT"),
+            ("subscriptions", "show_in_floating", "INTEGER NOT NULL DEFAULT 1"),
+            ("subscriptions", "quota_snapshot_json", "TEXT"),
+            ("subscriptions", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
+            ("usage_logs", "date", "TEXT"),
+            ("usage_logs", "http_status", "INTEGER"),
+            ("usage_logs", "error_body", "TEXT"),
+            ("usage_logs", "request_body", "TEXT"),
+            ("usage_logs", "source", "TEXT NOT NULL DEFAULT 'gateway'"),
+            ("usage_logs", "ext_id", "TEXT"),
+            ("usage_logs", "ts_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("usage_logs", "session_id", "TEXT"),
+            ("usage_logs", "effort", "TEXT"),
+            ("skills", "update_available", "INTEGER NOT NULL DEFAULT 0"),
+            ("agent_plans", "env_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("agent_plans", "lock_auxiliary_model", "INTEGER NOT NULL DEFAULT 0"),
+            ("agent_plans", "thinking_fallback_direction", "TEXT NOT NULL DEFAULT 'up'"),
+        ];
+        for (table, column, col_def) in migrations {
+            ensure_column(c, table, column, col_def)?;
+        }
         c.execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_usage_logs_ext_id ON usage_logs(ext_id) WHERE ext_id IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_usage_logs_ts ON usage_logs(ts_ms DESC, id DESC);
@@ -143,4 +109,23 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn ensure_column(
+    conn: &rusqlite::Connection,
+    table: &str,
+    column: &str,
+    col_def: &str,
+) -> rusqlite::Result<()> {
+    let pragma = format!("PRAGMA table_info(\"{}\")", table);
+    let mut stmt = conn.prepare(&pragma)?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name.eq_ignore_ascii_case(column));
+    if !exists {
+        let alter = format!("ALTER TABLE \"{}\" ADD COLUMN \"{}\" {}", table, column, col_def);
+        conn.execute(&alter, [])?;
+    }
+    Ok(())
 }

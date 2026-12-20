@@ -24,10 +24,27 @@ impl Db {
     pub fn open() -> rusqlite::Result<Self> {
         let path = db_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = crate::util::ensure_private_dir(parent);
         }
         let conn = Connection::open(&path)?;
-        let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        if let Err(e) = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;") {
+            crate::logger::warn("providerdock.db", &format!("PRAGMA init failed: {}", e));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["-wal", "-shm"] {
+                let side = std::path::PathBuf::from(format!("{}{}", path.display(), suffix));
+                if side.exists() {
+                    let _ = std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         let db = Self { conn };
         db.init()?;
         Ok(db)
