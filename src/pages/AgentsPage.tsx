@@ -33,7 +33,6 @@ import { SIDEBAR_DARK_BG, isDarkMode } from "../theme";
 import { api, type Binding, type CurrentConfigView } from "../api";
 import { renderHighlightedText } from "../components/agents/highlight";
 import { AgentThinkingSection } from "../components/agents/AgentThinkingSection";
-import { AgentEnvSection } from "../components/agents/AgentEnvSection";
 import { AgentSidebarList } from "../components/agents/AgentSidebarList";
 import { SubRow } from "../components/agents/SubRow";
 
@@ -534,8 +533,6 @@ export default function AgentsPage({
                 </>
               )}
             </SurfaceCard>
-
-            {agent.id === "claude" && <AgentEnvSection agent={agent} />}
 
             <SurfaceCard
               title="从订阅池多选模型"
