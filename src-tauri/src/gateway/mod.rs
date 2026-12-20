@@ -6,8 +6,106 @@ pub mod router;
 
 use crate::modelsdev::ModelsDev;
 use crate::state::AppState;
+use rand::RngCore;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+static GATEWAY_TOKEN_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Load or atomically create `~/.providerdock/.gateway.token` (`0o600` on Unix).
+/// Returns `(token, was_newly_created)`.
+pub fn ensure_gateway_auth_token() -> (String, bool) {
+    let Ok(mut guard) = GATEWAY_TOKEN_CACHE.lock() else {
+        return (String::new(), false);
+    };
+    if let Some(ref cached) = *guard {
+        return (cached.0.clone(), false);
+    }
+    let dir = crate::paths::app_dir();
+    let _ = crate::util::ensure_private_dir(&dir);
+    let token_path = dir.join(".gateway.token");
+
+    if let Ok(raw) = std::fs::read_to_string(&token_path) {
+        let tok = raw.trim().to_string();
+        if tok.len() >= 32 {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+            }
+            *guard = Some((tok.clone(), false));
+            return (tok, false);
+        }
+    }
+
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let generated = hex_encode(&bytes);
+
+    let create_res: std::io::Result<()> = (|| {
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&token_path)?
+        };
+        #[cfg(not(unix))]
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&token_path)?;
+        f.write_all(generated.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    let (token, created) = match create_res {
+        Ok(()) => (generated, true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let tok = std::fs::read_to_string(&token_path)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| generated.clone());
+            (tok, false)
+        }
+        Err(_) => (generated, true),
+    };
+    *guard = Some((token.clone(), created));
+    (token, created)
+}
+
+/// Token embedded into generated agent configs for authenticating to the local gateway.
+pub fn agent_gateway_token() -> String {
+    #[cfg(test)]
+    {
+        "local-gateway-token".to_string()
+    }
+    #[cfg(not(test))]
+    {
+        ensure_gateway_auth_token().0
+    }
+}
+
+/// Constant-time byte equality check for bearer token verification.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 struct RunningServer {
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -18,21 +116,40 @@ pub struct Gateway {
     pub running: AtomicBool,
     pub port: AtomicU16,
     pub http_client: reqwest::Client,
+    expected_auth_token: Mutex<Option<String>>,
     server: Mutex<Option<RunningServer>>,
 }
 
 impl Gateway {
     pub fn new() -> Arc<Self> {
         let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(16)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        #[cfg(test)]
+        let initial_token = None;
+        #[cfg(not(test))]
+        let initial_token = Some(ensure_gateway_auth_token().0);
         Arc::new(Self {
             running: AtomicBool::new(false),
             port: AtomicU16::new(0),
             http_client,
+            expected_auth_token: Mutex::new(initial_token),
             server: Mutex::new(None),
         })
+    }
+
+    pub fn expected_auth_token(&self) -> Option<String> {
+        self.expected_auth_token.lock().ok().and_then(|g| g.clone())
+    }
+
+    #[cfg(test)]
+    pub fn set_expected_auth_token(&self, token: Option<String>) {
+        if let Ok(mut g) = self.expected_auth_token.lock() {
+            *g = token;
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -40,15 +157,18 @@ impl Gateway {
     }
 
     pub fn start(self: &Arc<Self>, port: u16, app: AppState, models_dev: Arc<ModelsDev>) -> bool {
-        let mut slot = match self.server.lock() {
-            Ok(g) => g,
-            Err(_) => return false,
+        let stale = {
+            let mut slot = match self.server.lock() {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
+            if slot.is_some() && self.is_running() {
+                return true;
+            }
+            slot.take()
         };
-        if slot.is_some() && self.is_running() {
-            return true;
-        }
-        // Clean up any stale finished handle before starting a new instance.
-        if let Some(mut old) = slot.take() {
+        // Join any stale thread outside `self.server` mutex.
+        if let Some(mut old) = stale {
             let _ = old.shutdown.send(true);
             if let Some(h) = old.handle.take() {
                 let _ = h.join();
@@ -56,27 +176,69 @@ impl Gateway {
         }
 
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.running.store(true, Ordering::SeqCst);
+        let (bind_tx, bind_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         self.port.store(port, Ordering::SeqCst);
         crate::logger::info(
             "providerdock.gateway",
             &format!("Gateway starting on 127.0.0.1:{}", port),
         );
         let gw = self.clone();
-        let handle = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("gateway runtime");
-            rt.block_on(async move {
-                run_server(port, gw, app, models_dev, rx).await;
+        let spawn_res = std::thread::Builder::new()
+            .name("providerdock-gateway".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = bind_tx.send(Err(format!("failed to build runtime: {e}")));
+                        gw.running.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                };
+                rt.block_on(async move {
+                    run_server(port, gw, app, models_dev, rx, bind_tx).await;
+                });
             });
-        });
-        *slot = Some(RunningServer {
-            shutdown: tx,
-            handle: Some(handle),
-        });
-        true
+
+        let handle = match spawn_res {
+            Ok(h) => h,
+            Err(e) => {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    &format!("Gateway failed to spawn thread: {e}"),
+                );
+                self.running.store(false, Ordering::SeqCst);
+                return false;
+            }
+        };
+
+        match bind_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {
+                self.running.store(true, Ordering::SeqCst);
+                if let Ok(mut slot) = self.server.lock() {
+                    *slot = Some(RunningServer {
+                        shutdown: tx,
+                        handle: Some(handle),
+                    });
+                }
+                true
+            }
+            Ok(Err(e)) => {
+                crate::logger::warn("providerdock.gateway", &e);
+                self.running.store(false, Ordering::SeqCst);
+                let _ = handle.join();
+                false
+            }
+            Err(_) => {
+                crate::logger::warn("providerdock.gateway", "Gateway bind timed out");
+                let _ = tx.send(true);
+                self.running.store(false, Ordering::SeqCst);
+                let _ = handle.join();
+                false
+            }
+        }
     }
 
     pub fn stop(&self) {
@@ -98,18 +260,21 @@ async fn run_server(
     app: AppState,
     models_dev: Arc<ModelsDev>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    bind_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-        Ok(l) => l,
+        Ok(l) => {
+            let _ = bind_tx.send(Ok(()));
+            l
+        }
         Err(e) => {
-            crate::logger::warn(
-                "providerdock.gateway",
-                &format!("Gateway failed to listen on {}: {}", port, e),
-            );
+            let _ = bind_tx.send(Err(format!("Gateway failed to listen on {}: {}", port, e)));
             gw.running.store(false, Ordering::SeqCst);
             return;
         }
     };
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
     loop {
         if *shutdown_rx.borrow() {
@@ -128,10 +293,14 @@ async fn run_server(
             Ok(v) => v,
             Err(_) => continue,
         };
+        let Ok(permit) = sem.clone().try_acquire_owned() else {
+            continue;
+        };
         let app = app.clone();
         let md = models_dev.clone();
         let client = gw.http_client.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Some(req) = http::read_http_request(&mut socket).await {
                 pipeline::handle_request(socket, req, app, md, client).await;
             }

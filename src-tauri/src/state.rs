@@ -21,6 +21,7 @@ pub struct AppInner {
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub cloud_sync: Arc<crate::cloud_sync::CloudSyncRuntime>,
+    available_update: Mutex<Option<crate::updater::UpdateInfo>>,
 }
 
 pub type AppState = Arc<AppInner>;
@@ -66,6 +67,7 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
+            available_update: Mutex::new(None),
         })
     }
 
@@ -93,7 +95,18 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(crate::cloud_sync::CloudSyncRuntime::new()),
+            available_update: Mutex::new(None),
         })
+    }
+
+    pub fn set_available_update(&self, info: Option<crate::updater::UpdateInfo>) {
+        if let Ok(mut g) = self.available_update.lock() {
+            *g = info;
+        }
+    }
+
+    pub fn available_update(&self) -> Option<crate::updater::UpdateInfo> {
+        self.available_update.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {

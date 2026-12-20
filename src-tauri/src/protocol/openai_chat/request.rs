@@ -154,6 +154,19 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
             effort: Some(effort.to_string()),
             budget_tokens: None,
         });
+    } else if let Some(enable) = obj
+        .get("enable_thinking")
+        .and_then(|v| v.as_bool())
+        .or_else(|| {
+            obj.get("chat_template_kwargs")
+                .and_then(|k| k.get("enable_thinking"))
+                .and_then(|v| v.as_bool())
+        })
+    {
+        req.reasoning = Some(ReasoningConfig {
+            effort: Some(if enable { "medium" } else { "none" }.to_string()),
+            budget_tokens: None,
+        });
     }
 
     if let Some(msgs) = obj.get("messages").and_then(|v| v.as_array()) {
@@ -304,7 +317,9 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
     }
     if let Some(r) = &req.reasoning {
         if let Some(effort) = &r.effort {
-            out.insert("reasoning_effort".into(), json!(effort));
+            if !effort.eq_ignore_ascii_case("none") && !effort.eq_ignore_ascii_case("off") {
+                out.insert("reasoning_effort".into(), json!(effort));
+            }
         }
     }
     if let Some(key) = cache_affinity_key(req) {

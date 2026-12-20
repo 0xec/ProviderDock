@@ -1,9 +1,36 @@
 use serde::Serialize;
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::Emitter;
 use tauri::Manager;
 
 const REPO_OWNER: &str = "0xec";
 const REPO_NAME: &str = "ProviderDock";
+const MAX_FEED_BYTES: usize = 1024 * 1024;
+
+fn shared_updater_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn is_valid_release_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let expected_prefix = format!("/{REPO_OWNER}/{REPO_NAME}/releases/");
+    parsed.scheme() == "https"
+        && parsed.host_str().is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path().starts_with(&expected_prefix)
+}
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +68,9 @@ fn parse_latest_release(xml: &str) -> Option<(String, String)> {
             continue;
         };
         let url = href_rest[..end].to_string();
+        if !is_valid_release_url(&url) {
+            continue;
+        }
         let tag = extract_tag_from_release_url(&url).or(title)?;
         return Some((tag, url));
     }
@@ -54,28 +84,75 @@ fn extract_tag_content(xml: &str, tag: &str) -> Option<String> {
     Some(rest[..close].to_string())
 }
 
-fn parse_version(tag: &str) -> Option<(u64, u64, u64, bool)> {
-    let candidate = tag
-        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<String>,
+}
+
+fn cmp_prerelease_ident(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
+                        let ord = cmp_prerelease_ident(a, b);
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    self.prerelease.len().cmp(&other.prerelease.len())
+                }
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_version(tag: &str) -> Option<SemVer> {
+    tag.split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .find_map(|tok| {
             let trimmed = tok.trim_start_matches(['v', 'V']);
-            let mut parts = trimmed.split('.');
+            let no_build = trimmed.split_once('+').map(|(v, _)| v).unwrap_or(trimmed);
+            let (core, pre_raw) = match no_build.split_once('-') {
+                Some((c, p)) => (c, p),
+                None => (no_build, ""),
+            };
+            let mut parts = core.split('.');
             let major = parts.next()?.parse::<u64>().ok()?;
             let minor = parts.next()?.parse::<u64>().ok()?;
-            let patch_raw = parts.next()?;
-            let (patch_str, is_prerelease) = match patch_raw.split_once('-') {
-                Some((p, pre)) => (p, !pre.is_empty()),
-                None => (patch_raw, false),
+            let patch = parts.next()?.parse::<u64>().ok()?;
+            let prerelease = if pre_raw.is_empty() {
+                Vec::new()
+            } else {
+                pre_raw.split('.').map(String::from).collect()
             };
-            let patch = patch_str
-                .split_once('+')
-                .map(|(p, _)| p)
-                .unwrap_or(patch_str)
-                .parse::<u64>()
-                .ok()?;
-            Some((major, minor, patch, !is_prerelease))
-        });
-    candidate
+            Some(SemVer {
+                major,
+                minor,
+                patch,
+                prerelease,
+            })
+        })
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -91,12 +168,7 @@ pub async fn check_latest_version(current_version: &str) -> Option<UpdateInfo> {
         REPO_OWNER, REPO_NAME
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-
-    let resp = client
+    let mut resp = shared_updater_client()
         .get(&url)
         .header("User-Agent", "ProviderDock")
         .send()
@@ -106,8 +178,20 @@ pub async fn check_latest_version(current_version: &str) -> Option<UpdateInfo> {
     if !resp.status().is_success() {
         return None;
     }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_FEED_BYTES as u64 {
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_FEED_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
-    let body = resp.text().await.ok()?;
+    let body = String::from_utf8(bytes).ok()?;
     let (latest_tag, download_url) = parse_latest_release(&body)?;
 
     Some(UpdateInfo {
@@ -125,11 +209,15 @@ pub fn spawn_check(app: tauri::AppHandle) {
         let mut last_notified: Option<String> = None;
         loop {
             if let Some(info) = check_latest_version(&current).await {
-                let is_new = info.has_update && last_notified.as_deref() != Some(info.latest_version.as_str());
-                if is_new {
-                    last_notified = Some(info.latest_version.clone());
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.emit("update-available", &info);
+                if info.has_update {
+                    if let Some(state) = app.try_state::<crate::state::AppState>() {
+                        state.set_available_update(Some(info.clone()));
+                    }
+                    if last_notified.as_deref() != Some(info.latest_version.as_str()) {
+                        last_notified = Some(info.latest_version.clone());
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.emit("update-available", &info);
+                        }
                     }
                 }
             }
@@ -189,7 +277,16 @@ mod tests {
             "https://github.com/0xec/ProviderDock/releases/tag/v0.6.0-beta.1"
         );
         assert!(is_newer("v0.6.0-beta.1", "0.5.0"));
+        assert!(is_newer("v0.6.0-beta.2", "0.6.0-beta.1"));
+        assert!(!is_newer("v0.6.0-beta.1", "0.6.0-beta.2"));
         assert!(is_newer("v0.6.0", "0.6.0-beta.1"));
         assert!(!is_newer("v0.6.0-beta.1", "0.6.0"));
+        assert!(is_valid_release_url(
+            "https://github.com/0xec/ProviderDock/releases/tag/v0.6.0"
+        ));
+        assert!(!is_valid_release_url("https://evil.example/releases/tag/v0.6.0"));
+        assert!(!is_valid_release_url(
+            "http://github.com/0xec/ProviderDock/releases/tag/v0.6.0"
+        ));
     }
 }

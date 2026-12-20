@@ -2,15 +2,29 @@ use crate::model::ModelSpec;
 use crate::paths::models_dev_cache_path;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 const MODELS_DEV_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MODELS_DEV_RETRY_BACKOFF: Duration = Duration::from_secs(15 * 60);
+const MAX_MODELS_DEV_BYTES: usize = 10 * 1024 * 1024;
+
+fn shared_models_dev_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 pub struct ModelsDev {
     index: Mutex<HashMap<String, (String, ModelSpec)>>,
     by_provider: Mutex<HashMap<String, HashMap<String, ModelSpec>>>,
     last_updated: Mutex<Option<SystemTime>>,
+    last_failed: Mutex<Option<SystemTime>>,
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
@@ -20,6 +34,7 @@ impl ModelsDev {
             index: Mutex::new(HashMap::new()),
             by_provider: Mutex::new(HashMap::new()),
             last_updated: Mutex::new(None),
+            last_failed: Mutex::new(None),
             refresh_lock: tokio::sync::Mutex::new(()),
         };
         s.load_cache();
@@ -59,12 +74,26 @@ impl ModelsDev {
         }
     }
 
+    fn in_failure_backoff(&self) -> bool {
+        let failed = self.last_failed.lock().ok().and_then(|g| *g);
+        match failed {
+            Some(ts) => SystemTime::now()
+                .duration_since(ts)
+                .map(|age| age < MODELS_DEV_RETRY_BACKOFF)
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
     pub async fn ensure_fresh(&self) -> Result<(), String> {
-        if !self.is_stale() {
+        if !self.is_stale() || self.in_failure_backoff() {
             return Ok(());
         }
-        let _guard = self.refresh_lock.lock().await;
-        if !self.is_stale() {
+        // Skip immediately when another refresh is already in flight to avoid thundering herds.
+        let Ok(_guard) = self.refresh_lock.try_lock() else {
+            return Ok(());
+        };
+        if !self.is_stale() || self.in_failure_backoff() {
             return Ok(());
         }
         self.refresh_from_remote_inner().await.map(|_| ())
@@ -76,27 +105,60 @@ impl ModelsDev {
     }
 
     async fn refresh_from_remote_inner(&self) -> Result<usize, String> {
-        let client = reqwest::Client::new();
-        let resp = client
+        let client = shared_models_dev_client();
+        let mut resp = match client
             .get("https://models.dev/api.json")
             .header("Accept", "application/json")
             .header("User-Agent", "providerdock/1.0")
-            .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if let Ok(mut g) = self.last_failed.lock() {
+                    *g = Some(SystemTime::now());
+                }
+                return Err(e.without_url().to_string());
+            }
+        };
         if !resp.status().is_success() {
+            if let Ok(mut g) = self.last_failed.lock() {
+                *g = Some(SystemTime::now());
+            }
             return Err(format!("HTTP {}", resp.status()));
         }
-        let text = resp.text().await.map_err(|e| e.to_string())?;
+        if let Some(len) = resp.content_length() {
+            if len > MAX_MODELS_DEV_BYTES as u64 {
+                return Err("models.dev response exceeds size limit".into());
+            }
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_MODELS_DEV_BYTES {
+                return Err("models.dev response exceeds size limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| "models.dev response invalid UTF-8".to_string())?;
         if self.parse(&text) {
             let path = models_dev_cache_path();
-            let _ = crate::util::write_atomic(&path, text.as_bytes());
+            let raw_bytes = text.into_bytes();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::util::write_atomic(&path, &raw_bytes);
+            })
+            .await;
             if let Ok(mut guard) = self.last_updated.lock() {
                 *guard = Some(SystemTime::now());
             }
+            if let Ok(mut g) = self.last_failed.lock() {
+                *g = None;
+            }
             Ok(self.cached_count())
         } else {
+            if let Ok(mut g) = self.last_failed.lock() {
+                *g = Some(SystemTime::now());
+            }
             Err("models.dev JSON 解析失败".into())
         }
     }
@@ -136,18 +198,8 @@ impl ModelsDev {
                     .get("output")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(16384);
-                spec.context_limit_k = (if ctx_raw >= 1024 {
-                    ctx_raw / 1000
-                } else {
-                    ctx_raw
-                })
-                .max(1) as i32;
-                spec.max_output_tokens_k = (if out_raw >= 1024 {
-                    out_raw / 1000
-                } else {
-                    out_raw
-                })
-                .max(1) as i32;
+                spec.context_limit_k = (ctx_raw / 1000).clamp(1, i32::MAX as i64) as i32;
+                spec.max_output_tokens_k = (out_raw / 1000).clamp(1, i32::MAX as i64) as i32;
                 if let Some(mods) = m_obj
                     .get("modalities")
                     .and_then(|m| m.get("input"))
@@ -454,6 +506,7 @@ mod tests {
             index: Mutex::new(HashMap::new()),
             by_provider: Mutex::new(HashMap::new()),
             last_updated: Mutex::new(None),
+            last_failed: Mutex::new(None),
             refresh_lock: tokio::sync::Mutex::new(()),
         };
         assert!(md.is_stale());
@@ -501,6 +554,7 @@ mod tests {
             index: Mutex::new(HashMap::new()),
             by_provider: Mutex::new(HashMap::new()),
             last_updated: Mutex::new(None),
+            last_failed: Mutex::new(None),
             refresh_lock: tokio::sync::Mutex::new(()),
         };
         let payload = r#"{

@@ -180,6 +180,19 @@ impl StreamDecoder for AnthropicStreamDecoder {
                 }
             }
             "message_stop" => {
+                let mut remaining: Vec<(usize, AnthBlockKind)> = self.blocks.drain().collect();
+                remaining.sort_by_key(|(i, _)| *i);
+                for (index, kind) in remaining {
+                    match kind {
+                        AnthBlockKind::Thinking => {
+                            out.push(CanonicalStreamEvent::ThinkingEnd { index })
+                        }
+                        AnthBlockKind::Text => out.push(CanonicalStreamEvent::TextEnd { index }),
+                        AnthBlockKind::ToolCall => {
+                            out.push(CanonicalStreamEvent::ToolCallEnd { index })
+                        }
+                    }
+                }
                 self.finished = true;
                 out.push(CanonicalStreamEvent::MessageEnd {
                     stop_reason: self.stop_reason.clone(),
@@ -518,16 +531,29 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 // Anthropic content blocks are strictly sequential. If another tool call
                 // block is still open (interleaved parallel calls), buffer this tool until
                 // the active tool ends so deltas never target a closed block.
-                if self.active_tool.is_some() {
-                    self.pending_tools.push((
-                        *index,
-                        PendingTool {
-                            id: id.clone(),
-                            name: name.clone(),
-                            args: vec![],
-                            ended: false,
-                        },
-                    ));
+                if self.active_tool == Some(*index) {
+                    // Duplicate start for the already-active tool block.
+                } else if self.active_tool.is_some() {
+                    if let Some((_, tool)) =
+                        self.pending_tools.iter_mut().find(|(i, _)| i == index)
+                    {
+                        if tool.id.is_empty() && !id.is_empty() {
+                            tool.id = id.clone();
+                        }
+                        if tool.name.is_empty() && !name.is_empty() {
+                            tool.name = name.clone();
+                        }
+                    } else {
+                        self.pending_tools.push((
+                            *index,
+                            PendingTool {
+                                id: id.clone(),
+                                name: name.clone(),
+                                args: vec![],
+                                ended: false,
+                            },
+                        ));
+                    }
                 } else {
                     self.close_all_open(&mut out);
                     self.emit_tool_start(*index, id, name, &mut out);
@@ -555,6 +581,16 @@ impl StreamEncoder for AnthropicStreamEncoder {
                     self.pending_tools.iter_mut().find(|(i, _)| i == index)
                 {
                     tool.args.push(partial_json.clone());
+                } else {
+                    self.pending_tools.push((
+                        *index,
+                        PendingTool {
+                            id: String::new(),
+                            name: String::new(),
+                            args: vec![partial_json.clone()],
+                            ended: false,
+                        },
+                    ));
                 }
             }
             CanonicalStreamEvent::ToolCallEnd { index } => {
@@ -576,7 +612,8 @@ impl StreamEncoder for AnthropicStreamEncoder {
                 if let Some(u) = usage {
                     self.last_usage.merge_usage(u);
                 }
-                if !self.finished && self.msg_started {
+                if !self.finished {
+                    self.ensure_started(&mut out);
                     self.finished = true;
                     self.close_all_open(&mut out);
                     self.flush_pending_tools(true, &mut out);

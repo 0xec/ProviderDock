@@ -170,7 +170,7 @@ pub(super) fn record_usage(
     // Context accounting: the advertised window against what this call cost, so a long session's
     // growth is visible per request instead of only when the chat itself compacts.
     if let Some(report) = effort_log::context_report(
-        usage.input_tokens,
+        total_input,
         usage.output_tokens,
         route.model_spec.context_limit_k,
     ) {

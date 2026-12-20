@@ -309,7 +309,9 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
     }
     if let Some(r) = &req.reasoning {
         if let Some(effort) = &r.effort {
-            out.insert("reasoning".into(), json!({"effort": effort}));
+            if !effort.eq_ignore_ascii_case("none") && !effort.eq_ignore_ascii_case("off") {
+                out.insert("reasoning".into(), json!({"effort": effort}));
+            }
         }
     }
     if let Some(key) = cache_affinity_key(req) {

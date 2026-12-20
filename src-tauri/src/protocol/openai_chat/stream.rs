@@ -5,6 +5,12 @@ use crate::protocol::{StreamDecoder, StreamEncoder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+struct PendingChatTool {
+    id: Option<String>,
+    name: Option<String>,
+    args: Vec<String>,
+}
+
 pub(super) struct OpenAiChatStreamDecoder {
     fallback_model: String,
     started: bool,
@@ -13,6 +19,8 @@ pub(super) struct OpenAiChatStreamDecoder {
     active_thinking: Option<usize>,
     active_text: Option<usize>,
     tool_indices: HashMap<i64, usize>,
+    pending_tools: HashMap<i64, PendingChatTool>,
+    last_tool_raw_idx: Option<i64>,
     closed_tools: std::collections::HashSet<usize>,
     next_synthetic_tool_raw: i64,
     stop_reason: StopReason,
@@ -29,10 +37,36 @@ impl OpenAiChatStreamDecoder {
             active_thinking: None,
             active_text: None,
             tool_indices: HashMap::new(),
+            pending_tools: HashMap::new(),
+            last_tool_raw_idx: None,
             closed_tools: std::collections::HashSet::new(),
             next_synthetic_tool_raw: -1,
             stop_reason: StopReason::EndTurn,
             usage: Usage::default(),
+        }
+    }
+
+    fn flush_pending_tool(&mut self, raw_idx: i64, out: &mut Vec<CanonicalStreamEvent>) {
+        if let Some(pending) = self.pending_tools.remove(&raw_idx) {
+            let blk = self.next_index;
+            self.next_index += 1;
+            self.tool_indices.insert(raw_idx, blk);
+            let id = pending
+                .id
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("call_{}", blk));
+            let name = pending.name.unwrap_or_default();
+            out.push(CanonicalStreamEvent::ToolCallStart {
+                index: blk,
+                id,
+                name,
+            });
+            for partial_json in pending.args {
+                out.push(CanonicalStreamEvent::ToolCallArgsDelta {
+                    index: blk,
+                    partial_json,
+                });
+            }
         }
     }
 
@@ -114,6 +148,7 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
             .or_else(|| delta.get("reasoning").and_then(|v| v.as_str()))
             .unwrap_or("");
         if !reasoning.is_empty() {
+            self.close_text(&mut out);
             let idx = match self.active_thinking {
                 Some(i) => i,
                 None => {
@@ -154,7 +189,10 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
             self.close_text(&mut out);
             for tc in tcs {
                 let raw_idx = match tc.get("index").and_then(|v| v.as_i64()) {
-                    Some(idx) => idx,
+                    Some(idx) => {
+                        self.last_tool_raw_idx = Some(idx);
+                        idx
+                    }
                     None => {
                         // Some OpenAI-compatible streams omit `index` on subsequent tool calls.
                         let has_new_id = tc
@@ -162,42 +200,59 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
                             .and_then(|v| v.as_str())
                             .map(|s| !s.is_empty())
                             .unwrap_or(false);
-                        if has_new_id || self.tool_indices.is_empty() {
+                        if has_new_id || self.last_tool_raw_idx.is_none() {
                             let syn = self.next_synthetic_tool_raw;
                             self.next_synthetic_tool_raw -= 1;
+                            self.last_tool_raw_idx = Some(syn);
                             syn
                         } else {
-                            self.next_synthetic_tool_raw + 1
+                            self.last_tool_raw_idx.unwrap_or(0)
                         }
                     }
                 };
                 let f = tc.get("function").unwrap_or(&Value::Null);
-                let blk = match self.tool_indices.get(&raw_idx) {
-                    Some(&i) => i,
-                    None => {
-                        let i = self.next_index;
-                        self.next_index += 1;
-                        self.tool_indices.insert(raw_idx, i);
-                        let id = tc
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| format!("call_{}", i));
-                        let name = f
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        out.push(CanonicalStreamEvent::ToolCallStart { index: i, id, name });
-                        i
-                    }
-                };
-                if let Some(args) = f.get("arguments").and_then(|v| v.as_str()) {
-                    if !args.is_empty() {
+                let chunk_id = tc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let chunk_name = f
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let chunk_args = f
+                    .get("arguments")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+
+                if let Some(&blk) = self.tool_indices.get(&raw_idx) {
+                    if let Some(args) = chunk_args {
                         out.push(CanonicalStreamEvent::ToolCallArgsDelta {
                             index: blk,
                             partial_json: args.to_string(),
                         });
+                    }
+                } else {
+                    let entry = self
+                        .pending_tools
+                        .entry(raw_idx)
+                        .or_insert_with(|| PendingChatTool {
+                            id: None,
+                            name: None,
+                            args: vec![],
+                        });
+                    if let Some(id) = chunk_id {
+                        if entry.id.is_none() {
+                            entry.id = Some(id.to_string());
+                        }
+                    }
+                    if let Some(name) = chunk_name {
+                        entry.name = Some(name.to_string());
+                    }
+                    if let Some(args) = chunk_args {
+                        entry.args.push(args.to_string());
+                    }
+                    if entry.name.is_some() {
+                        self.flush_pending_tool(raw_idx, &mut out);
                     }
                 }
             }
@@ -224,6 +279,11 @@ impl StreamDecoder for OpenAiChatStreamDecoder {
         let mut out = vec![];
         self.close_thinking(&mut out);
         self.close_text(&mut out);
+        let mut pending_keys: Vec<i64> = self.pending_tools.keys().copied().collect();
+        pending_keys.sort();
+        for raw_idx in pending_keys {
+            self.flush_pending_tool(raw_idx, &mut out);
+        }
         let mut tool_idxs: Vec<usize> = self.tool_indices.values().copied().collect();
         tool_idxs.sort();
         let has_tools = !tool_idxs.is_empty();
@@ -387,11 +447,19 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
                 }
             }
             CanonicalStreamEvent::UsageUpdate(u) => {
-                self.last_usage = Some(u.clone());
+                if let Some(existing) = &mut self.last_usage {
+                    existing.merge_usage(u);
+                } else {
+                    self.last_usage = Some(u.clone());
+                }
             }
             CanonicalStreamEvent::MessageEnd { stop_reason, usage } => {
                 if let Some(u) = usage {
-                    self.last_usage = Some(u.clone());
+                    if let Some(existing) = &mut self.last_usage {
+                        existing.merge_usage(u);
+                    } else {
+                        self.last_usage = Some(u.clone());
+                    }
                 }
                 if !self.finished {
                     self.finished = true;
@@ -399,6 +467,7 @@ impl StreamEncoder for OpenAiChatStreamEncoder {
                         StopReason::ToolUse => "tool_calls",
                         StopReason::MaxTokens => "length",
                         StopReason::ContentFilter => "content_filter",
+                        StopReason::EndTurn if !self.tool_slot_map.is_empty() => "tool_calls",
                         _ => "stop",
                     };
                     out.push(self.chunk_with_delta(json!({}), json!(fr)));

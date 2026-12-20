@@ -32,6 +32,48 @@ pub(super) struct Relay<'a> {
     pub request_body: &'a [u8],
 }
 
+const MAX_USAGE_TAIL_BYTES: usize = 256 * 1024;
+const MAX_BUFFERED_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+fn append_capped_tail(buf: &mut Vec<u8>, chunk: &[u8]) {
+    if chunk.len() >= MAX_USAGE_TAIL_BYTES {
+        buf.clear();
+        buf.extend_from_slice(&chunk[chunk.len() - MAX_USAGE_TAIL_BYTES..]);
+        return;
+    }
+    let overflow = buf
+        .len()
+        .saturating_add(chunk.len())
+        .saturating_sub(MAX_USAGE_TAIL_BYTES);
+    if overflow > 0 {
+        buf.drain(0..overflow);
+    }
+    buf.extend_from_slice(chunk);
+}
+
+async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("upstream response exceeds {max_bytes} byte limit"));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("upstream response read failed: {}", e.without_url()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("upstream response exceeds {max_bytes} byte limit"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 impl Relay<'_> {
     /// Cross-protocol streaming: UpstreamCodec::StreamDecoder -> CanonicalStreamEvent
     /// -> IncomingCodec::StreamEncoder.
@@ -67,7 +109,7 @@ impl Relay<'_> {
                 ttft_ms = self.start.elapsed().as_millis() as i64;
             }
             chunk_count += 1;
-            raw_acc.extend_from_slice(&chunk);
+            append_capped_tail(&mut raw_acc, &chunk);
             if !headers_sent {
                 headers_sent = true;
                 write_chunked_head(socket, status, "text/event-stream").await;
@@ -229,6 +271,7 @@ impl Relay<'_> {
         write_chunked_head(socket, status, resp_ct).await;
         let mut stream = resp.bytes_stream();
         let mut acc = Vec::new();
+        let mut sse_parser = SseParser::default();
         let mut ttft_ms: i64 = -1;
         let mut first_content_ms: i64 = -1;
         let mut chunk_count: usize = 0;
@@ -239,7 +282,7 @@ impl Relay<'_> {
             let chunk = match chunk {
                 Ok(c) => c,
                 Err(e) => {
-                    stream_err = Some(format!("upstream stream interrupted: {}", e));
+                    stream_err = Some(format!("upstream stream interrupted: {}", e.without_url()));
                     break;
                 }
             };
@@ -247,19 +290,27 @@ impl Relay<'_> {
             if ttft_ms < 0 {
                 ttft_ms = now_ms;
             }
-            if let Ok(text) = std::str::from_utf8(&chunk) {
-                if !has_reasoning_stream && chunk_has_reasoning_delta(text) {
+            for (_ev, data) in sse_parser.push_bytes(&chunk) {
+                if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
                     has_reasoning_stream = true;
                 }
-                if first_content_ms < 0 && chunk_has_content_delta(text) {
+                if first_content_ms < 0 && chunk_has_content_delta(&data) {
                     first_content_ms = now_ms;
                 }
             }
             chunk_count += 1;
-            acc.extend_from_slice(&chunk);
+            append_capped_tail(&mut acc, &chunk);
             if !write_chunk(socket, &chunk).await || socket.flush().await.is_err() {
                 client_disconnected = true;
                 break;
+            }
+        }
+        for (_ev, data) in sse_parser.flush() {
+            if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
+                has_reasoning_stream = true;
+            }
+            if first_content_ms < 0 && chunk_has_content_delta(&data) {
+                first_content_ms = self.start.elapsed().as_millis() as i64;
             }
         }
         if !client_disconnected {
@@ -310,11 +361,11 @@ impl Relay<'_> {
     /// Non-streaming (and HTTP error) responses.
     pub(super) async fn buffered(&self, socket: &mut TcpStream, resp: reqwest::Response) {
         let status = self.status;
-        let is_http_error = status >= 400;
-        let bytes = match resp.bytes().await {
+        let mut out_status = status;
+        let mut is_http_error = status >= 400;
+        let bytes = match read_response_bytes_bounded(resp, MAX_BUFFERED_RESPONSE_BYTES).await {
             Ok(b) => b,
-            Err(e) => {
-                let err_msg = format!("upstream response read failed: {e}");
+            Err(err_msg) => {
                 let incoming_codec = codec_for(self.incoming_protocol);
                 let body = serde_json::to_vec(&incoming_codec.encode_error(502, &err_msg))
                     .unwrap_or_default();
@@ -357,10 +408,14 @@ impl Relay<'_> {
                         usage.merge_usage(&canonical.usage);
                         match incoming_codec.encode_response(&canonical) {
                             Ok(encoded) => serde_json::to_vec(&encoded).unwrap_or_default(),
-                            Err(e) => serde_json::to_vec(
-                                &incoming_codec.encode_error(e.status, &e.message),
-                            )
-                            .unwrap_or_default(),
+                            Err(e) => {
+                                out_status = e.status;
+                                is_http_error = true;
+                                serde_json::to_vec(
+                                    &incoming_codec.encode_error(e.status, &e.message),
+                                )
+                                .unwrap_or_default()
+                            }
                         }
                     }
                     Err(_) => bytes.to_vec(),
@@ -371,11 +426,15 @@ impl Relay<'_> {
             bytes.to_vec()
         };
 
-        write_simple(socket, status, &final_body, "application/json").await;
+        write_simple(socket, out_status, &final_body, "application/json").await;
 
         let total_ms = self.start.elapsed().as_millis() as i64;
         let error_body = if is_http_error {
-            super::usage::format_body(&bytes)
+            if status >= 400 {
+                super::usage::format_body(&bytes)
+            } else {
+                super::usage::format_body(&final_body)
+            }
         } else {
             String::new()
         };
@@ -393,7 +452,7 @@ impl Relay<'_> {
             self.session_id,
             self.thinking_effort,
             usage,
-            status,
+            out_status,
             is_http_error,
             self.start,
             total_ms,

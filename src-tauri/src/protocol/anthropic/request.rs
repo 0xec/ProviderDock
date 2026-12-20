@@ -343,7 +343,7 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
             if let Some(raw_b) = budget {
                 let b = raw_b.max(1024);
                 if max_tokens <= b {
-                    max_tokens = b + 4096;
+                    max_tokens = b.saturating_add(4096);
                 }
                 out.insert(
                     "thinking".into(),

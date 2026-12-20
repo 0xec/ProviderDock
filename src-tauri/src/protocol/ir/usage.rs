@@ -84,14 +84,14 @@ impl Usage {
 
         if let Some(extractor) = vendor_cost {
             if let Some(cost) = extractor(u) {
-                if cost > 0.0 {
+                if cost.is_finite() && cost > 0.0 {
                     self.upstream_cost = cost;
                 }
             }
         }
         if self.upstream_cost <= 0.0 {
             if let Some(v) = u.get("cost").and_then(|v| v.as_f64()) {
-                if v > 0.0 {
+                if v.is_finite() && v > 0.0 {
                     self.upstream_cost = v;
                 }
             }
@@ -109,7 +109,7 @@ impl Usage {
         self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
         self.cache_read_tokens = self.cache_read_tokens.max(other.cache_read_tokens);
         self.cache_creation_tokens = self.cache_creation_tokens.max(other.cache_creation_tokens);
-        if other.upstream_cost > 0.0 {
+        if other.upstream_cost.is_finite() && other.upstream_cost > 0.0 {
             self.upstream_cost = other.upstream_cost;
         }
     }
@@ -155,7 +155,9 @@ pub fn total_input_tokens(u: &Usage) -> i64 {
     if u.input_includes_cache {
         u.input_tokens.max(u.cache_read_tokens)
     } else {
-        u.input_tokens + u.cache_read_tokens + u.cache_creation_tokens
+        u.input_tokens
+            .saturating_add(u.cache_read_tokens)
+            .saturating_add(u.cache_creation_tokens)
     }
 }
 
@@ -180,7 +182,10 @@ pub fn estimate_cost(u: &Usage, p: &Pricing) -> f64 {
         return u.upstream_cost;
     }
     let total = total_input_tokens(u);
-    let uncached = (total - u.cache_read_tokens - u.cache_creation_tokens).max(0);
+    let uncached = total
+        .saturating_sub(u.cache_read_tokens)
+        .saturating_sub(u.cache_creation_tokens)
+        .max(0);
     let in_per_m = if p.has_pricing { p.input } else { 1.5 };
     let out_per_m = if p.has_pricing { p.output } else { 6.0 };
     let cr_per_m = if p.has_pricing { p.cache_read } else { 0.15 };

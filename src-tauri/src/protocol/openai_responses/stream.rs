@@ -78,6 +78,13 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 }
             }
             "response.output_item.added" => {
+                if !self.started {
+                    self.started = true;
+                    out.push(CanonicalStreamEvent::MessageStart {
+                        id: "resp_proxy".to_string(),
+                        model: self.fallback_model.clone(),
+                    });
+                }
                 let idx = obj
                     .get("output_index")
                     .and_then(|v| v.as_u64())
@@ -117,6 +124,13 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if !self.started {
+                    self.started = true;
+                    out.push(CanonicalStreamEvent::MessageStart {
+                        id: "resp_proxy".to_string(),
+                        model: self.fallback_model.clone(),
+                    });
+                }
                 let idx = obj
                     .get("output_index")
                     .and_then(|v| v.as_u64())
@@ -131,6 +145,13 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 }
             }
             "response.output_text.delta" => {
+                if !self.started {
+                    self.started = true;
+                    out.push(CanonicalStreamEvent::MessageStart {
+                        id: "resp_proxy".to_string(),
+                        model: self.fallback_model.clone(),
+                    });
+                }
                 let idx = obj
                     .get("output_index")
                     .and_then(|v| v.as_u64())
@@ -145,6 +166,13 @@ impl StreamDecoder for OpenAiResponsesStreamDecoder {
                 }
             }
             "response.function_call_arguments.delta" => {
+                if !self.started {
+                    self.started = true;
+                    out.push(CanonicalStreamEvent::MessageStart {
+                        id: "resp_proxy".to_string(),
+                        model: self.fallback_model.clone(),
+                    });
+                }
                 let idx = obj
                     .get("output_index")
                     .and_then(|v| v.as_u64())
@@ -349,11 +377,22 @@ impl OpenAiResponsesStreamEncoder {
                         "text": text,
                     }),
                 ));
+                let summary_part = json!({"type": "summary_text", "text": text});
+                out.push(Self::event(
+                    "response.reasoning_summary_part.done",
+                    json!({
+                        "type": "response.reasoning_summary_part.done",
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "summary_index": 0,
+                        "part": summary_part,
+                    }),
+                ));
                 let done_item = json!({
                     "id": item_id,
                     "type": "reasoning",
                     "status": "completed",
-                    "summary": [{"type": "summary_text", "text": text}],
+                    "summary": [summary_part],
                 });
                 out.push(Self::event(
                     "response.output_item.done",
@@ -466,6 +505,7 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
             }
             CanonicalStreamEvent::ThinkingStart { index } => {
                 self.ensure_started(&mut out);
+                self.close_item(*index, &mut out);
                 let output_index = self.next_output_index;
                 self.next_output_index += 1;
                 let item_id = format!("rs_{}", output_index);
@@ -480,6 +520,16 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
                             "status": "in_progress",
                             "summary": []
                         }
+                    }),
+                ));
+                out.push(Self::event(
+                    "response.reasoning_summary_part.added",
+                    json!({
+                        "type": "response.reasoning_summary_part.added",
+                        "item_id": item_id,
+                        "output_index": output_index,
+                        "summary_index": 0,
+                        "part": {"type": "summary_text", "text": ""}
                     }),
                 ));
                 self.active_items.insert(
@@ -522,6 +572,7 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
             }
             CanonicalStreamEvent::TextStart { index } => {
                 self.ensure_started(&mut out);
+                self.close_item(*index, &mut out);
                 let output_index = self.next_output_index;
                 self.next_output_index += 1;
                 let item_id = format!("msg_{}", output_index);
@@ -588,6 +639,7 @@ impl StreamEncoder for OpenAiResponsesStreamEncoder {
             }
             CanonicalStreamEvent::ToolCallStart { index, id, name } => {
                 self.ensure_started(&mut out);
+                self.close_item(*index, &mut out);
                 let output_index = self.next_output_index;
                 self.next_output_index += 1;
                 let item_id = format!("fc_{}", output_index);

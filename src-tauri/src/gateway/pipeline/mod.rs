@@ -22,6 +22,56 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpStream;
 
+fn is_allowed_host_header(host: &str) -> bool {
+    let trimmed = host.trim().to_ascii_lowercase();
+    let host_only = if trimmed.starts_with('[') {
+        match trimmed.find(']') {
+            Some(end) => &trimmed[..=end],
+            None => return false,
+        }
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    matches!(host_only, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn is_forbidden_simple_content_type(ct: &str) -> bool {
+    let media = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media.as_str(),
+        "text/plain" | "application/x-www-form-urlencoded" | "multipart/form-data" | "text/html"
+    )
+}
+
+fn is_safe_upstream_suffix(path: &str) -> bool {
+    let path_only = path.split('?').next().unwrap_or(path);
+    if path.contains('\\') || path.contains('#') || path.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    for seg in path_only.split('/') {
+        if seg == ".." {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn sanitize_url_for_log(url: &str) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    url.split(['?', '#']).next().unwrap_or(url).to_string()
+}
+
 pub async fn handle_request(
     mut socket: TcpStream,
     req: ParsedHttpRequest,
@@ -40,8 +90,69 @@ pub async fn handle_request(
         return;
     }
 
+    // Security gates: block browser CSRF, DNS rebinding, and unauthenticated local access.
+    if req.origin.as_deref().is_some_and(|o| !o.trim().is_empty()) {
+        write_simple(
+            &mut socket,
+            403,
+            br#"{"error":"cross-origin requests are forbidden"}"#,
+            "application/json",
+        )
+        .await;
+        return;
+    }
+    if let Some(ref host) = req.host {
+        if !is_allowed_host_header(host) {
+            write_simple(
+                &mut socket,
+                403,
+                br#"{"error":"invalid Host header"}"#,
+                "application/json",
+            )
+            .await;
+            return;
+        }
+    }
+    if !req.body.is_empty() {
+        if let Some(ref ct) = req.content_type {
+            if is_forbidden_simple_content_type(ct) {
+                write_simple(
+                    &mut socket,
+                    415,
+                    br#"{"error":"unsupported Content-Type"}"#,
+                    "application/json",
+                )
+                .await;
+                return;
+            }
+        }
+    }
+    if let Some(expected) = app.gateway.expected_auth_token() {
+        let provided = req.auth_token.as_deref().unwrap_or("");
+        if !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            write_simple(
+                &mut socket,
+                401,
+                br#"{"error":"unauthorized"}"#,
+                "application/json",
+            )
+            .await;
+            return;
+        }
+    }
+
     // 1. Route prefix `/route/<agent_id>/<upstream_suffix>` and the Agent handler.
     let (agent_id, upstream_suffix) = ingress::split_route_path(&req.path);
+    if !is_safe_upstream_suffix(&upstream_suffix) {
+        write_simple(
+            &mut socket,
+            400,
+            br#"{"error":"invalid request path"}"#,
+            "application/json",
+        )
+        .await;
+        return;
+    }
     let agent = agents::registry().get_or_default(&agent_id);
     let (subs, plans) = app.routing_snapshot();
     let agent_plan = plans.iter().find(|p| p.agent_id == agent_id);
@@ -131,6 +242,7 @@ pub async fn handle_request(
     // 7. Build and dispatch the upstream HTTP request via Providers.
     let upstream_req = provider.build_upstream_request(&UpstreamBuildCtx {
         sub: &sub,
+        method: &req.method,
         client_headers: &req.headers,
         session_id: &session_seed,
         upstream_path: &prepared.upstream_suffix,
@@ -156,15 +268,16 @@ pub async fn handle_request(
     let resp = match send_upstream(&http_client, &upstream_req).await {
         Ok(resp) => resp,
         Err(e) => {
+            let safe_err = e.without_url();
             crate::logger::warn(
                 "providerdock.gateway",
-                &format!("Upstream request failed: {}", e),
+                &format!("Upstream request failed: {}", safe_err),
             );
             write_protocol_error(
                 &mut socket,
                 incoming_codec,
                 502,
-                &format!("upstream request failed: {}", e),
+                &format!("upstream request failed: {}", safe_err),
             )
             .await;
             return;
@@ -234,13 +347,19 @@ async fn send_upstream(
     http_client: &reqwest::Client,
     upstream_req: &crate::providers::UpstreamRequest,
 ) -> Result<reqwest::Response, reqwest::Error> {
-    let mut builder = if upstream_req.post {
-        http_client
-            .post(&upstream_req.url)
-            .body(upstream_req.body.clone())
-    } else {
-        http_client.get(&upstream_req.url)
-    };
+    let method = reqwest::Method::from_bytes(upstream_req.method.as_bytes()).unwrap_or(
+        if upstream_req.post {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        },
+    );
+    let mut builder = http_client.request(method.clone(), &upstream_req.url);
+    if !upstream_req.body.is_empty()
+        || (method != reqwest::Method::GET && method != reqwest::Method::HEAD)
+    {
+        builder = builder.body(upstream_req.body.clone());
+    }
     for (k, v) in &upstream_req.headers {
         builder = builder.header(k, v);
     }
@@ -283,7 +402,7 @@ fn log_forwarding(
                 "passthrough".into()
             },
             upstream_protocol,
-            upstream_url,
+            sanitize_url_for_log(upstream_url),
             redirect_note
         ),
     );

@@ -210,11 +210,19 @@ pub(super) fn apply_passthrough_thinking_override(
             }
             if mapped_option_id == "none" {
                 // 先改 output_config，再移 thinking；避免短路求值留下 effort。
+                let mut remove_output_config = false;
                 let output_changed = obj
                     .get_mut("output_config")
                     .and_then(|o| o.as_object_mut())
-                    .map(|o| o.remove("effort").is_some())
+                    .map(|o| {
+                        let removed = o.remove("effort").is_some();
+                        remove_output_config = o.is_empty();
+                        removed
+                    })
                     .unwrap_or(false);
+                if remove_output_config {
+                    obj.remove("output_config");
+                }
                 let thinking_changed = obj.remove("thinking").is_some();
                 return output_changed || thinking_changed;
             }
@@ -230,10 +238,15 @@ pub(super) fn apply_passthrough_thinking_override(
                 "thinking".into(),
                 json!({"type": "enabled", "budget_tokens": budget}),
             );
+            let mut remove_output_config = false;
             if let Some(output_config) =
                 obj.get_mut("output_config").and_then(|o| o.as_object_mut())
             {
                 output_config.remove("effort");
+                remove_output_config = output_config.is_empty();
+            }
+            if remove_output_config {
+                obj.remove("output_config");
             }
             true
         }

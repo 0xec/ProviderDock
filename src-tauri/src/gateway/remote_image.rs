@@ -25,7 +25,8 @@ pub struct InlineImage {
     pub data: String,
 }
 
-/// Only Google-hosted file references carry auth semantics we can satisfy with an API key.
+/// Only the Gemini Files API host carries auth semantics we can satisfy with an API key.
+/// Never attach API keys to `drive.google.com` or `*.googleusercontent.com`.
 fn is_google_files_uri(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
@@ -37,37 +38,59 @@ fn is_google_files_uri(url: &str) -> bool {
         return false;
     };
     host == "generativelanguage.googleapis.com"
-        || host == "drive.google.com"
-        || host == "googleusercontent.com"
-        || host.ends_with(".googleusercontent.com")
 }
 
 fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
-            v4.is_loopback()
+            let octets = v4.octets();
+            let cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64; // 100.64.0.0/10
+            let ietf_proto = octets[0] == 192 && octets[1] == 0 && octets[2] == 0; // 192.0.0.0/24
+            let benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19); // 198.18.0.0/15
+            let reserved = octets[0] >= 240; // 240.0.0.0/4
+            octets[0] == 0 // 0.0.0.0/8
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_unspecified()
                 || v4.is_multicast()
                 || v4.is_broadcast()
                 || v4.is_documentation()
+                || cgnat
+                || ietf_proto
+                || benchmark
+                || reserved
         }
         std::net::IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_disallowed_ip(std::net::IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
-                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
+            if let Some(compat) = v6.to_ipv4() {
+                return is_disallowed_ip(std::net::IpAddr::V4(compat));
+            }
+            let segs = v6.segments();
+            // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+            if segs[0] == 0x0064 && segs[1] == 0xff9b {
+                return true;
+            }
+            // Only permit global unicast 2000::/3, excluding Teredo (2001::/32),
+            // documentation (2001:db8::/32), and 6to4 (2002::/16).
+            if (segs[0] & 0xe000) != 0x2000 {
+                return true;
+            }
+            if segs[0] == 0x2001 && (segs[1] == 0x0000 || segs[1] == 0x0db8) {
+                return true;
+            }
+            if segs[0] == 0x2002 {
+                return true;
+            }
+            false
         }
     }
 }
 
-async fn validate_remote_image_url(url: &str) -> Result<reqwest::Url, String> {
+async fn validate_remote_image_url(
+    url: &str,
+) -> Result<(reqwest::Url, Option<Vec<std::net::SocketAddr>>), String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|e| format!("invalid image URL: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -90,41 +113,48 @@ async fn validate_remote_image_url(url: &str) -> Result<reqwest::Url, String> {
         if is_disallowed_ip(ip) {
             return Err(format!("disallowed image IP address: {ip}"));
         }
-        return Ok(parsed);
+        return Ok((parsed, None));
     }
     let port = parsed.port_or_known_default().unwrap_or(80);
-    let addrs = tokio::net::lookup_host((host_lower.as_str(), port))
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_lower.as_str(), port))
         .await
-        .map_err(|e| format!("image host DNS lookup failed: {e}"))?;
-    let mut saw_addr = false;
-    for addr in addrs {
-        saw_addr = true;
+        .map_err(|e| format!("image host DNS lookup failed: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("image host resolved to no addresses".into());
+    }
+    for addr in &addrs {
         if is_disallowed_ip(addr.ip()) {
             return Err(format!("disallowed resolved image IP: {}", addr.ip()));
         }
     }
-    if !saw_addr {
-        return Err("image host resolved to no addresses".into());
-    }
-    Ok(parsed)
+    Ok((parsed, Some(addrs)))
 }
 
 /// Sniff the real content type from the leading bytes so a mislabeled URI still round-trips.
 pub fn sniff_media_type(bytes: &[u8]) -> Option<String> {
-    if bytes.starts_with(b"\x89PNG") {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png".into());
     }
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some("image/jpeg".into());
     }
-    if bytes.starts_with(b"GIF8") {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif".into());
     }
     if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("image/webp".into());
     }
-    if bytes.starts_with(b"BM") {
-        return Some("image/bmp".into());
+    // Require a valid BMP file header + DIB header size so arbitrary text starting with "BM" is rejected.
+    if bytes.len() >= 54 && bytes.starts_with(b"BM") {
+        let declared_size = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize;
+        let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+        if matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124)
+            && declared_size >= 54
+            && declared_size <= bytes.len().saturating_add(16)
+        {
+            return Some("image/bmp".into());
+        }
     }
     None
 }
@@ -164,10 +194,58 @@ pub fn guess_media_type(hint: Option<&str>, url: &str) -> String {
     try_guess_media_type(hint, url).unwrap_or_else(|| "image/png".to_string())
 }
 
+fn allowed_local_image_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    let push_canon = |roots: &mut Vec<std::path::PathBuf>, p: std::path::PathBuf| {
+        if let Ok(c) = std::fs::canonicalize(&p) {
+            if !roots.contains(&c) {
+                roots.push(c);
+            }
+        }
+    };
+    push_canon(&mut roots, std::env::temp_dir());
+    #[cfg(unix)]
+    {
+        push_canon(&mut roots, std::path::PathBuf::from("/tmp"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        push_canon(&mut roots, std::path::PathBuf::from("/private/var/folders"));
+    }
+    if let Some(cache) = dirs::cache_dir() {
+        push_canon(&mut roots, cache);
+    }
+    roots
+}
+
+fn parse_local_file_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    if let Some(_rest) = raw.strip_prefix("file://") {
+        let parsed = reqwest::Url::parse(raw)
+            .map_err(|e| format!("invalid file URI: {e}"))?;
+        let host = parsed.host_str().unwrap_or("");
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            return Err("remote file URI hosts are not allowed".into());
+        }
+        return parsed
+            .to_file_path()
+            .map_err(|_| "file URI is not a valid local path".to_string());
+    }
+    if raw.starts_with("//") || raw.starts_with("\\\\") {
+        return Err("UNC/network paths are not allowed".into());
+    }
+    Ok(std::path::PathBuf::from(raw))
+}
+
 fn read_local_image(path: &str) -> Result<InlineImage, String> {
-    let real = path.strip_prefix("file://").unwrap_or(path);
+    let candidate = parse_local_file_path(path)?;
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("local image path resolution failed: {e}"))?;
+    let roots = allowed_local_image_roots();
+    if !roots.iter().any(|r| canonical.starts_with(r)) {
+        return Err("local image path is outside allowed temporary/cache directories".into());
+    }
     let meta =
-        std::fs::metadata(real).map_err(|e| format!("local image metadata failed: {e}"))?;
+        std::fs::metadata(&canonical).map_err(|e| format!("local image metadata failed: {e}"))?;
     if !meta.is_file() {
         return Err("local image path is not a regular file".into());
     }
@@ -178,7 +256,7 @@ fn read_local_image(path: &str) -> Result<InlineImage, String> {
             MAX_REMOTE_IMAGE_BYTES
         ));
     }
-    let bytes = std::fs::read(real).map_err(|e| format!("local image read failed: {e}"))?;
+    let bytes = std::fs::read(&canonical).map_err(|e| format!("local image read failed: {e}"))?;
     if bytes.is_empty() {
         return Err("image payload is empty".into());
     }
@@ -199,9 +277,25 @@ fn read_local_image(path: &str) -> Result<InlineImage, String> {
     })
 }
 
+fn build_pinned_image_client(
+    host: &str,
+    addrs: Option<&[std::net::SocketAddr]>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(resolved) = addrs {
+        builder = builder.resolve_to_addrs(host, resolved);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("failed to build image HTTP client: {e}"))
+}
+
 /// Turn one image reference into inline bytes.
 async fn resolve_ref(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     url: &str,
     hint: Option<&str>,
     api_key: Option<&str>,
@@ -212,34 +306,72 @@ async fn resolve_ref(
     }
     // Local file reference (clipboard / temp-file attachments).
     if url.starts_with("file://") || url.starts_with('/') {
-        return read_local_image(url);
+        let owned = url.to_string();
+        return tokio::task::spawn_blocking(move || read_local_image(&owned))
+            .await
+            .map_err(|e| format!("local image read task failed: {e}"))?;
     }
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("unsupported image reference scheme".to_string());
     }
 
-    let validated_url = validate_remote_image_url(url).await?;
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = url.to_string();
+    let mut current_parsed = reqwest::Url::parse(&current_url)
+        .map_err(|e| format!("invalid image URL: {e}"))?;
+    let initial_host = current_parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
 
-    let mut req = client
-        .get(validated_url.clone())
-        .timeout(Duration::from_secs(30))
-        .header("user-agent", "ProviderDock-Gateway/1.0");
+    let (mut resp, final_url) = {
+        let mut hops = 0usize;
+        loop {
+            let (validated_url, resolved_addrs) = validate_remote_image_url(&current_url).await?;
+            let host = validated_url
+                .host_str()
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                .unwrap_or_default();
+            let pinned_client = build_pinned_image_client(&host, resolved_addrs.as_deref())?;
+            let mut req = pinned_client
+                .get(validated_url.clone())
+                .header("user-agent", "ProviderDock-Gateway/1.0");
 
-    if is_google_files_uri(validated_url.as_str()) {
-        if let Some(k) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-            req = req.header("x-goog-api-key", k);
-            req = req.header("authorization", format!("Bearer {}", k));
+            // Attach Gemini auth key strictly on the initial verified Gemini host only.
+            if hops == 0
+                && host == initial_host
+                && is_google_files_uri(validated_url.as_str())
+            {
+                if let Some(k) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+                    req = req.header("x-goog-api-key", k);
+                    req = req.header("authorization", format!("Bearer {}", k));
+                }
+            }
+
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("image download failed: {}", e.without_url()))?;
+            let status = resp.status();
+            if status.is_redirection() {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err("image download exceeded redirect limit".into());
+                }
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| "redirect response missing Location header".to_string())?;
+                current_parsed = validated_url
+                    .join(loc)
+                    .map_err(|e| format!("invalid redirect Location: {e}"))?;
+                current_url = current_parsed.to_string();
+                continue;
+            }
+            break (resp, validated_url.to_string());
         }
-    }
-
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| format!("image download failed: {e}"))?;
-    let final_url = resp.url().as_str().to_string();
-    if final_url != validated_url.as_str() {
-        validate_remote_image_url(&final_url).await?;
-    }
+    };
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("image download failed: upstream returned {status}"));
@@ -261,7 +393,7 @@ async fn resolve_ref(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| format!("image download failed: {e}"))?
+        .map_err(|e| format!("image download failed: {}", e.without_url()))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_IMAGE_BYTES {
             return Err(format!(
@@ -520,11 +652,31 @@ mod tests {
     #[test]
     fn classifies_google_files_uri() {
         assert!(is_google_files_uri("https://generativelanguage.googleapis.com/v1beta/files/abc"));
-        assert!(is_google_files_uri("https://lh3.googleusercontent.com/abc"));
+        assert!(!is_google_files_uri("https://lh3.googleusercontent.com/abc"));
+        assert!(!is_google_files_uri("https://drive.google.com/file/d/abc"));
         assert!(!is_google_files_uri("https://example.com/a.png"));
         assert!(!is_google_files_uri("https://evil.example/googleusercontent.com.png"));
         assert!(!is_google_files_uri("https://evil.example/img.png?x=generativelanguage.googleapis.com"));
         assert!(!is_google_files_uri("http://generativelanguage.googleapis.com/v1beta/files/abc"));
+    }
+
+    #[test]
+    fn rejects_bm_text_and_extended_private_ips() {
+        assert!(sniff_media_type(b"BM_SECRET_CONFIG=1").is_none());
+        let mut valid_bmp = vec![0u8; 54];
+        valid_bmp[0] = b'B';
+        valid_bmp[1] = b'M';
+        valid_bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        valid_bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        assert_eq!(sniff_media_type(&valid_bmp).as_deref(), Some("image/bmp"));
+
+        assert!(is_disallowed_ip("0.0.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("100.100.100.200".parse().unwrap()));
+        assert!(is_disallowed_ip("198.18.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("::127.0.0.1".parse().unwrap()));
+        assert!(is_disallowed_ip("64:ff9b::127.0.0.1".parse().unwrap()));
+        assert!(!is_disallowed_ip("8.8.8.8".parse().unwrap()));
     }
 
     #[tokio::test]

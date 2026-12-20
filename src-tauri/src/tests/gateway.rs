@@ -2198,3 +2198,81 @@ async fn gateway_command_provider_always_sends_commandcode_session_id() {
         Some("explicit-cmd-ses-99")
     );
 }
+
+#[tokio::test]
+async fn gateway_enforces_auth_origin_host_content_type_and_path_traversal() {
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    app.gateway.set_expected_auth_token(Some("secret-gw-token".into()));
+
+    // Missing token -> 401
+    let r_no_tok = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_no_tok.starts_with("HTTP/1.1 401"), "got: {r_no_tok}");
+
+    // Wrong token -> 401
+    let r_bad_tok = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nAuthorization: Bearer wrong\r\n\r\n",
+    )
+    .await;
+    assert!(r_bad_tok.starts_with("HTTP/1.1 401"), "got: {r_bad_tok}");
+
+    // Valid Bearer token -> passes auth gate (reaches /v1/models local handler -> 200)
+    let r_ok_bearer = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nAuthorization: Bearer secret-gw-token\r\n\r\n",
+    )
+    .await;
+    assert!(r_ok_bearer.starts_with("HTTP/1.1 200"), "got: {r_ok_bearer}");
+
+    // Valid x-api-key -> passes auth gate
+    let r_ok_apikey = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: localhost:18080\r\nx-api-key: secret-gw-token\r\n\r\n",
+    )
+    .await;
+    assert!(r_ok_apikey.starts_with("HTTP/1.1 200"), "got: {r_ok_apikey}");
+
+    // Origin header -> 403
+    let r_origin = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nAuthorization: Bearer secret-gw-token\r\n\r\n",
+    )
+    .await;
+    assert!(r_origin.starts_with("HTTP/1.1 403"), "got: {r_origin}");
+
+    // DNS rebinding Host header -> 403
+    let r_host = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: rebind.attacker.example:18080\r\nAuthorization: Bearer secret-gw-token\r\n\r\n",
+    )
+    .await;
+    assert!(r_host.starts_with("HTTP/1.1 403"), "got: {r_host}");
+
+    // CORS simple Content-Type: text/plain -> 415
+    let r_ct = send_to_gateway_pipeline(
+        app.clone(),
+        b"POST /route/claude/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nAuthorization: Bearer secret-gw-token\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    .await;
+    assert!(r_ct.starts_with("HTTP/1.1 415"), "got: {r_ct}");
+
+    // Path traversal -> 400
+    let r_trav = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/custom/../../admin HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-gw-token\r\n\r\n",
+    )
+    .await;
+    assert!(r_trav.starts_with("HTTP/1.1 400"), "got: {r_trav}");
+
+    // Health endpoint remains unauthenticated
+    let r_health = send_to_gateway_pipeline(
+        app,
+        b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert!(r_health.starts_with("HTTP/1.1 200"), "got: {r_health}");
+}
