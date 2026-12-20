@@ -11,6 +11,7 @@ use std::sync::Mutex;
 static MASTER_KEY_CACHE: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
 fn create_master_key_exclusive(key_path: &std::path::Path, hex: &str) -> std::io::Result<()> {
+    let tmp_path = key_path.with_file_name(format!(".master.key.{}.tmp", std::process::id()));
     #[cfg(unix)]
     let mut f = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -18,19 +19,24 @@ fn create_master_key_exclusive(key_path: &std::path::Path, hex: &str) -> std::io
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(key_path)?
+            .open(&tmp_path)?
     };
     #[cfg(not(unix))]
     let mut f = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(key_path)?;
+        .open(&tmp_path)?;
     if let Err(e) = f.write_all(hex.as_bytes()).and_then(|()| f.sync_all()) {
         drop(f);
-        let _ = fs::remove_file(key_path);
+        let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
-    Ok(())
+    drop(f);
+    // Hard-link publishes the complete, synced file atomically without overwriting
+    // an existing `.master.key` (and prevents another process from observing 0 bytes).
+    let link_res = fs::hard_link(&tmp_path, key_path);
+    let _ = fs::remove_file(&tmp_path);
+    link_res
 }
 
 fn read_existing_master_key(key_path: &std::path::Path) -> Result<[u8; 32], String> {
@@ -176,26 +182,6 @@ pub fn decrypt_checked(ciphertext: &str) -> Result<String, String> {
         return String::from_utf8(plain).map_err(|_| "旧版解密结果非有效 UTF-8".to_string());
     }
     Ok(ciphertext.to_string())
-}
-
-pub fn encrypt(plaintext: &str) -> String {
-    match encrypt_checked(plaintext) {
-        Ok(c) => c,
-        Err(e) => {
-            crate::logger::warn("providerdock.crypto", &e);
-            String::new()
-        }
-    }
-}
-
-pub fn decrypt(ciphertext: &str) -> String {
-    match decrypt_checked(ciphertext) {
-        Ok(p) => p,
-        Err(e) => {
-            crate::logger::warn("providerdock.crypto", &e);
-            String::new()
-        }
-    }
 }
 
 #[cfg(test)]

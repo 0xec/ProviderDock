@@ -112,8 +112,14 @@ fn expand_env_vars(path: &str) -> PathBuf {
                 name.push(chars[j]);
                 j += 1;
             }
-            if braced && j < chars.len() && chars[j] == '}' {
-                j += 1;
+            if braced {
+                if j < chars.len() && chars[j] == '}' {
+                    j += 1;
+                } else {
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
             }
             if !name.is_empty() {
                 if let Ok(val) = std::env::var(&name) {

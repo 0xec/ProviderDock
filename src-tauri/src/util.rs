@@ -22,9 +22,14 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+fn write_atomic_inner(
+    real: &Path,
+    bytes: &[u8],
+    private_file: bool,
+    private_parent: bool,
+) -> std::io::Result<()> {
     if let Some(parent) = real.parent() {
-        if private {
+        if private_parent {
             ensure_private_dir(parent)?;
         } else {
             fs::create_dir_all(parent)?;
@@ -48,7 +53,7 @@ fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Resu
             use std::os::unix::fs::OpenOptionsExt;
             let mut opts = fs::OpenOptions::new();
             opts.write(true).create_new(true);
-            if private {
+            if private_file {
                 opts.mode(0o600);
             }
             opts.open(&tmp)?
@@ -70,6 +75,7 @@ fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Resu
 
     match fs::rename(&tmp, real) {
         Ok(()) => Ok(()),
+        #[cfg(windows)]
         Err(first_err) => {
             // On Windows, rename fails if destination already exists; swap via backup file.
             let bak = real.with_file_name(format!(
@@ -95,6 +101,11 @@ fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Resu
                 }
             }
         }
+        #[cfg(not(windows))]
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
 }
 
@@ -102,13 +113,20 @@ fn write_atomic_inner(real: &Path, bytes: &[u8], private: bool) -> std::io::Resu
 /// directory, `sync_all`, then rename over the target. Never falls back to
 /// non-atomic in-place writes.
 pub fn write_atomic(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_inner(real, bytes, false)
+    write_atomic_inner(real, bytes, false, false)
 }
 
 /// Write `bytes` to `real` atomically with owner-only permissions (`0o600`) on
-/// Unix applied at temp-file creation time (no world-readable TOCTOU window).
+/// Unix applied at temp-file creation time, AND tighten the parent directory to
+/// `0o700` (only use for app-owned private directories, never `$HOME` or `/tmp`).
 pub fn write_atomic_private(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_inner(real, bytes, true)
+    write_atomic_inner(real, bytes, true, true)
+}
+
+/// Write `bytes` to `real` atomically with owner-only file permissions (`0o600`)
+/// on Unix without changing the permissions of an existing parent directory.
+pub fn write_atomic_mode_0600(real: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_inner(real, bytes, true, false)
 }
 
 #[cfg(test)]

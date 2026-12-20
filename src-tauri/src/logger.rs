@@ -109,6 +109,44 @@ fn redact_prefix_ci(text: &str, prefix: &str, replacement: &str) -> String {
     out
 }
 
+fn redact_after_ws_ci(text: &str, prefix: &str, replacement: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = prefix.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let mut after = start + prefix.len();
+        out.push_str(&text[pos..start]);
+        out.push_str(replacement);
+        let ws_len = text[after..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if ws_len > 0 {
+            out.push_str(&text[after..after + ws_len]);
+            after += ws_len;
+        }
+        // Preserve opening quote for JSON/KV values such as `"apiKey": "secret"`.
+        if let Some(q) = text[after..].chars().next().filter(|c| *c == '"' || *c == '\'') {
+            out.push(q);
+            after += q.len_utf8();
+        }
+        out.push_str("***");
+        let rest = &text[after..];
+        match rest.find(is_token_delim) {
+            Some(end) => pos = after + end,
+            None => {
+                pos = text.len();
+                break;
+            }
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 fn redact_url_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
@@ -133,8 +171,20 @@ fn redact_url_userinfo(text: &str) -> String {
 fn redact_secrets(text: &str) -> String {
     let mut s = redact_url_userinfo(text);
     for (prefix, repl) in [
-        ("Bearer ", "Bearer ***"),
-        ("Basic ", "Basic ***"),
+        ("Bearer ", "Bearer "),
+        ("Basic ", "Basic "),
+        ("x-api-key:", "x-api-key:"),
+        ("x-goog-api-key:", "x-goog-api-key:"),
+        ("x-amz-security-token:", "x-amz-security-token:"),
+        ("authorization:", "authorization:"),
+        ("cookie:", "cookie:"),
+        ("\"apiKey\":", "\"apiKey\":"),
+        ("\"api_key\":", "\"api_key\":"),
+        ("\"secretAccessKey\":", "\"secretAccessKey\":"),
+    ] {
+        s = redact_after_ws_ci(&s, prefix, repl);
+    }
+    for (prefix, repl) in [
         ("sk-", "sk-***"),
         ("AIza", "AIza***"),
         ("ghp_", "ghp_***"),
@@ -142,21 +192,16 @@ fn redact_secrets(text: &str) -> String {
         ("github_pat_", "github_pat_***"),
         ("AKIA", "AKIA***"),
         ("ASIA", "ASIA***"),
-        ("x-api-key:", "x-api-key:***"),
-        ("x-goog-api-key:", "x-goog-api-key:***"),
-        ("authorization:", "authorization:***"),
         ("Credential=", "Credential=***"),
         ("Signature=", "Signature=***"),
         ("api_key=", "api_key=***"),
         ("apikey=", "apikey=***"),
         ("access_token=", "access_token=***"),
+        ("passphrase=", "passphrase=***"),
+        ("password=", "password=***"),
         ("token=", "token=***"),
         ("secret=", "secret=***"),
         ("key=", "key=***"),
-        ("\"apiKey\":\"", "\"apiKey\":\"***"),
-        ("\"apiKey\": \"", "\"apiKey\": \"***"),
-        ("\"secretAccessKey\":\"", "\"secretAccessKey\":\"***"),
-        ("\"secretAccessKey\": \"", "\"secretAccessKey\": \"***"),
     ] {
         s = redact_prefix_ci(&s, prefix, repl);
     }
