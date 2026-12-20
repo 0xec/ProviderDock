@@ -14,7 +14,7 @@ pub(crate) fn get_snapshot(app: tauri::State<'_, App>) -> Value {
         "skillAgents": ops::skills_ops::skill_agents_model(),
         "usageLogs": ops::usage::logs(&hub, 1000),
         "settings": ops::settings::get_settings(&hub),
-        "centralSkillsDir": paths::central_skills_dir().to_string_lossy().to_string(),
+        "centralSkillsDir": paths::display_path(&paths::central_skills_dir()),
     })
 }
 

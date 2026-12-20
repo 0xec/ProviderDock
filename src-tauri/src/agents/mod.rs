@@ -326,7 +326,7 @@ pub trait Agent: Send + Sync {
         let real = crate::paths::expand_home(&raw_path);
         if !real.is_file() {
             return Ok(CurrentConfigView {
-                path: raw_path,
+                path: crate::paths::display_path(std::path::Path::new(&raw_path)),
                 exists: false,
                 content: String::new(),
             });
@@ -334,7 +334,7 @@ pub trait Agent: Send + Sync {
         let content = std::fs::read_to_string(&real)
             .map_err(|e| format!("无法读取配置文件 {}：{}", real.display(), e))?;
         Ok(CurrentConfigView {
-            path: raw_path,
+            path: crate::paths::display_path(std::path::Path::new(&raw_path)),
             exists: true,
             content,
         })

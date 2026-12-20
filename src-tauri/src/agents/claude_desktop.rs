@@ -216,7 +216,7 @@ impl Agent for ClaudeDesktopAgent {
     }
 
     fn display_config_path(&self) -> String {
-        profile_path().display().to_string()
+        crate::paths::display_path(&profile_path())
     }
 
     // ---- Thinking tiers ----

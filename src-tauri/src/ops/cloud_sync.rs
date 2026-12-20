@@ -113,7 +113,7 @@ pub fn get_cloud_sync_state(app: &AppState) -> Value {
     };
     let icloud_profile_dir = icloud_base
         .as_ref()
-        .map(|b| b.join(&profile).to_string_lossy().to_string())
+        .map(|b| crate::paths::display_path(&b.join(&profile)))
         .unwrap_or_default();
 
     json!({
@@ -141,9 +141,9 @@ pub fn get_cloud_sync_state(app: &AppState) -> Value {
         },
         "syncing": app.cloud_sync.is_syncing(),
         "icloudAvailable": icloud_available,
-        "icloudServiceDir": icloud_base.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "icloudServiceDir": icloud_base.map(|p| crate::paths::display_path(&p)).unwrap_or_default(),
         "icloudProfileDir": icloud_profile_dir,
-        "rollbackPath": crate::paths::cloud_sync_rollback_path().to_string_lossy().to_string(),
+        "rollbackPath": crate::paths::display_path(&crate::paths::cloud_sync_rollback_path()),
     })
 }
 
@@ -221,7 +221,10 @@ pub async fn test_cloud_sync_connection(
     backend.test_connection().await?;
     Ok(match &backend {
         StorageBackend::Icloud(s) => {
-            format!("✓ iCloud 服务目录已就绪：{}", s.profile_dir().display())
+            format!(
+                "✓ iCloud 服务目录已就绪：{}",
+                crate::paths::display_path(s.profile_dir())
+            )
         }
         StorageBackend::S3(_) => {
             format!("✓ S3 兼容存储连接成功（存储桶：{}）", candidate.s3.bucket)

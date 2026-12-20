@@ -231,7 +231,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "id": ag.id,
             "name": ag.display_name,
             "glyph": ag.icon_glyph,
-            "configPath": agent.display_config_path(),
+            "configPath": crate::paths::display_path(std::path::Path::new(&agent.display_config_path())),
             "supportsMultiProvider": ag.supports_multi_provider,
             "installed": installed,
             "enabled": plan.enabled,

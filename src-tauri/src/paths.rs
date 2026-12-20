@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const APP_DIR_NAME: &str = ".providerdock";
 
@@ -95,6 +95,23 @@ pub fn expand_home(path: &str) -> PathBuf {
     expand_env_vars(path)
 }
 
+/// 将用户主目录下的路径缩写为 `~/...`（Windows 下使用 `~\...`）供界面展示。
+pub fn display_path(path: &Path) -> String {
+    display_path_with_home(path, home_dir().as_deref())
+}
+
+fn display_path_with_home(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Ok(rel) = path.strip_prefix(home) {
+            return format!("~{}{}", std::path::MAIN_SEPARATOR, rel.to_string_lossy());
+        }
+    }
+    path.to_string_lossy().to_string()
+}
+
 fn expand_env_vars(path: &str) -> PathBuf {
     let mut out = String::new();
     let chars: Vec<char> = path.chars().collect();
@@ -147,4 +164,35 @@ fn expand_env_vars(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_path_abbreviates_home_directory() {
+        let home = Path::new("/Users/alice");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            display_path_with_home(Path::new("/Users/alice"), Some(home)),
+            "~"
+        );
+        assert_eq!(
+            display_path_with_home(Path::new("/Users/alice/.providerdock/skills"), Some(home)),
+            format!("~{sep}.providerdock/skills")
+        );
+        assert_eq!(
+            display_path_with_home(Path::new("/Users/alice2/.providerdock/skills"), Some(home)),
+            "/Users/alice2/.providerdock/skills"
+        );
+        assert_eq!(
+            display_path_with_home(Path::new("/opt/providerdock/skills"), Some(home)),
+            "/opt/providerdock/skills"
+        );
+        assert_eq!(
+            display_path_with_home(Path::new("/Users/alice/.providerdock/skills"), None),
+            "/Users/alice/.providerdock/skills"
+        );
+    }
 }
