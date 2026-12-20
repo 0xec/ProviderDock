@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -15,8 +15,12 @@ import {
 } from "antd";
 import {
   CheckCircleOutlined,
+  CheckOutlined,
+  CodeOutlined,
+  CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  LinkOutlined,
   LoadingOutlined,
   MinusCircleOutlined,
   PlusOutlined,
@@ -24,7 +28,7 @@ import {
 import { useMcpTests, useSnapshot, useToast, type McpTestState } from "../store";
 import { api, type McpServer } from "../api";
 import { Icon } from "../components/Icon";
-import { Collapsible, staggerDelay, toHex } from "../components/ui";
+import { Collapsible, Pill, staggerDelay, toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
 
 const { Text, Title } = Typography;
@@ -32,6 +36,10 @@ const { Text, Title } = Typography;
 function isRemoteTransport(t: string) {
   const s = (t || "").trim().toLowerCase();
   return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("sse ") || s.startsWith("sse:");
+}
+
+function isSourceDesc(desc: string) {
+  return desc.trim().startsWith("扫描自 ");
 }
 
 function formatTestTooltip(state: McpTestState): string {
@@ -64,6 +72,15 @@ export default function McpPage() {
   const [isRemote, setIsRemote] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
   // 远程 MCP 请求头：KEY:VALUE 行列表，保存时随表单一起写入
   const nextKvIdRef = useRef(1);
   const makeKvRow = (key = "", value = "") => ({ id: nextKvIdRef.current++, key, value });
@@ -71,6 +88,22 @@ export default function McpPage() {
   // 本地命令环境变量：KEY:VALUE 行列表
   const [envRows, setEnvRows] = useState<{ id: number; key: string; value: string }[]>([]);
   const [form] = Form.useForm();
+
+  const copyTransport = async (id: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId((cur) => (cur === id ? null : cur));
+        copyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      toast("⚠ 复制失败，请手动选中复制");
+    }
+  };
 
   const openNew = () => {
     setEditing(null);
@@ -223,6 +256,9 @@ export default function McpPage() {
         >
           {mcpServers.map((m, idx) => {
             const remote = isRemoteTransport(m.transport);
+            const trimmedDesc = (m.desc ?? "").trim();
+            const sourceLabel = isSourceDesc(trimmedDesc) ? trimmedDesc : "";
+            const customDesc = sourceLabel ? "" : trimmedDesc;
             const testState = mcpTestStates[m.id];
             return (
               <div
@@ -236,7 +272,7 @@ export default function McpPage() {
               >
                 <Flex vertical gap={6}>
                   <Flex align="center" justify="space-between" gap={12}>
-                    <Flex align="center" gap={8} style={{ minWidth: 0, flex: 1 }}>
+                    <Flex align="center" gap={8} wrap style={{ minWidth: 0, flex: 1 }}>
                       {testState && (
                         <Tooltip title={formatTestTooltip(testState)} mouseEnterDelay={0.15}>
                           <span
@@ -300,6 +336,7 @@ export default function McpPage() {
                           ? ` · ${Object.keys(m.env).length} 个环境变量`
                           : ""}
                       </span>
+                      {sourceLabel && <Pill tone="accent">{sourceLabel}</Pill>}
                     </Flex>
 
                     <Space size={2} style={{ flexShrink: 0 }}>
@@ -332,8 +369,8 @@ export default function McpPage() {
                     </Space>
                   </Flex>
 
-                  {m.desc && (
-                    <Tooltip title={m.desc} placement="topLeft" mouseEnterDelay={0.4}>
+                  {customDesc && (
+                    <Tooltip title={customDesc} placement="topLeft" mouseEnterDelay={0.4}>
                       <div
                         style={{
                           fontSize: 12,
@@ -344,25 +381,59 @@ export default function McpPage() {
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {m.desc}
+                        {customDesc}
                       </div>
                     </Tooltip>
                   )}
 
                   <Tooltip title={m.transport} placement="topLeft" mouseEnterDelay={0.4}>
-                    <div
-                      style={{
-                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                        fontSize: 12,
-                        lineHeight: "18px",
-                        color: token.colorTextTertiary,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
+                    <Input
+                      readOnly
+                      size="small"
+                      value={m.transport}
+                      aria-label={remote ? "远程服务器 URL" : "本地启动命令"}
+                      prefix={
+                        remote ? (
+                          <LinkOutlined style={{ color: token.colorTextTertiary, fontSize: 12 }} />
+                        ) : (
+                          <CodeOutlined style={{ color: token.colorTextTertiary, fontSize: 12 }} />
+                        )
+                      }
+                      suffix={
+                        <Tooltip title={copiedId === m.id ? "已复制" : "复制"}>
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label={copiedId === m.id ? "已复制" : "复制"}
+                            icon={
+                              copiedId === m.id ? (
+                                <CheckOutlined style={{ fontSize: 12, color: token.colorSuccess }} />
+                              ) : (
+                                <CopyOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                              )
+                            }
+                            onClick={() => void copyTransport(m.id, m.transport)}
+                            style={{ width: 22, height: 22, minWidth: 22, padding: 0 }}
+                          />
+                        </Tooltip>
+                      }
+                      styles={{
+                        input: {
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                          fontSize: 12,
+                          color: token.colorText,
+                        },
                       }}
-                    >
-                      {m.transport}
-                    </div>
+                      style={{
+                        background: isDarkMode(settings)
+                          ? "rgba(255, 255, 255, 0.035)"
+                          : token.colorFillQuaternary,
+                        borderColor: token.colorBorderSecondary,
+                        borderRadius: 6,
+                        paddingBlock: 3,
+                        paddingInline: 9,
+                      }}
+                    />
                   </Tooltip>
 
                   {agents.length > 0 && (
