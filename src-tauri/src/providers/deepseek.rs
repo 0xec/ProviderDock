@@ -53,13 +53,21 @@ impl Provider for DeepSeekProvider {
         ep
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.deepseek.com"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
-        let url = if sub.quota_endpoint.trim().is_empty() {
-            "https://api.deepseek.com/user/balance"
-        } else {
-            sub.quota_endpoint.trim()
-        };
-        Some(QuotaRequest::get(url).bearer(&sub.api_key))
+        let custom = sub.quota_endpoint.trim();
+        if custom.is_empty() {
+            if !self.allows_builtin_quota_endpoint(sub) {
+                return None;
+            }
+            return Some(
+                QuotaRequest::get("https://api.deepseek.com/user/balance").bearer(&sub.api_key),
+            );
+        }
+        Some(QuotaRequest::get(custom).bearer(&sub.api_key))
     }
 
     fn parse_quota_response(&self, _status: u16, body: &str) -> Result<QuotaSnapshot, String> {

@@ -51,6 +51,10 @@ impl Provider for GrokProvider {
         WireProtocol::OpenAiChat
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.x.ai", "management-api.x.ai"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let team_raw = sub.team_id.trim();
         let team = if team_raw.is_empty()
@@ -64,6 +68,9 @@ impl Provider for GrokProvider {
         };
         let mut url = sub.quota_endpoint.trim().to_string();
         if url.is_empty() {
+            if !self.allows_builtin_quota_endpoint(sub) {
+                return None;
+            }
             url = if team.is_empty() {
                 "https://api.x.ai/v1/api-key".to_string()
             } else {

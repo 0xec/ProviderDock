@@ -28,7 +28,8 @@ pub fn write_custom_env(
     for key in previous.keys() {
         env.remove(key);
     }
-    for (key, value) in next {
+    let next = crate::agents::env_policy::validate_env_map(next.clone())?;
+    for (key, value) in &next {
         env.insert(key.clone(), json!(value));
     }
     if env.is_empty() {
@@ -107,9 +108,11 @@ pub(crate) fn render_claude_code_settings(ctx: &PlanCtx<'_>, mut root: Value) ->
             obj.remove("model");
         }
     }
-    // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值。
+    // 用户显式配置的自定义 ENV 优先级最高，可覆盖生成值（仍必须通过安全策略）。
     for (key, value) in &plan.env {
-        env.insert(key.clone(), json!(value));
+        if crate::agents::env_policy::is_allowed_env_key(key) {
+            env.insert(key.trim().to_string(), json!(value));
+        }
     }
     root["env"] = Value::Object(env);
 

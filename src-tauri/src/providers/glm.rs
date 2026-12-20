@@ -66,8 +66,15 @@ impl Provider for GlmProvider {
         ep.to_string()
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["open.bigmodel.cn"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let custom = sub.quota_endpoint.trim();
+        if custom.is_empty() && !self.allows_builtin_quota_endpoint(sub) {
+            return None;
+        }
         let url = if custom.is_empty() {
             format!(
                 "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type={}",

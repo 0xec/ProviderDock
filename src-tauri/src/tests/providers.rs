@@ -686,3 +686,98 @@ async fn live_quota_smoke_from_dotenv() {
     }
 }
 
+
+#[test]
+fn builtin_quota_requests_require_official_endpoint_without_explicit_quota_url() {
+    // (provider id, official endpoint, quota mode)
+    let cases: &[(&str, &str, QuotaMode)] = &[
+        ("deepseek", "https://api.deepseek.com/v1", QuotaMode::Balance),
+        ("glm", "https://open.bigmodel.cn/api/coding/paas/v4", QuotaMode::Window),
+        ("stepfun", "https://api.stepfun.com/step_plan/v1", QuotaMode::Window),
+        ("mimo", "https://token-plan-cn.xiaomimimo.com/v1", QuotaMode::Window),
+        ("minimax", "https://api.minimaxi.com/v1", QuotaMode::Window),
+        ("command", "https://api.commandcode.ai/provider/v1", QuotaMode::Balance),
+        ("grok", "https://api.x.ai/v1", QuotaMode::Balance),
+        ("opencode", "https://opencode.ai/inference/go/openai/v1", QuotaMode::Window),
+    ];
+    for &(id, official_ep, mode) in cases {
+        let prov = providers::registry().get(id).unwrap();
+        let official = SubscriptionAccount {
+            id: format!("sub_{id}_official"),
+            provider_id: id.into(),
+            endpoint: official_ep.into(),
+            api_key: "sk-test".into(),
+            quota_mode: mode,
+            ..Default::default()
+        };
+        let req = prov
+            .build_quota_request(&official)
+            .unwrap_or_else(|| panic!("{id}: official endpoint must support built-in quota"));
+        assert!(
+            req.url.starts_with("https://"),
+            "{id}: unexpected built-in quota url {}",
+            req.url
+        );
+
+        // A relay/custom inference endpoint must not receive the stored key on the
+        // vendor's official quota host unless the user sets quota_endpoint explicitly.
+        let relay = SubscriptionAccount {
+            endpoint: "https://relay.example/v1".into(),
+            ..official.clone()
+        };
+        assert!(
+            prov.build_quota_request(&relay).is_none(),
+            "{id}: custom endpoint leaked built-in quota request"
+        );
+
+        // Explicit quota_endpoint is honored for custom endpoints.
+        let explicit = SubscriptionAccount {
+            endpoint: "https://relay.example/v1".into(),
+            quota_endpoint: "https://relay.example/quota".into(),
+            ..official.clone()
+        };
+        let custom_req = prov
+            .build_quota_request(&explicit)
+            .unwrap_or_else(|| panic!("{id}: explicit quota endpoint must be used"));
+        assert_eq!(custom_req.url, "https://relay.example/quota");
+
+        // Look-alike host suffix is not official.
+        let official_host = reqwest::Url::parse(official_ep).unwrap().host_str().unwrap().to_string();
+        let lookalike = SubscriptionAccount {
+            endpoint: format!("https://{official_host}.evil.example/v1"),
+            ..official.clone()
+        };
+        assert!(
+            prov.build_quota_request(&lookalike).is_none(),
+            "{id}: look-alike host must not be treated as official"
+        );
+    }
+
+    // MiniMax international official host selects the minimax.io quota endpoint.
+    let minimax = providers::registry().get("minimax").unwrap();
+    let intl = SubscriptionAccount {
+        id: "sub_mm_intl".into(),
+        provider_id: "minimax".into(),
+        endpoint: "https://api.minimax.io/v1".into(),
+        api_key: "sk-test".into(),
+        quota_mode: QuotaMode::Window,
+        ..Default::default()
+    };
+    assert!(minimax
+        .build_quota_request(&intl)
+        .unwrap()
+        .url
+        .contains("api.minimax.io"));
+
+    // OpenCode only treats an exact `/go` path segment as Go mode.
+    let oc = providers::registry().get("opencode").unwrap();
+    let google_like = SubscriptionAccount {
+        id: "sub_oc_google".into(),
+        provider_id: "opencode".into(),
+        endpoint: "https://opencode.ai/inference/google/v1".into(),
+        api_key: "sk-test".into(),
+        quota_mode: QuotaMode::Balance,
+        ..Default::default()
+    };
+    assert!(oc.build_quota_request(&google_like).is_none());
+}

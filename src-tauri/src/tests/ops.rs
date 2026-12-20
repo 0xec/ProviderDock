@@ -936,3 +936,70 @@ fn harness_thinking_tier_labels_match_native_ui() {
     assert_eq!(labels("claude"), vec!["Off", "Low", "Medium", "High", "Xhigh", "Max"]);
     assert_eq!(labels("opencode"), vec!["Off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 }
+
+#[test]
+fn switching_provider_clears_stale_key_endpoint_and_quota_endpoint() {
+    let sub = SubscriptionAccount {
+        id: "sub_switch".into(),
+        provider_id: "deepseek".into(),
+        name: "PM".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: "https://relay.example/v1".into(),
+        quota_endpoint: "https://relay.example/quota".into(),
+        api_key: "sk-old-relay-key".into(),
+        quota_mode: QuotaMode::Window,
+        balance_text: "¥99".into(),
+        last_quota_refresh_text: "01-01 00:00".into(),
+        ..Default::default()
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![]);
+
+    // Same provider, blank key: stored secret and endpoint are preserved.
+    let (id, _) = crate::ops::subscriptions::save_subscription(
+        &app,
+        "sub_switch",
+        "deepseek",
+        "PM",
+        "https://relay.example/v1",
+        "https://relay.example/quota",
+        "",
+        "",
+        "",
+        15,
+        "window",
+        "__default__",
+        true,
+    );
+    assert_eq!(id.as_deref(), Some("sub_switch"));
+    let kept = app.find_sub("sub_switch").unwrap();
+    assert_eq!(kept.api_key, "sk-old-relay-key");
+    assert_eq!(kept.endpoint, "https://relay.example/v1");
+
+    // Switching provider with the old endpoint left in the form and a blank key:
+    // reset to the new provider's official default, drop old key/quota endpoint/quota data.
+    let (id, _) = crate::ops::subscriptions::save_subscription(
+        &app,
+        "sub_switch",
+        "glm",
+        "PM",
+        "https://relay.example/v1",
+        "https://relay.example/quota",
+        "",
+        "",
+        "",
+        15,
+        "window",
+        "__default__",
+        true,
+    );
+    assert_eq!(id.as_deref(), Some("sub_switch"));
+    let switched = app.find_sub("sub_switch").unwrap();
+    assert_eq!(switched.provider_id, "glm");
+    assert_eq!(switched.endpoint, "https://open.bigmodel.cn/api/coding/paas/v4");
+    assert!(switched.quota_endpoint.is_empty());
+    assert!(switched.api_key.is_empty(), "old provider key must be cleared");
+    assert!(switched.balance_text.is_empty());
+    assert!(switched.quota_snapshot.is_none());
+    assert!(switched.last_quota_refresh_text.is_empty());
+    assert!(!switched.protocol.to_lowercase().contains("openai chat"));
+}

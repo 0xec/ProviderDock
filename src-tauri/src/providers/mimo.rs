@@ -65,10 +65,17 @@ impl Provider for MimoProvider {
         }
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.xiaomimimo.com", "token-plan-cn.xiaomimimo.com"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let raw_key = strip_bearer(&sub.api_key);
         let lower = raw_key.to_lowercase();
         let custom = sub.quota_endpoint.trim();
+        if custom.is_empty() && !self.allows_builtin_quota_endpoint(sub) {
+            return None;
+        }
         let url = if !custom.is_empty() {
             custom.to_string()
         } else if sub.quota_mode == QuotaMode::Window {

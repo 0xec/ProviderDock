@@ -201,7 +201,9 @@ fn apply(root: &CstRootNode, plan: &RenderPlan) {
     let env = obj.object_value_or_set("env");
     strip_prefix(&env, "PROVIDERDOCK_");
     for (key, value) in &plan.env {
-        cst_set_prop(&env, key, &json!(value));
+        if crate::agents::env_policy::is_allowed_env_key(key) {
+            cst_set_prop(&env, key.trim(), &json!(value));
+        }
     }
     let auth = obj
         .object_value_or_set("security")

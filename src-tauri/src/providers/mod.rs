@@ -181,6 +181,19 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Official API hosts for this provider. A built-in quota URL (used when
+    /// `quota_endpoint` is empty) may only carry the stored API key when the
+    /// subscription's inference endpoint is empty or on one of these hosts.
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether the provider's hardcoded quota URL may be used for `sub`
+    /// without sending the stored API key to a host the user did not configure.
+    fn allows_builtin_quota_endpoint(&self, sub: &SubscriptionAccount) -> bool {
+        endpoint_matches_official_hosts(sub, self.official_hosts())
+    }
+
     /// Build a single HTTP request to query quota. Simple providers implement this + `parse_quota_response`.
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let url = sub.quota_endpoint.trim();
@@ -370,6 +383,33 @@ pub fn endpoint_looks_anthropic(endpoint: &str) -> bool {
                 .is_some_and(|h| h.to_ascii_lowercase().contains("anthropic"))
                 || u.path().to_ascii_lowercase().contains("/anthropic")
         })
+}
+
+/// True when `sub.endpoint` is empty (provider default) or an HTTPS URL whose
+/// host is exactly one of `official_hosts` (no credentials, no look-alike
+/// suffix hosts). Custom/relay endpoints return false so built-in quota URLs
+/// are never called with that subscription's API key.
+pub fn endpoint_matches_official_hosts(
+    sub: &SubscriptionAccount,
+    official_hosts: &[&str],
+) -> bool {
+    let raw = sub.endpoint.trim();
+    if raw.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    official_hosts
+        .iter()
+        .any(|official| host == official.to_ascii_lowercase())
 }
 
 pub fn validate_quota_url(url: &str) -> Result<(), String> {

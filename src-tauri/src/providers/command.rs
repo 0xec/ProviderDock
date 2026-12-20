@@ -114,8 +114,15 @@ impl Provider for CommandProvider {
         req
     }
 
+    fn official_hosts(&self) -> &'static [&'static str] {
+        &["api.commandcode.ai"]
+    }
+
     fn build_quota_request(&self, sub: &SubscriptionAccount) -> Option<QuotaRequest> {
         let url = if sub.quota_endpoint.trim().is_empty() {
+            if !self.allows_builtin_quota_endpoint(sub) {
+                return None;
+            }
             "https://api.commandcode.ai/alpha/billing/credits"
         } else {
             sub.quota_endpoint.trim()
