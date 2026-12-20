@@ -55,6 +55,8 @@ impl Db {
                     .as_ref()
                     .and_then(|snap| serde_json::to_string(snap).ok())
                     .unwrap_or_default();
+                let api_key_enc = crypto::encrypt_checked(&s.api_key)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
                 stmt.execute(params![
                     s.id,
                     s.provider_id,
@@ -62,7 +64,7 @@ impl Db {
                     s.protocol,
                     s.endpoint,
                     s.quota_endpoint,
-                    crypto::encrypt(&s.api_key),
+                    api_key_enc,
                     s.team_id,
                     s.project_id,
                     s.quota_mode.as_int(),

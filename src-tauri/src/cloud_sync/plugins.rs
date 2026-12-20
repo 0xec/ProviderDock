@@ -106,15 +106,20 @@ impl PluginsRestoreTx {
             let _ = fs::remove_file(self.dir.join(name));
         }
         if let Some(ref prev_dir) = self.prev_dir {
+            let mut all_restored = true;
             for name in &self.moved_old {
                 let src = prev_dir.join(name);
                 let dst = self.dir.join(name);
                 if src.exists() {
                     let _ = fs::remove_file(&dst);
-                    let _ = fs::rename(&src, &dst);
+                    if fs::rename(&src, &dst).is_err() {
+                        all_restored = false;
+                    }
                 }
             }
-            let _ = fs::remove_dir_all(prev_dir);
+            if all_restored {
+                let _ = fs::remove_dir_all(prev_dir);
+            }
         }
     }
 

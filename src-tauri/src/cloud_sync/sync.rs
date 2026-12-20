@@ -72,14 +72,21 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
     if skip_if_unchanged {
         match backend.read_file(META_FILENAME).await {
             Ok(Some(remote_meta_bytes)) => {
-                if let Ok(remote_meta) = serde_json::from_slice::<CloudSyncMeta>(&remote_meta_bytes)
-                {
-                    let unlinked = status.last_synced_content_sha.is_empty();
-                    let remote_changed_by_other = !unlinked
-                        && remote_meta.content_sha256 != status.last_synced_content_sha
-                        && remote_meta.device_id != device_id;
-                    if unlinked || remote_changed_by_other {
-                        let msg = "检测到云端已有其他备份，已跳过自动上传以防覆盖；请手动点击「从云端下载」或「上传到云端」".to_string();
+                match serde_json::from_slice::<CloudSyncMeta>(&remote_meta_bytes) {
+                    Ok(remote_meta) => {
+                        let unlinked = status.last_synced_content_sha.is_empty();
+                        let remote_changed_by_other = !unlinked
+                            && remote_meta.content_sha256 != status.last_synced_content_sha
+                            && remote_meta.device_id != device_id;
+                        if unlinked || remote_changed_by_other {
+                            let msg = "检测到云端已有其他备份，已跳过自动上传以防覆盖；请手动点击「从云端下载」或「上传到云端」".to_string();
+                            status.last_error = msg.clone();
+                            save_status(app, &status);
+                            return Err(msg);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("自动上传前解析云端清单失败，已跳过上传以防覆盖: {}", e);
                         status.last_error = msg.clone();
                         save_status(app, &status);
                         return Err(msg);
@@ -225,13 +232,27 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         if !status.last_synced_content_sha.is_empty() {
             let check_app = app.clone();
             let local_dev = ensure_device_id(app);
-            if let Ok(Ok((_, local_sha))) = tokio::task::spawn_blocking(move || {
+            let export_res = tokio::task::spawn_blocking(move || {
                 export_local_payload(&check_app, &local_dev)
             })
-            .await
-            {
-                if local_sha != status.last_synced_content_sha {
-                    let msg = "本地存在未同步修改且云端有更新，已跳过自动拉取；请手动下载或上传以确认覆盖".to_string();
+            .await;
+            match export_res {
+                Ok(Ok((_, local_sha))) => {
+                    if local_sha != status.last_synced_content_sha {
+                        let msg = "本地存在未同步修改且云端有更新，已跳过自动拉取；请手动下载或上传以确认覆盖".to_string();
+                        status.last_error = msg.clone();
+                        save_status(app, &status);
+                        return Err(msg);
+                    }
+                }
+                Ok(Err(e)) => {
+                    let msg = format!("自动拉取前校验本地状态失败，已跳过覆盖: {}", e);
+                    status.last_error = msg.clone();
+                    save_status(app, &status);
+                    return Err(msg);
+                }
+                Err(e) => {
+                    let msg = format!("自动拉取前校验任务异常，已跳过覆盖: {}", e);
                     status.last_error = msg.clone();
                     save_status(app, &status);
                     return Err(msg);
@@ -296,8 +317,8 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
 
     let computed_sha = compute_payload_content_sha256(&payload);
     if let Some(ref m) = meta {
-        if !m.content_sha256.is_empty() && m.content_sha256 != computed_sha {
-            let err = "云端备份内容校验哈希与 meta.json 不一致，已中止应用".to_string();
+        if m.content_sha256.is_empty() || m.content_sha256 != computed_sha {
+            let err = "云端备份内容校验哈希缺失或与 meta.json 不一致，已中止应用".to_string();
             status.last_error = err.clone();
             save_status(app, &status);
             return Err(err);

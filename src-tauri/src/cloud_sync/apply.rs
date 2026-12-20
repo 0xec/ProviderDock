@@ -136,10 +136,18 @@ pub(crate) fn apply_remote_payload_with_dirs(
             }
             if plan.enabled {
                 if plan.agent_id == "claude" {
-                    if let Err(e) =
-                        crate::agents::claude_code::write_custom_env(&previous_claude_env, &plan.env)
-                    {
-                        warnings.push(format!("刷新 claude ENV 失败: {}", e));
+                    match crate::ops::agents_ops::validate_agent_env_map(plan.env.clone()) {
+                        Ok(safe_env) => {
+                            if let Err(e) = crate::agents::claude_code::write_custom_env(
+                                &previous_claude_env,
+                                &safe_env,
+                            ) {
+                                warnings.push(format!("刷新 claude ENV 失败: {}", e));
+                            }
+                        }
+                        Err(e) => {
+                            warnings.push(format!("已跳过不安全的 claude ENV: {}", e));
+                        }
                     }
                 }
                 if let Err(e) = crate::ops::common::setup_copy(app, &plan.agent_id, &plan) {

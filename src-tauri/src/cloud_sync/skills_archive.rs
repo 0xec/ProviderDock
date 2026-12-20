@@ -37,7 +37,9 @@ fn validate_rel_path(rel_path: &str) -> Result<(), String> {
     if rel_path.is_empty()
         || rel_path.contains('\0')
         || rel_path.contains('\\')
+        || rel_path.contains(':')
         || rel_path.starts_with('/')
+        || rel_path.chars().any(|c| c.is_control())
     {
         return Err(format!("非法的 Skill 文件相对路径: {}", rel_path));
     }
@@ -48,7 +50,42 @@ fn validate_rel_path(rel_path: &str) -> Result<(), String> {
     let mut has_normal = false;
     for comp in p.components() {
         match comp {
-            Component::Normal(_) => has_normal = true,
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.ends_with('.') || s.ends_with(' ') {
+                    return Err(format!("非法的 Skill 归档路径组件: {}", rel_path));
+                }
+                let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+                let is_win_reserved = matches!(
+                    stem.as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                );
+                if is_win_reserved {
+                    return Err(format!("Skill 归档路径包含 Windows 保留名: {}", rel_path));
+                }
+                has_normal = true;
+            }
             _ => return Err(format!("非法的 Skill 归档路径组件: {}", rel_path)),
         }
     }
@@ -260,6 +297,7 @@ pub(super) struct SkillsRestoreTx {
 
 impl SkillsRestoreTx {
     pub(super) fn rollback(&self) {
+        let mut all_restored = true;
         for sid in &self.installed_ids {
             let _ = fs::remove_dir_all(self.central_dir.join(sid));
         }
@@ -268,10 +306,14 @@ impl SkillsRestoreTx {
             let dst = self.central_dir.join(sid);
             if src.exists() {
                 let _ = fs::remove_dir_all(&dst);
-                let _ = fs::rename(&src, &dst);
+                if fs::rename(&src, &dst).is_err() {
+                    all_restored = false;
+                }
             }
         }
-        let _ = fs::remove_dir_all(&self.prev_root);
+        if all_restored {
+            let _ = fs::remove_dir_all(&self.prev_root);
+        }
     }
 
     pub(super) fn commit(self, skill_rows: &[Value], expected_ids: &HashSet<String>, sync_agent_links: bool) -> Vec<String> {

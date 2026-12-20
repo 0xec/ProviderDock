@@ -14,7 +14,7 @@ impl StorageBackend {
         match cfg.provider.as_str() {
             "icloud" => Ok(Self::Icloud(icloud::IcloudStorage::from_system(&profile)?)),
             "s3" => {
-                let sk = crate::crypto::decrypt(&cfg.s3.secret_access_key_enc);
+                let sk = crate::crypto::decrypt_checked(&cfg.s3.secret_access_key_enc)?;
                 let resolved = s3::ResolvedS3Config {
                     region: cfg.s3.region.clone(),
                     bucket: cfg.s3.bucket.clone(),

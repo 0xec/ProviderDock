@@ -314,8 +314,8 @@ mod tests {
         second.encryption_key.clear();
         save_cloud_sync_config(&app, second).unwrap();
         let cfg2 = cloud_sync::load_config(&app);
-        assert_eq!(crate::crypto::decrypt(&cfg2.s3.secret_access_key_enc), "SECRET");
-        assert_eq!(crate::crypto::decrypt(&cfg2.encryption_key_enc), "enc-pass");
+        assert_eq!(crate::crypto::decrypt_checked(&cfg2.s3.secret_access_key_enc).unwrap(), "SECRET");
+        assert_eq!(crate::crypto::decrypt_checked(&cfg2.encryption_key_enc).unwrap(), "enc-pass");
 
         // Explicit clearEncryptionKey clears passphrase back to plaintext mode
         let mut third = base_input(60);
@@ -324,6 +324,6 @@ mod tests {
         save_cloud_sync_config(&app, third).unwrap();
         let cfg3 = cloud_sync::load_config(&app);
         assert!(cfg3.encryption_key_enc.is_empty());
-        assert_eq!(crate::crypto::decrypt(&cfg3.s3.secret_access_key_enc), "SECRET");
+        assert_eq!(crate::crypto::decrypt_checked(&cfg3.s3.secret_access_key_enc).unwrap(), "SECRET");
     }
 }

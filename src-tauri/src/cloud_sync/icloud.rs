@@ -143,11 +143,30 @@ impl IcloudStorage {
     }
 
     pub fn read_file(&self, filename: &str) -> Result<Option<Vec<u8>>, String> {
+        const MAX_ICLOUD_FILE_BYTES: u64 = 128 * 1024 * 1024;
+        if filename.is_empty()
+            || filename.contains('/')
+            || filename.contains('\\')
+            || filename.contains('\0')
+            || filename == "."
+            || filename == ".."
+        {
+            return Err(format!("非法的 iCloud 文件名: {}", filename));
+        }
         let target = self.profile_dir.join(filename);
-        if target.is_file() {
-            let bytes = fs::read(&target)
-                .map_err(|e| format!("读取 iCloud 备份文件失败 {}: {}", target.display(), e))?;
-            return Ok(Some(bytes));
+        let read_bounded = |p: &std::path::Path| -> Result<Vec<u8>, String> {
+            let meta = fs::symlink_metadata(p)
+                .map_err(|e| format!("读取 iCloud 文件信息失败 {}: {}", p.display(), e))?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!("拒绝读取非常规 iCloud 文件: {}", p.display()));
+            }
+            if meta.len() > MAX_ICLOUD_FILE_BYTES {
+                return Err("iCloud 备份文件超过 128 MiB 安全限制".into());
+            }
+            fs::read(p).map_err(|e| format!("读取 iCloud 备份文件失败 {}: {}", p.display(), e))
+        };
+        if target.symlink_metadata().is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file()) {
+            return Ok(Some(read_bounded(&target)?));
         }
 
         #[cfg(target_os = "macos")]
@@ -177,11 +196,8 @@ impl IcloudStorage {
                     }
                 }
                 for _ in 0..25 {
-                    if target.is_file() {
-                        let bytes = fs::read(&target).map_err(|e| {
-                            format!("读取 iCloud 备份文件失败 {}: {}", target.display(), e)
-                        })?;
-                        return Ok(Some(bytes));
+                    if target.symlink_metadata().is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file()) {
+                        return Ok(Some(read_bounded(&target)?));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
@@ -193,9 +209,18 @@ impl IcloudStorage {
     }
 
     pub fn write_file_atomic(&self, filename: &str, data: &[u8]) -> Result<(), String> {
+        if filename.is_empty()
+            || filename.contains('/')
+            || filename.contains('\\')
+            || filename.contains('\0')
+            || filename == "."
+            || filename == ".."
+        {
+            return Err(format!("非法的 iCloud 文件名: {}", filename));
+        }
         self.ensure_dir()?;
         let target = self.profile_dir.join(filename);
-        crate::util::write_atomic(&target, data)
+        crate::util::write_atomic_mode_0600(&target, data)
             .map_err(|e| format!("写入 iCloud 文件失败 {}: {}", target.display(), e))
     }
 }
