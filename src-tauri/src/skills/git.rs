@@ -28,7 +28,7 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
     )
     .env("GIT_TERMINAL_PROMPT", "0")
     .env("GCM_INTERACTIVE", "never")
-    .env("GIT_ALLOW_PROTOCOL", "https");
+    .env("GIT_ALLOW_PROTOCOL", "https,http");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -157,8 +157,14 @@ pub(super) fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
             return rel.clone();
         }
     }
-    // Search recursively.
-    fn walk(dir: &Path, skill_id: &str) -> Option<PathBuf> {
+    // Search recursively. The depth cap keeps a hostile repo (tens of thousands
+    // of nested directories) from exhausting the stack and aborting the whole
+    // process; legitimate skills never nest anywhere near this deep.
+    const MAX_WALK_DEPTH: usize = 32;
+    fn walk(dir: &Path, skill_id: &str, depth: usize) -> Option<PathBuf> {
+        if depth > MAX_WALK_DEPTH {
+            return None;
+        }
         let entries = std::fs::read_dir(dir).ok()?;
         for e in entries.flatten() {
             let ft = match e.file_type() {
@@ -179,13 +185,13 @@ pub(super) fn find_skill_subpath(repo_dir: &Path, skill_id: &str) -> String {
             {
                 return Some(p);
             }
-            if let Some(f) = walk(&p, skill_id) {
+            if let Some(f) = walk(&p, skill_id, depth + 1) {
                 return Some(f);
             }
         }
         None
     }
-    if let Some(found) = walk(repo_dir, skill_id) {
+    if let Some(found) = walk(repo_dir, skill_id, 0) {
         if let Ok(rel) = found.strip_prefix(repo_dir) {
             return rel.to_string_lossy().replace('\\', "/");
         }

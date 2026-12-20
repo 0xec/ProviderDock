@@ -130,28 +130,31 @@ function AgentEnvSection({ agent }: { agent: AgentInfo }) {
     targetSavedKey: string,
     reportError: boolean
   ) => {
+    // Invalid rows (empty/illegal/duplicate key) are skipped individually so a
+    // single bad row never blocks or silently discards the valid rows' edits.
     const env: Record<string, string> = {};
-    for (const row of targetRows) {
+    let skippedError = "";
+    targetRows.forEach((row, index) => {
       const key = row.key.trim();
-      if (!key && !row.value) continue;
+      if (!key && !row.value) return;
       if (!key) {
-        if (reportError) setError("ENV 名称不能为空");
+        if (!skippedError) skippedError = `第 ${index + 1} 行未保存：ENV 名称不能为空`;
         return;
       }
       if (key === "__proto__" || key === "constructor" || key === "prototype") {
-        if (reportError) setError(`非法 ENV 名称：${key}`);
+        if (!skippedError) skippedError = `第 ${index + 1} 行未保存：非法 ENV 名称：${key}`;
         return;
       }
       if (Object.prototype.hasOwnProperty.call(env, key)) {
-        if (reportError) setError(`ENV 名称重复：${key}`);
+        if (!skippedError) skippedError = `第 ${index + 1} 行未保存：ENV 名称重复：${key}`;
         return;
       }
       env[key] = row.value;
-    }
+    });
+    if (reportError) setError(skippedError);
     const nextEnvKey = JSON.stringify(
       Object.entries(env).sort(([a], [b]) => a.localeCompare(b))
     );
-    if (reportError) setError("");
     if (nextEnvKey === lastSavedKeyRef.current || nextEnvKey === targetSavedKey) return;
     run(async () => {
       const msg = await api.saveAgentEnv(targetAgentId, env);

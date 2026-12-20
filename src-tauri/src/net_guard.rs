@@ -2,7 +2,7 @@
 //! other non-global-unicast destinations, including hostnames that resolve to
 //! them.
 
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::IpAddr;
 
 /// True when `ip` is not a public unicast address suitable for outbound fetches.
 pub(crate) fn is_disallowed_ip(ip: IpAddr) -> bool {
@@ -53,69 +53,42 @@ pub(crate) fn is_disallowed_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// True for hostnames that refer to local or private networks by name.
-pub(crate) fn is_disallowed_hostname(host: &str) -> bool {
+/// True for hosts that address a local/private network: loopback, private, or
+/// link-local IP literals (v4 and v6), or names that can only be local
+/// (`localhost`, `.local`/`.lan`/`.internal`/`.home.arpa` suffixes, and
+/// single-label names without a public TLD). Plain `http://` is allowed for
+/// these hosts — LAN servers commonly lack TLS — while public endpoints must
+/// use https.
+pub(crate) fn is_local_network_host(host: &str) -> bool {
     let lower = host
         .trim()
         .trim_matches(|c| c == '[' || c == ']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    lower.is_empty()
-        || lower == "localhost"
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+            }
+        };
+    }
+    lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
-        || lower.ends_with(".internal")
         || lower.ends_with(".lan")
+        || lower.ends_with(".internal")
         || lower.ends_with(".home.arpa")
-}
-
-/// Synchronously resolve `host` and reject if the name or any resolved address
-/// is local/private. Returns the validated addresses for optional pinning.
-/// Blocking: call from a blocking context (never on the async reactor).
-pub(crate) fn resolve_public_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    if is_disallowed_hostname(host) {
-        return Err("不允许访问本地或内网主机".into());
-    }
-    let lower = host
-        .trim()
-        .trim_matches(|c| c == '[' || c == ']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        if is_disallowed_ip(ip) {
-            return Err(format!("不允许访问受限地址: {}", ip));
-        }
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    let addrs: Vec<SocketAddr> = (lower.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("解析主机 {} 失败: {}", lower, e))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("主机 {} 未解析到任何地址", lower));
-    }
-    for addr in &addrs {
-        if is_disallowed_ip(addr.ip()) {
-            return Err(format!("主机 {} 解析到受限地址 {}", lower, addr.ip()));
-        }
-    }
-    Ok(addrs)
-}
-
-/// True when `host` (already lowercased, brackets stripped) is a loopback host.
-pub(crate) fn is_loopback_host(host: &str) -> bool {
-    matches!(
-        host.trim()
-            .trim_matches(|c| c == '[' || c == ']')
-            .trim_end_matches('.')
-            .to_ascii_lowercase()
-            .as_str(),
-        "localhost" | "127.0.0.1" | "::1"
-    )
+        // Single-label hostnames (`http://nas:5000`) cannot be public internet
+        // domains, so they are treated as LAN/intranet names.
+        || !lower.contains('.')
 }
 
 /// Validate an HTTP(S) endpoint URL: credentials are forbidden and plain
-/// `http://` is only allowed for loopback hosts (local proxies / mock servers).
+/// `http://` is only allowed for local/private hosts (LAN servers, local
+/// proxies, mock servers); public endpoints must use https.
 /// Empty input is accepted (callers treat it as "use provider default").
 pub(crate) fn validate_http_endpoint_url(raw: &str, label: &str) -> Result<(), String> {
     let trimmed = raw.trim();
@@ -132,9 +105,9 @@ pub(crate) fn validate_http_endpoint_url(raw: &str, label: &str) -> Result<(), S
     }
     if parsed.scheme() == "http" {
         let host = parsed.host_str().unwrap_or("");
-        if !is_loopback_host(host) {
+        if !is_local_network_host(host) {
             return Err(format!(
-                "{} 必须使用 https://（仅本地回环地址允许 http://）",
+                "{} 必须使用 https://（内网或本地地址允许 http://）",
                 label
             ));
         }
@@ -147,10 +120,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn url_validation_requires_https_except_loopback() {
+    fn url_validation_requires_https_for_public_allows_local_http() {
         assert!(validate_http_endpoint_url("https://api.example.com/v1", "Endpoint").is_ok());
+        // Internal hosts are legitimate endpoints: https works anywhere, and
+        // plain http is allowed for loopback/private/local names.
+        assert!(validate_http_endpoint_url("https://192.168.1.5/v1", "Endpoint").is_ok());
         assert!(validate_http_endpoint_url("http://127.0.0.1:8080/v1", "Endpoint").is_ok());
         assert!(validate_http_endpoint_url("http://localhost:8080/v1", "Endpoint").is_ok());
+        assert!(validate_http_endpoint_url("http://192.168.1.5:8080/v1", "Endpoint").is_ok());
+        assert!(validate_http_endpoint_url("http://10.0.0.8/v1", "Endpoint").is_ok());
+        assert!(validate_http_endpoint_url("http://nas.local:5000/v1", "Endpoint").is_ok());
+        assert!(validate_http_endpoint_url("http://nas:5000/v1", "Endpoint").is_ok());
+        assert!(validate_http_endpoint_url("http://[fd00::1]/v1", "Endpoint").is_ok());
         assert!(validate_http_endpoint_url("http://api.example.com/v1", "Endpoint").is_err());
         assert!(validate_http_endpoint_url("https://u:p@api.example.com/v1", "Endpoint").is_err());
         assert!(validate_http_endpoint_url("ftp://api.example.com", "Endpoint").is_err());
@@ -186,14 +167,5 @@ mod tests {
             let ip: IpAddr = raw.parse().unwrap();
             assert!(!is_disallowed_ip(ip), "{raw} should be allowed");
         }
-    }
-
-    #[test]
-    fn rejects_local_hostnames() {
-        assert!(is_disallowed_hostname("localhost"));
-        assert!(is_disallowed_hostname("foo.localhost"));
-        assert!(is_disallowed_hostname("printer.local"));
-        assert!(is_disallowed_hostname("metadata.google.internal"));
-        assert!(!is_disallowed_hostname("github.com"));
     }
 }

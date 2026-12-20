@@ -15,31 +15,88 @@ pub fn gateway_port(app: &AppState) -> u16 {
         .unwrap_or(18080)
 }
 
-/// Persist an agent plan to disk and refresh the in-memory router state without notifying cloud sync.
-/// Used for device-local enable/disable switches that are excluded from cloud sync.
-pub fn save_plan_local(
+/// Atomically mutate one agent plan and persist it under `db.lock()` ->
+/// `router.write()`, mirroring [`edit_and_save_sub`]: the mutation runs against
+/// the live in-memory plan (never a stale clone), so concurrent writers such as
+/// the cloud-sync apply loop can never be silently reverted by a lost update.
+///
+/// The closure receives the live subscription list and the plan slot while both
+/// locks are held: it must only read `subs` and mutate the passed plan, never
+/// call back into `AppState` (that would re-enter the locks and deadlock).
+/// Return values:
+/// - `Ok(Some(out))` — plan mutated; it is persisted and the seam returns the
+///   saved plan together with `out`.
+/// - `Ok(None)` — no change; nothing is written and the seam returns `None`.
+/// - `Err(msg)` — the in-memory plan is restored untouched and `msg` is
+///   returned.
+///
+/// File side effects (config regeneration, `agents::restore`, ...) must run
+/// after the seam returns, using the returned saved plan; on failure the caller
+/// is responsible for rolling its own field back through a second seam call.
+pub fn edit_and_save_plan<R>(
     app: &AppState,
-    plan: &crate::model::AgentConfigPlan,
-) -> Result<(), String> {
-    let persisted = match app.db.lock() {
-        Ok(db) => db
-            .save_agent_plan(plan)
-            .map_err(|e| format!("保存 Agent 方案 {} 失败: {}", plan.agent_id, e)),
-        Err(_) => Err(format!("保存 Agent 方案 {} 失败: 数据库锁异常", plan.agent_id)),
+    agent_id: &str,
+    notify_sync: bool,
+    f: impl FnOnce(
+        &[crate::model::SubscriptionAccount],
+        &mut crate::model::AgentConfigPlan,
+    ) -> Result<Option<R>, String>,
+) -> Result<Option<(crate::model::AgentConfigPlan, R)>, String> {
+    let db = match app.db.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            let msg = format!("更新 Agent 方案 {} 失败: 数据库锁异常", agent_id);
+            crate::logger::warn("providerdock.storage", &msg);
+            return Err(msg);
+        }
     };
-    if let Err(msg) = persisted {
-        crate::logger::warn("providerdock.storage", &msg);
-        return Err(msg);
+    let outcome = app.with_routing_mut(|subs, plans| {
+        let Some(slot) = plans.iter_mut().find(|p| p.agent_id == agent_id) else {
+            return Some(Err("未知 Agent".into()));
+        };
+        let previous = slot.clone();
+        match f(subs, slot) {
+            Err(msg) => {
+                *slot = previous;
+                Some(Err(msg))
+            }
+            Ok(None) => {
+                *slot = previous;
+                Some(Ok(None))
+            }
+            Ok(Some(out)) => {
+                let saved = slot.clone();
+                match db.save_agent_plan(&saved) {
+                    Err(e) => {
+                        *slot = previous;
+                        let msg = format!("保存 Agent 方案 {} 失败: {}", agent_id, e);
+                        crate::logger::warn("providerdock.storage", &msg);
+                        Some(Err(msg))
+                    }
+                    Ok(()) => Some(Ok(Some((saved, out)))),
+                }
+            }
+        }
+    });
+    match outcome {
+        // Outer `None`: the router lock was poisoned.
+        None => {
+            let msg = format!("更新 Agent 方案 {} 失败: 路由状态锁异常", agent_id);
+            crate::logger::warn("providerdock.storage", &msg);
+            Err(msg)
+        }
+        // Inner `None`: the agent has no plan row.
+        Some(None) => Err("未知 Agent".into()),
+        Some(Some(Err(msg))) => Err(msg),
+        Some(Some(Ok(None))) => Ok(None),
+        Some(Some(Ok(Some((saved, out))))) => {
+            drop(db);
+            if notify_sync {
+                app.notify_sync_dirty();
+            }
+            Ok(Some((saved, out)))
+        }
     }
-    app.replace_plan(plan.clone());
-    Ok(())
-}
-
-/// Persist an agent plan to disk and refresh the in-memory router state.
-pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) -> Result<(), String> {
-    save_plan_local(app, plan)?;
-    app.notify_sync_dirty();
-    Ok(())
 }
 
 /// Persist a subscription to disk and refresh the in-memory router state

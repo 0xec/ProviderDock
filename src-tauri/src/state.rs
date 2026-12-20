@@ -174,16 +174,6 @@ impl AppInner {
             .and_then(|r| r.plans.iter().find(|p| p.agent_id == agent_id).cloned())
     }
 
-    pub fn replace_plan(&self, plan: AgentConfigPlan) {
-        let _ = self.with_routing_mut(|_, plans| {
-            if let Some(existing) = plans.iter_mut().find(|p| p.agent_id == plan.agent_id) {
-                *existing = plan;
-            } else {
-                plans.push(plan);
-            }
-        });
-    }
-
     pub fn emit_usage_updated(&self, payload: Value) {
         if let Some(handle) = self.app_handle.get() {
             let _ = handle.emit("usage-updated", &payload);

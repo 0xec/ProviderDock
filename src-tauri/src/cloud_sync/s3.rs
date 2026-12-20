@@ -390,11 +390,15 @@ fn resolve_target_endpoint(cfg: &ResolvedS3Config) -> Result<TargetEndpoint, Str
     let host = parsed
         .host_str()
         .ok_or_else(|| "Endpoint 缺少主机名".to_string())?;
-    let host_lower = host.to_ascii_lowercase();
-    let is_loopback = matches!(host_lower.as_str(), "127.0.0.1" | "localhost" | "[::1]");
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
-        return Err("S3 Endpoint 必须使用 https://（仅本地回环地址允许 http://）".into());
+    // Internal S3-compatible servers (MinIO on the LAN, self-hosted gateways)
+    // are legitimate targets: https works anywhere and plain http is allowed
+    // for local/private hosts, while public endpoints must use https.
+    if parsed.scheme() != "https"
+        && !(parsed.scheme() == "http" && crate::net_guard::is_local_network_host(host))
+    {
+        return Err("S3 Endpoint 必须使用 https://（内网或本地地址允许 http://）".into());
     }
+    let host_lower = host.to_ascii_lowercase();
     let bucket_prefix = format!("{}.", bucket.to_ascii_lowercase());
 
     if let Some(rest) = host_lower.strip_prefix(&bucket_prefix) {

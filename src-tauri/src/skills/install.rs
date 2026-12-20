@@ -11,27 +11,32 @@ use std::path::{Path, PathBuf};
 
 fn validate_clone_url(source: &str) -> Result<String, String> {
     let trimmed = source.trim();
-    if trimmed.starts_with("https://") {
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         let parsed = reqwest::Url::parse(trimmed)
             .map_err(|e| format!("非法的仓库 URL: {}", e))?;
-        if parsed.scheme() != "https"
+        if !matches!(parsed.scheme(), "http" | "https")
             || !parsed.username().is_empty()
             || parsed.password().is_some()
         {
-            return Err("仓库地址仅支持不含凭据的 https:// URL".into());
+            return Err("仓库地址仅支持不含凭据的 http(s):// URL".into());
         }
         let host = parsed
             .host_str()
             .ok_or_else(|| "仓库 URL 缺少主机名".to_string())?;
-        // Resolve DNS and reject hostnames that point at loopback/private/link-local
-        // addresses (e.g. `127.0.0.1.nip.io`) so `git clone` cannot hit internal hosts.
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        crate::net_guard::resolve_public_host(host, port)
-            .map_err(|e| format!("不允许克隆本地或内网仓库地址: {}", e))?;
+        // LAN/internal git servers (self-hosted GitLab/Gitea) are legitimate
+        // clone sources, so hosts are deliberately NOT checked against private
+        // IP ranges here; plain `http://` is allowed for local-network hosts
+        // while public repositories must use https. The git subprocess
+        // hardening in `run_git` (protocol allowlist, no credentials in the
+        // URL, disabled hooks/system config/redirects, output caps,
+        // process-group kill) remains the security boundary for cloned content.
+        if parsed.scheme() == "http" && !crate::net_guard::is_local_network_host(host) {
+            return Err("内网或本地仓库允许 http://，公网仓库必须使用 https://".into());
+        }
         return Ok(parsed.to_string());
     }
     if trimmed.contains("://") {
-        return Err("仅支持 https:// 或 owner/repo 格式的仓库来源".into());
+        return Err("仅支持 http(s):// 或 owner/repo 格式的仓库来源".into());
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.len() != 2
