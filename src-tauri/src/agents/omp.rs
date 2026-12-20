@@ -229,6 +229,9 @@ impl Agent for OmpAgent {
         for b in &ordered {
             managed_keys.insert(b.sub_id.clone());
         }
+        for key in read_managed_provider_keys("omp") {
+            managed_keys.insert(key);
+        }
         let existing_path = expand_home("~/.omp/agent/models.yml");
         let providers = if existing_path.exists() {
             fs::read_to_string(&existing_path)
@@ -346,12 +349,12 @@ impl Agent for OmpAgent {
                 keys.push(b.sub_id.clone());
             }
         }
-        record_managed_provider_keys(&plan.agent_id, &keys);
         atomic_write_private(
             &plan.agent_id,
             "~/.omp/agent/models.yml",
             &self.preview_config(ctx),
         )?;
+        record_managed_provider_keys(&plan.agent_id, &keys);
         Ok(format!(
             "已写入 {}",
             expand_home("~/.omp/agent/models.yml").display()

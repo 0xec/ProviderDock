@@ -420,15 +420,66 @@ async fn try_legacy_sse(
     }
 }
 
+fn is_blocked_probe_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_link_local() || v4.is_unspecified() || v4.is_multicast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_probe_ip(std::net::IpAddr::V4(mapped));
+            }
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+async fn validate_probe_target(url: &reqwest::Url) -> Result<(), String> {
+    crate::net_guard::validate_http_endpoint_url(url.as_str(), "远程 MCP URL")?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "远程 MCP URL 缺少主机名".to_string())?;
+    let lower = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata"
+    ) {
+        return Err("不允许探测云元数据地址".into());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        if is_blocked_probe_ip(ip) {
+            return Err(format!("不允许探测该地址: {}", ip));
+        }
+        return Ok(());
+    }
+    let addrs: Vec<_> = tokio::net::lookup_host((lower.as_str(), port))
+        .await
+        .map_err(|e| format!("解析远程 MCP 主机失败: {}", e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("远程 MCP 主机未解析到任何地址".into());
+    }
+    for addr in addrs {
+        if is_blocked_probe_ip(addr.ip()) {
+            return Err(format!("远程 MCP 主机解析到受限地址: {}", addr.ip()));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn probe_remote(
     entry: &Value,
     transport: &str,
 ) -> Result<(Option<String>, Option<String>), String> {
     let raw_url = extract_http_url(transport);
     let url = reqwest::Url::parse(&raw_url).map_err(|e| format!("服务器 URL 无效: {}", e))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("仅支持 http:// 或 https:// 远程地址".to_string());
-    }
+    validate_probe_target(&url).await?;
     let headers = build_custom_headers(entry)?;
     let client = build_http_client(&url)?;
 

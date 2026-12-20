@@ -16,7 +16,7 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         plan.enabled = true;
         match setup_copy(app, agent_id, &plan) {
             Ok(_) => {
-                save_plan_local(app, &plan);
+                save_plan_local(app, &plan)?;
                 match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
                     Ok(()) => Ok(format!("✓ 已启用 {}（已备份原配置）", name)),
                     Err(e) => Ok(format!(
@@ -29,7 +29,7 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
         }
     } else {
         plan.enabled = false;
-        save_plan_local(app, &plan);
+        save_plan_local(app, &plan)?;
         match agents::restore(agent_id) {
             Ok(_) => {
                 // Restoring the proxy config may rewrite the file that also holds
@@ -58,7 +58,7 @@ pub fn set_lock_auxiliary_model(
         return Ok(String::new());
     }
     plan.lock_auxiliary_model = enabled;
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     if enabled {
         Ok("✓ 已开启锁定辅助模型。单轮小请求里的后台任务会改到当前活跃模型".into())
     } else {
@@ -82,10 +82,10 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
     };
     if plan.enabled {
         setup_copy(app, agent_id, &plan)?;
-        save_plan(app, &plan);
+        save_plan(app, &plan)?;
         Ok(format!("✓ 已切换为「{}」模式并写入配置", label))
     } else {
-        save_plan(app, &plan);
+        save_plan(app, &plan)?;
         Ok(format!(
             "✓ 已切换为「{}」模式（启用 Agent 后写入配置）",
             label
@@ -108,14 +108,25 @@ pub fn save_agent_env(
         return Err("仅 Claude Code 支持自定义 ENV".into());
     }
     let mut plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
-    let normalized = validate_agent_env_map(env)?;
-
     let previous = plan.env.clone();
+    let mut resolved = BTreeMap::new();
+    for (key, value) in env {
+        if value == crate::util::MASKED_SECRET_VALUE {
+            let original = previous
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| format!("环境变量 {} 缺少值", key.trim()))?;
+            resolved.insert(key, original);
+        } else {
+            resolved.insert(key, value);
+        }
+    }
+    let normalized = validate_agent_env_map(resolved)?;
     if plan.enabled {
         crate::agents::claude_code::write_custom_env(&previous, &normalized)?;
     }
     plan.env = normalized;
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     if plan.enabled {
         setup_copy(app, agent_id, &plan)?;
         Ok("✓ 已保存 ENV 并写入配置".into())
@@ -169,7 +180,7 @@ pub fn toggle_model_binding(
     if plan.default_binding.model_id.is_empty() && !plan.bindings.is_empty() {
         plan.default_binding = plan.bindings[0].clone();
     }
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     if !plan.enabled {
         return Ok(if is_remove {
             format!("已移除 {}（启用 Agent 后生效）", shown)
@@ -201,7 +212,7 @@ pub fn set_thinking_fallback_direction(
         return Ok(String::new());
     }
     plan.thinking_fallback_direction = parsed;
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     Ok(match parsed {
         crate::model::ThinkingFallbackDirection::Up => "✓ 缺失档位将自动向高一档映射".into(),
         crate::model::ThinkingFallbackDirection::Down => "✓ 缺失档位将自动向低一档映射".into(),
@@ -248,7 +259,7 @@ pub fn toggle_all_models_for_sub(
             plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
         }
     }
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     if !plan.enabled {
         return Ok(if is_select_all {
             format!(
@@ -285,7 +296,7 @@ pub fn move_model_binding(
     let moved = plan.bindings.remove(from);
     let model_id = moved.model_id.clone();
     plan.bindings.insert(to, moved);
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     if !plan.enabled {
         return Ok(format!(
             "✓ 已调整 {} 顺序（启用 Agent 后写入配置）",
@@ -313,7 +324,7 @@ pub fn set_default_model(
         sub_id: sub_id.to_string(),
         model_id: model_id.to_string(),
     };
-    save_plan(app, &plan);
+    save_plan(app, &plan)?;
     let shown = app
         .find_sub(sub_id)
         .and_then(|s| {
@@ -364,7 +375,7 @@ pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, 
     let msg = agents::reset_to_factory_default(agent_id)?;
     if plan.enabled {
         plan.enabled = false;
-        save_plan_local(app, &plan);
+        save_plan_local(app, &plan)?;
     }
     // Reset clears the proxy config (and any MCP merged into it); MCP selections
     // are independent of the proxy switch, so reapply them.

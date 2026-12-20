@@ -155,7 +155,30 @@ fn model_spec_to_pi(
     Value::Object(obj)
 }
 
-pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
+fn managed_provider_keys_for(ctx: &PlanCtx<'_>) -> Vec<String> {
+    if ctx.plan.route_mode == "proxy" {
+        vec!["providerdock".to_string()]
+    } else {
+        let mut seen = HashSet::new();
+        ctx.ordered()
+            .into_iter()
+            .filter(|b| ctx.find_sub(&b.sub_id).is_some())
+            .filter(|b| seen.insert(b.sub_id.clone()))
+            .map(|b| b.sub_id)
+            .collect()
+    }
+}
+
+pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, root: Value) -> String {
+    let previous = read_managed_provider_keys(BACKUP_KEY_MODELS);
+    build_models_json_with_managed(ctx, root, &previous)
+}
+
+fn build_models_json_with_managed(
+    ctx: &PlanCtx<'_>,
+    mut root: Value,
+    previous_managed: &[String],
+) -> String {
     let plan = ctx.plan;
     let ordered = ctx.ordered();
     if !root.is_object() {
@@ -169,6 +192,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
         .unwrap_or_default();
 
     let exposed_map = ctx.exposed_model_map();
+    let mut current_managed: HashSet<String> = HashSet::new();
     if plan.route_mode == "proxy" {
         let mut seen = HashSet::new();
         let mut models = Vec::with_capacity(ordered.len());
@@ -200,6 +224,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                 effective_proto,
             ));
         }
+        current_managed.insert("providerdock".into());
         providers.insert(
             "providerdock".into(),
             json!({
@@ -223,6 +248,7 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
             let Some(sub) = ctx.find_sub(&sid) else {
                 continue;
             };
+            current_managed.insert(sid.clone());
             let sub_proto = resolve_sub_protocol(Some(sub));
             let base_url = if sub_proto == WireProtocol::Anthropic {
                 anthropic_endpoint_for_sub(Some(sub))
@@ -259,6 +285,12 @@ pub(crate) fn build_models_json(ctx: &PlanCtx<'_>, mut root: Value) -> String {
                     "models": models,
                 }),
             );
+        }
+    }
+
+    for key in previous_managed {
+        if !current_managed.contains(key) {
+            providers.remove(key);
         }
     }
 
@@ -301,18 +333,38 @@ fn backup_path_in(backup_root: &Path, key: &str, real: &Path) -> PathBuf {
     backup_root.join(key).join(format!("{}.orig", name))
 }
 
-fn ensure_backup_in(backup_root: &Path, key: &str, real: &Path) {
-    crate::agents::config_io::ensure_backup_in(backup_root, key, real);
+fn ensure_backup_in(backup_root: &Path, key: &str, real: &Path) -> Result<(), String> {
+    crate::agents::config_io::ensure_backup_in(backup_root, key, real)
 }
 
 fn restore_backup_in(backup_root: &Path, key: &str, real: &Path) -> Result<bool, String> {
     let bak = backup_path_in(backup_root, key, real);
-    if !bak.exists() {
-        return Ok(false);
+    let absent = backup_root.join(key).join(format!(
+        "{}.absent",
+        real.file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default()
+    ));
+    if bak.exists() {
+        let bytes =
+            fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
+        crate::util::write_atomic_private(real, &bytes)
+            .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
+        let _ = fs::remove_file(&absent);
+        return Ok(true);
     }
-    let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
-    crate::util::write_atomic_private(real, &bytes).map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
-    Ok(true)
+    if absent.exists() {
+        match fs::remove_file(real) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("删除生成的配置文件失败：{} ({})", real.display(), e))
+            }
+        }
+        let _ = fs::remove_file(&absent);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn atomic_write_with_backup(
@@ -321,7 +373,7 @@ fn atomic_write_with_backup(
     real: &Path,
     content: &str,
 ) -> Result<(), String> {
-    ensure_backup_in(backup_root, key, real);
+    ensure_backup_in(backup_root, key, real)?;
     crate::util::write_atomic_private(real, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
@@ -396,18 +448,14 @@ fn setup_pi_at(
     desktop_dir: &Path,
     backup_root: &Path,
 ) -> Result<String, String> {
-    let mut keys = vec!["providerdock".to_string()];
-    for b in ctx.ordered() {
-        if !b.sub_id.is_empty() {
-            keys.push(b.sub_id.clone());
-        }
-    }
-    record_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS, &keys);
+    let keys = managed_provider_keys_for(ctx);
+    let previous = read_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS);
 
     let models_path = agent_dir.join("models.json");
     let existing = read_jsonc_strict(&models_path)?;
-    let content = build_models_json(ctx, existing);
+    let content = build_models_json_with_managed(ctx, existing, &previous);
     atomic_write_with_backup(backup_root, BACKUP_KEY_MODELS, &models_path, &content)?;
+    record_managed_provider_keys_in(backup_root, BACKUP_KEY_MODELS, &keys);
 
     if let Some((def_provider, def_model)) = resolve_default_pair(ctx) {
         let pi_settings = agent_dir.join("settings.json");

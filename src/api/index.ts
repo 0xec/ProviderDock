@@ -462,6 +462,8 @@ export const api = {
       page,
       pageSize,
     }),
+  usageLogDetail: (id: number) =>
+    invoke<{ requestBody: string; errorBody: string }>("get_usage_log_detail", { id }),
   clearLogs: () => invoke<string>("clear_usage_logs"),
   refreshAllQuotas: () => invoke<string>("refresh_all_quotas"),
   refreshQuota: (subId: string) =>

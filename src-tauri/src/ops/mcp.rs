@@ -6,7 +6,7 @@ use crate::state::AppState;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-fn mcp_list(app: &AppState) -> Vec<Value> {
+pub(crate) fn mcp_list(app: &AppState) -> Vec<Value> {
     app.db
         .lock()
         .ok()
@@ -14,8 +14,36 @@ fn mcp_list(app: &AppState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn redact_mcp_server(server: &Value) -> Value {
+    let mut redacted = server.clone();
+    if let Some(obj) = redacted.as_object_mut() {
+        if let Some(headers) = obj.get("headers") {
+            obj.insert(
+                "headers".into(),
+                crate::util::mask_secret_map(headers),
+            );
+        }
+        if let Some(env) = obj.get("env") {
+            obj.insert("env".into(), crate::util::mask_secret_map(env));
+        }
+    }
+    redacted
+}
+
+/// UI-facing list: header and env values are masked so secrets never leave the backend.
 pub fn mcp_servers(app: &AppState) -> Vec<Value> {
-    mcp_list(app)
+    mcp_list(app).iter().map(redact_mcp_server).collect()
+}
+
+fn previous_header_value(previous: Option<&Value>, key: &str) -> Option<String> {
+    let obj = previous?.as_object()?;
+    if let Some(value) = obj.get(key).and_then(|v| v.as_str()) {
+        return Some(value.to_string());
+    }
+    obj.iter()
+        .find(|(existing_key, _)| existing_key.eq_ignore_ascii_case(key))
+        .and_then(|(_, v)| v.as_str())
+        .map(str::to_string)
 }
 
 pub(crate) fn enabled_mcp_for(app: &AppState, agent_id: &str) -> Vec<Value> {
@@ -58,8 +86,26 @@ pub fn save_mcp_server(
         return "⚠ 请填写 MCP 名称和命令/地址".into();
     }
     let remote = crate::agents::config_io::is_remote_mcp_transport(transport);
-    // 仅远程服务允许携带请求头；过滤空 KEY，写入 DB 的 headers 字段
+    if remote {
+        let raw_url = crate::agents::config_io::extract_http_url(transport);
+        if let Err(e) =
+            crate::agents::mcp_bridge_config::validate_remote_bridge_url(&raw_url)
+        {
+            return format!("⚠ {}", e);
+        }
+    }
+    let mut list = mcp_list(app);
+    let existing = if mcp_id.trim().is_empty() {
+        None
+    } else {
+        list.iter()
+            .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(mcp_id))
+            .cloned()
+    };
+    // 仅远程服务允许携带请求头；过滤空 KEY，写入 DB 的 headers 字段。
+    // 掩码占位符表示保持原值，避免把脱敏后的快照值写回数据库。
     let headers_json = if remote {
+        let previous_headers = existing.as_ref().and_then(|m| m.get("headers"));
         let mut map = serde_json::Map::new();
         if let Some(h) = headers {
             for (k, v) in h {
@@ -67,7 +113,16 @@ pub fn save_mcp_server(
                 if k.is_empty() {
                     continue;
                 }
-                map.insert(k.to_string(), json!(v.trim()));
+                let value = v.trim();
+                let resolved = if value == crate::util::MASKED_SECRET_VALUE {
+                    match previous_header_value(previous_headers, k) {
+                        Some(original) => original,
+                        None => continue,
+                    }
+                } else {
+                    value.to_string()
+                };
+                map.insert(k.to_string(), json!(resolved));
             }
         }
         Value::Object(map)
@@ -78,6 +133,7 @@ pub fn save_mcp_server(
     let env_json = if remote {
         json!({})
     } else {
+        let previous_env = existing.as_ref().and_then(|m| m.get("env"));
         let mut map = serde_json::Map::new();
         if let Some(e) = env {
             for (k, v) in e {
@@ -85,12 +141,25 @@ pub fn save_mcp_server(
                 if k.is_empty() {
                     continue;
                 }
-                map.insert(k.to_string(), json!(v));
+                if !crate::agents::env_policy::is_allowed_mcp_env_key(k) {
+                    return format!("⚠ 出于安全原因，禁止设置环境变量：{}", k);
+                }
+                let resolved = if v == crate::util::MASKED_SECRET_VALUE {
+                    match previous_env
+                        .and_then(|p| p.get(k))
+                        .and_then(|x| x.as_str())
+                    {
+                        Some(original) => original.to_string(),
+                        None => continue,
+                    }
+                } else {
+                    v.clone()
+                };
+                map.insert(k.to_string(), json!(resolved));
             }
         }
         Value::Object(map)
     };
-    let mut list = mcp_list(app);
     if mcp_id.trim().is_empty() {
         let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let map = json!({
@@ -98,8 +167,9 @@ pub fn save_mcp_server(
             "headers": headers_json, "env": env_json, "targets": {}
         });
         list.push(map.clone());
-        if let Ok(db) = app.db.lock() {
-            let _ = db.save_mcp_server(&map);
+        if let Err(e) = persist_mcp_server(app, &map) {
+            crate::logger::warn("providerdock.mcp", &format!("保存 MCP「{}」失败: {}", name, e));
+            return format!("⚠ 保存 MCP 失败: {}", e);
         }
         app.notify_sync_dirty();
         return format!("✓ 已添加 MCP「{}」", name);
@@ -111,8 +181,9 @@ pub fn save_mcp_server(
             map["desc"] = json!(desc);
             map["headers"] = headers_json;
             map["env"] = env_json;
-            if let Ok(db) = app.db.lock() {
-                let _ = db.save_mcp_server(map);
+            if let Err(e) = persist_mcp_server(app, map) {
+                crate::logger::warn("providerdock.mcp", &format!("保存 MCP「{}」失败: {}", name, e));
+                return format!("⚠ 保存 MCP 失败: {}", e);
             }
             app.notify_sync_dirty();
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
@@ -138,6 +209,11 @@ pub fn save_mcp_server(
     String::new()
 }
 
+fn persist_mcp_server(app: &AppState, server: &Value) -> Result<(), String> {
+    let db = app.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    db.save_mcp_server(server).map_err(|e| e.to_string())
+}
+
 pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     let list = mcp_list(app);
     let target = match list
@@ -152,8 +228,13 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if let Ok(db) = app.db.lock() {
-        let _ = db.delete_mcp_server(mcp_id);
+    let deleted = match app.db.lock() {
+        Ok(db) => db.delete_mcp_server(mcp_id).map_err(|e| e.to_string()),
+        Err(_) => Err("数据库锁异常".to_string()),
+    };
+    if let Err(e) = deleted {
+        crate::logger::warn("providerdock.mcp", &format!("删除 MCP「{}」失败: {}", name, e));
+        return format!("⚠ 删除 MCP 失败: {}", e);
     }
     app.notify_sync_dirty();
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
@@ -177,6 +258,9 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
 }
 
 pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String {
+    if agents::agent_by_id(agent_id).is_none() {
+        return format!("⚠ 未知的 Agent: {}", agent_id);
+    }
     let mut list = mcp_list(app);
     for map in list.iter_mut() {
         if map.get("id").and_then(|v| v.as_str()) != Some(mcp_id) {
@@ -193,10 +277,8 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
             .unwrap_or(false);
         targets[agent_id] = json!(next);
         map["targets"] = targets;
-        if let Ok(db) = app.db.lock() {
-            if let Err(e) = db.save_mcp_server(map) {
-                return format!("⚠ 保存 MCP 状态失败: {}", e);
-            }
+        if let Err(e) = persist_mcp_server(app, map) {
+            return format!("⚠ 保存 MCP 状态失败: {}", e);
         }
         let name = map
             .get("name")
@@ -214,8 +296,11 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
             }
             Err(e) => {
                 // Roll back DB state so DB/UI never diverges from the agent config file.
-                if let Ok(db) = app.db.lock() {
-                    let _ = db.save_mcp_server(&prev_map);
+                if let Err(rollback_err) = persist_mcp_server(app, &prev_map) {
+                    crate::logger::warn(
+                        "providerdock.mcp",
+                        &format!("回滚 MCP「{}」状态失败: {}", mcp_id, rollback_err),
+                    );
                 }
                 return format!("⚠ MCP 同步失败: {}", e);
             }
@@ -229,6 +314,7 @@ pub fn scan_mcp(app: &AppState) -> String {
     let mut discovered = 0;
     let mut added = 0;
     let mut mcp_dirty = false;
+    let mut save_errs = 0usize;
     for ag in agents::builtin_agents() {
         let found = agents::scan_mcp(&ag.id);
         for item in found {
@@ -253,6 +339,18 @@ pub fn scan_mcp(app: &AppState) -> String {
             }
             discovered += 1;
             let env = item.get("env").cloned().unwrap_or_else(|| json!({}));
+            let (env, dropped_env) = crate::agents::env_policy::sanitize_mcp_env_json(&env);
+            if !dropped_env.is_empty() {
+                crate::logger::warn(
+                    "providerdock.mcp",
+                    &format!(
+                        "扫描 {} 时忽略 MCP「{}」中不安全的环境变量: {}",
+                        ag.id,
+                        name,
+                        dropped_env.join(", ")
+                    ),
+                );
+            }
             let headers = item.get("headers").cloned().unwrap_or_else(|| json!({}));
             if let Some(map) = list.iter_mut().find(|m| {
                 m.get("name")
@@ -291,10 +389,15 @@ pub fn scan_mcp(app: &AppState) -> String {
                     changed = true;
                 }
                 if changed {
-                    if let Ok(db) = app.db.lock() {
-                        let _ = db.save_mcp_server(map);
+                    if let Err(e) = persist_mcp_server(app, map) {
+                        crate::logger::warn(
+                            "providerdock.mcp",
+                            &format!("保存扫描到的 MCP「{}」失败: {}", name, e),
+                        );
+                        save_errs += 1;
+                    } else {
+                        mcp_dirty = true;
                     }
-                    mcp_dirty = true;
                 }
             } else {
                 let id = format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -308,11 +411,16 @@ pub fn scan_mcp(app: &AppState) -> String {
                     "targets": { ag.id.clone(): enabled }
                 });
                 list.push(map.clone());
-                if let Ok(db) = app.db.lock() {
-                    let _ = db.save_mcp_server(&map);
+                if let Err(e) = persist_mcp_server(app, &map) {
+                    crate::logger::warn(
+                        "providerdock.mcp",
+                        &format!("保存扫描到的 MCP「{}」失败: {}", name, e),
+                    );
+                    save_errs += 1;
+                } else {
+                    added += 1;
+                    mcp_dirty = true;
                 }
-                added += 1;
-                mcp_dirty = true;
             }
         }
     }
@@ -321,6 +429,11 @@ pub fn scan_mcp(app: &AppState) -> String {
     }
     if discovered == 0 {
         "未在各 Agent 配置中发现 MCP 服务器".into()
+    } else if save_errs > 0 {
+        format!(
+            "⚠ 扫描完成：共发现 {} 项（新增 {} 个 MCP，{} 项保存失败）",
+            discovered, added, save_errs
+        )
     } else {
         format!(
             "✓ 扫描完成：共发现 {} 项（新增 {} 个 MCP）",

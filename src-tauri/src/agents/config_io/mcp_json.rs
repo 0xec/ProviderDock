@@ -346,12 +346,22 @@ fn find_cst_object(root: &CstRootNode, key: &str) -> Option<CstObject> {
 }
 
 /// Navigate to (creating intermediate objects if needed) a nested `CstObject` along a dotted key path.
-fn ensure_cst_object(root: &CstRootNode, key: &str) -> CstObject {
-    let mut obj = root.object_value_or_set();
+/// Fails instead of overwriting an existing non-object value at the root or any segment.
+fn ensure_cst_object(root: &CstRootNode, key: &str) -> Result<CstObject, String> {
+    let mut obj = root
+        .object_value_or_create()
+        .ok_or_else(|| "配置根节点不是对象，已中止写入 MCP".to_string())?;
+    let mut path = String::new();
     for seg in key.split('.') {
-        obj = obj.object_value_or_set(seg);
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(seg);
+        obj = obj.object_value_or_create(seg).ok_or_else(|| {
+            format!("配置中的 {} 不是对象，已中止写入 MCP", path)
+        })?;
     }
-    obj
+    Ok(obj)
 }
 
 /// 在内存中将 MCP 服务器列表合并进指定 JSONC CST 根节点（保留用户注释与格式），不写盘。
@@ -368,7 +378,7 @@ pub(crate) fn merge_json_mcp_into_cst_preserving(
     let fresh = render_json_mcp_map(servers, format, bridge_exe)?;
     let fresh_map = fresh.as_object().cloned().unwrap_or_default();
 
-    let target_obj = ensure_cst_object(root, key);
+    let target_obj = ensure_cst_object(root, key)?;
     for owned in read_mcp_owned_entries(agent_id, path_template) {
         if !fresh_map.contains_key(&owned.name) {
             let current = target_obj

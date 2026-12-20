@@ -53,6 +53,7 @@ impl Usage {
 
         if has_prompt
             || u.get("input_tokens_details").is_some()
+            || u.get("prompt_tokens_details").is_some()
             || u.get("prompt_cache_hit_tokens").is_some()
         {
             self.input_includes_cache = true;
@@ -115,10 +116,29 @@ impl Usage {
     }
 }
 
+/// Merge usage fields from one JSON payload (a stream event or a full response
+/// object) into `out`.
+pub fn merge_usage_payload(out: &mut Usage, payload: &str, vendor_cost: Option<VendorCostFn<'_>>) {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || trimmed == "[DONE]" {
+        return;
+    }
+    let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+        return;
+    };
+    if let Some(u) = obj.get("usage") {
+        out.merge_json(u, vendor_cost);
+    } else if let Some(u) = obj.get("message").and_then(|m| m.get("usage")) {
+        out.merge_json(u, vendor_cost);
+    } else if let Some(u) = obj.get("response").and_then(|r| r.get("usage")) {
+        out.merge_json(u, vendor_cost);
+    }
+}
+
 pub fn extract_usage_with_vendor(payload: &[u8], vendor_cost: Option<VendorCostFn<'_>>) -> Usage {
     let mut out = Usage::default();
     let text = String::from_utf8_lossy(payload);
-    let trimmed = text.trim_start();
+    let trimmed = text.trim();
     if trimmed.starts_with('{') {
         if let Ok(root) = serde_json::from_str::<Value>(trimmed) {
             if let Some(u) = root.get("usage") {
@@ -131,21 +151,8 @@ pub fn extract_usage_with_vendor(payload: &[u8], vendor_cost: Option<VendorCostF
     }
     for line in text.split('\n') {
         let line = line.trim();
-        if !line.starts_with("data:") {
-            continue;
-        }
-        let json_part = line[5..].trim();
-        if json_part == "[DONE]" || json_part.is_empty() {
-            continue;
-        }
-        if let Ok(obj) = serde_json::from_str::<Value>(json_part) {
-            if let Some(u) = obj.get("usage") {
-                out.merge_json(u, vendor_cost);
-            } else if let Some(u) = obj.get("message").and_then(|m| m.get("usage")) {
-                out.merge_json(u, vendor_cost);
-            } else if let Some(u) = obj.get("response").and_then(|r| r.get("usage")) {
-                out.merge_json(u, vendor_cost);
-            }
+        if let Some(json_part) = line.strip_prefix("data:") {
+            merge_usage_payload(&mut out, json_part, vendor_cost);
         }
     }
     out

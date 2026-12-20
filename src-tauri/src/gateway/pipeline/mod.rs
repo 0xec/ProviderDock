@@ -11,7 +11,7 @@ mod thinking;
 mod usage;
 
 use crate::agents;
-use crate::gateway::http::{write_simple, ParsedHttpRequest};
+use crate::gateway::http::{write_simple, HttpHead, ParsedHttpRequest};
 use crate::gateway::router::RouteResolution;
 use crate::modelsdev::ModelsDev;
 use crate::protocol::{codec_for, ProtocolCodec};
@@ -84,6 +84,57 @@ fn is_safe_upstream_suffix(path: &str) -> bool {
     true
 }
 
+pub(crate) enum Preflight {
+    Continue,
+    Respond { status: u16, body: &'static str },
+}
+
+/// Validate the request head (Host, Origin, Content-Type, auth) before any body
+/// bytes are read, so unauthenticated clients cannot make the gateway buffer
+/// large payloads.
+pub(crate) fn preflight(head: &HttpHead, app: &AppState) -> Preflight {
+    if !head.host.as_deref().is_some_and(is_allowed_host_header) {
+        return Preflight::Respond {
+            status: 403,
+            body: r#"{"error":"invalid Host header"}"#,
+        };
+    }
+    if head.path == "/health" {
+        return Preflight::Respond {
+            status: 200,
+            body: r#"{"status":"ok","service":"providerdock-gateway"}"#,
+        };
+    }
+    if head.origin.as_deref().is_some_and(|o| !o.trim().is_empty()) {
+        return Preflight::Respond {
+            status: 403,
+            body: r#"{"error":"cross-origin requests are forbidden"}"#,
+        };
+    }
+    if head.declares_body() {
+        if let Some(ref ct) = head.content_type {
+            if is_forbidden_simple_content_type(ct) {
+                return Preflight::Respond {
+                    status: 415,
+                    body: r#"{"error":"unsupported Content-Type"}"#,
+                };
+            }
+        }
+    }
+    if let Some(expected) = app.gateway.expected_auth_token() {
+        let provided = head.auth_token.as_deref().unwrap_or("");
+        if expected.is_empty()
+            || !crate::gateway::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        {
+            return Preflight::Respond {
+                status: 401,
+                body: r#"{"error":"unauthorized"}"#,
+            };
+        }
+    }
+    Preflight::Continue
+}
+
 pub(crate) fn sanitize_url_for_log(url: &str) -> String {
     if let Ok(mut parsed) = reqwest::Url::parse(url) {
         let _ = parsed.set_username("");
@@ -102,17 +153,17 @@ pub async fn handle_request(
     models_dev: Arc<ModelsDev>,
     http_client: reqwest::Client,
 ) {
-    if let Some(ref host) = req.host {
-        if !is_allowed_host_header(host) {
-            write_simple(
-                &mut socket,
-                403,
-                br#"{"error":"invalid Host header"}"#,
-                "application/json",
-            )
-            .await;
-            return;
-        }
+    // Host header is mandatory: rejecting its absence keeps HTTP/1.0 or
+    // header-dropping clients from bypassing the DNS-rebinding check.
+    if !req.host.as_deref().is_some_and(is_allowed_host_header) {
+        write_simple(
+            &mut socket,
+            403,
+            br#"{"error":"invalid Host header"}"#,
+            "application/json",
+        )
+        .await;
+        return;
     }
     if req.path == "/health" {
         write_simple(
@@ -274,6 +325,21 @@ pub async fn handle_request(
         body: &prepared.out_body_bytes,
         upstream_protocol: prepared.upstream_protocol,
     });
+
+    if let Err(e) = crate::net_guard::validate_http_endpoint_url(&upstream_req.url, "上游地址") {
+        crate::logger::warn(
+            "providerdock.gateway",
+            &format!("Rejected unsafe upstream endpoint: {}", e),
+        );
+        write_protocol_error(
+            &mut socket,
+            incoming_codec,
+            502,
+            &format!("upstream endpoint rejected: {}", e),
+        )
+        .await;
+        return;
+    }
 
     log_forwarding(
         &req,

@@ -70,6 +70,7 @@ pub async fn fetch_quota_for(
         s.last_quota_refresh_text = refresh_text;
         s.clone()
     })
+    .map_err(|e| format!("保存额度快照失败: {}", e))?
     .ok_or_else(|| "订阅已被删除".to_string())?;
     app.emit_subscriptions_updated();
     Ok(updated)

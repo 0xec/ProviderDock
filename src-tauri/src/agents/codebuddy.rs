@@ -214,6 +214,11 @@ fn merge_models(existing: &mut Value, rows: &[ModelRow]) -> Result<(), String> {
         .entry("models")
         .or_insert_with(|| json!([]));
     let arr = models.as_array_mut().ok_or("models 不是数组，已中止写入")?;
+    let previous_owned_ids: Vec<String> = arr
+        .iter()
+        .filter(|item| item.get("vendor").and_then(|v| v.as_str()) == Some(VENDOR))
+        .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
     arr.retain(|item| item.get("vendor").and_then(|v| v.as_str()) != Some(VENDOR));
     let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
     for row in rows {
@@ -223,6 +228,11 @@ fn merge_models(existing: &mut Value, rows: &[ModelRow]) -> Result<(), String> {
         let Some(list) = available.as_array_mut() else {
             return Err("availableModels 不是数组，已中止写入".into());
         };
+        list.retain(|item| {
+            item.as_str()
+                .map(|id| !previous_owned_ids.iter().any(|old| old == id))
+                .unwrap_or(true)
+        });
         for id in ids {
             if !list.iter().any(|item| item.as_str() == Some(id.as_str())) {
                 list.push(json!(id));

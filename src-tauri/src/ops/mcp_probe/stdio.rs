@@ -281,8 +281,43 @@ pub(super) async fn probe_stdio(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("PATH", &joined_path);
+        .kill_on_drop(true);
+    // Never hand the app's full environment (tokens, credentials, loader
+    // variables) to a third-party MCP process: start from a minimal whitelist.
+    cmd.env_clear();
+    #[cfg(windows)]
+    const PARENT_ENV_PASSTHROUGH: &[&str] = &[
+        "HOME",
+        "USERPROFILE",
+        "USERNAME",
+        "USER",
+        "LOGNAME",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "SystemRoot",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "NUMBER_OF_PROCESSORS",
+    ];
+    #[cfg(not(windows))]
+    const PARENT_ENV_PASSTHROUGH: &[&str] =
+        &["HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE"];
+    for key in PARENT_ENV_PASSTHROUGH {
+        if let Some(val) = env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    cmd.env("PATH", &joined_path);
     #[cfg(unix)]
     {
         cmd.process_group(0);
@@ -294,6 +329,13 @@ pub(super) async fn probe_stdio(
     }
     if let Some(obj) = user_env.as_object() {
         for (k, v) in obj {
+            if !crate::agents::env_policy::is_allowed_mcp_env_key(k) {
+                crate::logger::warn(
+                    "providerdock.mcp_probe",
+                    &format!("ignoring unsafe MCP env key during probe: {}", k),
+                );
+                continue;
+            }
             if let Some(s) = v.as_str() {
                 if k.eq_ignore_ascii_case("PATH") {
                     let mut merged: Vec<std::path::PathBuf> =
@@ -304,10 +346,10 @@ pub(super) async fn probe_stdio(
                         }
                     }
                     if let Ok(joined) = env::join_paths(&merged) {
-                        cmd.env(k, joined);
+                        cmd.env("PATH", joined);
                     }
                 } else {
-                    cmd.env(k, s);
+                    cmd.env(k.trim(), s);
                 }
             }
         }

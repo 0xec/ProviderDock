@@ -23,13 +23,8 @@ fn shared_models_client() -> &'static reqwest::Client {
 }
 
 fn build_models_url(base: &str, proto: WireProtocol) -> Result<String, String> {
+    crate::net_guard::validate_http_endpoint_url(base, "Endpoint")?;
     let mut parsed = reqwest::Url::parse(base).map_err(|e| format!("Endpoint URL 无效: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Endpoint 仅支持 http:// 或 https://".into());
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("Endpoint 不允许包含内嵌凭据".into());
-    }
     let path_trim = parsed.path().trim_end_matches('/');
     let suffix = if path_trim.is_empty()
         || path_trim == "/"

@@ -1,11 +1,92 @@
 //! MCP entries in TOML config files.
 
 use super::file::str_field;
-use super::mcp::{m_env, m_headers, read_mcp_owned_names, write_mcp_owned_names};
+use super::mcp::{
+    json_entry_fingerprint, m_env, m_headers, read_mcp_owned_entries, write_mcp_owned_entries,
+    OwnedMcpEntry,
+};
 use super::transport::{extract_http_url, is_remote_mcp_transport, join_shell_args, parse_shell_args};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
-use toml_edit::{DocumentMut, Item, Table};
+use std::collections::HashMap;
+use toml_edit::{DocumentMut, Item, Table, TableLike};
+
+fn toml_value_to_json(value: &toml_edit::Value) -> Value {
+    match value {
+        toml_edit::Value::String(s) => json!(s.value()),
+        toml_edit::Value::Integer(i) => json!(*i.value()),
+        toml_edit::Value::Float(f) => json!(*f.value()),
+        toml_edit::Value::Boolean(b) => json!(*b.value()),
+        toml_edit::Value::Datetime(d) => json!(d.value().to_string()),
+        toml_edit::Value::Array(arr) => Value::Array(arr.iter().map(toml_value_to_json).collect()),
+        toml_edit::Value::InlineTable(table) => toml_table_like_to_json(table),
+    }
+}
+
+fn toml_item_to_json(item: &Item) -> Option<Value> {
+    match item {
+        Item::None => None,
+        Item::Value(value) => Some(toml_value_to_json(value)),
+        Item::Table(table) => Some(toml_table_like_to_json(table)),
+        Item::ArrayOfTables(arr) => Some(Value::Array(
+            arr.iter().map(|t| toml_table_like_to_json(t)).collect(),
+        )),
+    }
+}
+
+fn toml_table_like_to_json(table: &dyn TableLike) -> Value {
+    let mut map = Map::new();
+    for (k, item) in table.iter() {
+        if let Some(v) = toml_item_to_json(item) {
+            map.insert(k.to_string(), v);
+        }
+    }
+    Value::Object(map)
+}
+
+/// serde_json 启用了 preserve_order，指纹前先按键名递归排序，避免键顺序不同导致误判。
+fn canonicalize_json(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut sorted: Vec<(String, Value)> = map.into_iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                sorted
+                    .into_iter()
+                    .map(|(k, v)| (k, canonicalize_json(v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonicalize_json).collect()),
+        other => other,
+    }
+}
+
+fn table_like_fingerprint(table: &dyn TableLike) -> String {
+    json_entry_fingerprint(&canonicalize_json(toml_table_like_to_json(table)))
+}
+
+fn item_fingerprint(item: &Item) -> Option<String> {
+    item.as_table_like().map(table_like_fingerprint)
+}
+
+fn stored_entry_matches_table(owned: &OwnedMcpEntry, current: &dyn TableLike) -> bool {
+    match &owned.fingerprint {
+        Some(expected) => table_like_fingerprint(current) == *expected,
+        // Legacy manifests recorded names only; treat the entry as ours.
+        None => true,
+    }
+}
+
+fn should_remove_toml_entry(owned: &OwnedMcpEntry, current: Option<&Item>) -> bool {
+    match (&owned.fingerprint, current) {
+        (Some(expected), Some(item)) => {
+            item_fingerprint(item).is_some_and(|fp| fp == *expected)
+        }
+        (Some(_), None) => false,
+        (None, Some(_)) => true,
+        (None, None) => false,
+    }
+}
 
 /// 从 TOML 配置的 `[mcp_servers.*]` 读取 MCP server（含 env），用于扫描导入。
 pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
@@ -13,12 +94,12 @@ pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
         Ok(d) => d,
         Err(_) => return vec![],
     };
-    let Some(table) = doc.get("mcp_servers").and_then(|i| i.as_table()) else {
+    let Some(table) = doc.get("mcp_servers").and_then(|i| i.as_table_like()) else {
         return vec![];
     };
     let mut out = vec![];
-    for (name, item) in table {
-        let Some(t) = item.as_table() else {
+    for (name, item) in table.iter() {
+        let Some(t) = item.as_table_like() else {
             continue;
         };
         let url = t
@@ -50,16 +131,16 @@ pub fn scan_toml_mcp(text: &str) -> Vec<Value> {
         };
         let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
         let mut env = Map::new();
-        if let Some(e) = t.get("env").and_then(|v| v.as_table()) {
-            for (k, v) in e {
+        if let Some(e) = t.get("env").and_then(|v| v.as_table_like()) {
+            for (k, v) in e.iter() {
                 if let Some(s) = v.as_str() {
                     env.insert(k.to_string(), json!(s));
                 }
             }
         }
         let mut headers = Map::new();
-        if let Some(h) = t.get("http_headers").and_then(|v| v.as_table()) {
-            for (k, v) in h {
+        if let Some(h) = t.get("http_headers").and_then(|v| v.as_table_like()) {
+            for (k, v) in h.iter() {
                 if let Some(s) = v.as_str() {
                     headers.insert(k.to_string(), json!(s));
                 }
@@ -123,7 +204,7 @@ fn mcp_server_item(m: &Value) -> Option<(String, Table)> {
 
 pub struct TomlMcpMerge {
     pub text: String,
-    pub owned: Vec<String>,
+    pub owned: Vec<OwnedMcpEntry>,
 }
 
 fn collect_explicit_tables(
@@ -227,7 +308,7 @@ impl ManagedTableRemoval {
     }
 }
 
-fn merge_mcp_extras_into_table(existing: &mut Table, m: &Value) {
+fn merge_mcp_extras_into_table(existing: &mut dyn TableLike, m: &Value) {
     let transport = str_field(m, "transport");
     let (key, extras) = if is_remote_mcp_transport(&transport) {
         ("http_headers", m_headers(m))
@@ -243,7 +324,7 @@ fn merge_mcp_extras_into_table(existing: &mut Table, m: &Value) {
     if existing.get(key).is_none() {
         existing.insert(key, Item::Table(Table::new()));
     }
-    let Some(table) = existing.get_mut(key).and_then(|i| i.as_table_mut()) else {
+    let Some(table) = existing.get_mut(key).and_then(|i| i.as_table_like_mut()) else {
         return;
     };
     for (k, v) in obj {
@@ -271,43 +352,69 @@ pub fn merge_mcp_servers_into_toml(
     };
     if doc
         .get("mcp_servers")
-        .map(|i| !i.is_table())
+        .map(|i| !i.is_table_like())
         .unwrap_or(false)
     {
         return Err("配置中的 mcp_servers 不是表，无法写入 MCP".into());
     }
-    let managed: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
-        .into_iter()
+    let owned_entries = read_mcp_owned_entries(agent_id, path_template);
+    let owned_by_name: HashMap<&str, &OwnedMcpEntry> = owned_entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry))
         .collect();
-    if let Some(table) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) {
-        for name in &managed {
-            table.remove(name);
+    let rendered: Vec<(String, Table)> = servers
+        .iter()
+        .filter_map(mcp_server_item)
+        .collect();
+    let fresh_names: std::collections::HashSet<&str> =
+        rendered.iter().map(|(name, _)| name.as_str()).collect();
+    if let Some(container) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_like_mut()) {
+        let stale: Vec<String> = owned_entries
+            .iter()
+            .filter(|entry| !fresh_names.contains(entry.name.as_str()))
+            .filter(|entry| should_remove_toml_entry(entry, container.get(&entry.name)))
+            .map(|entry| entry.name.clone())
+            .collect();
+        for name in stale {
+            container.remove(&name);
         }
     }
-    let mut owned: Vec<String> = Vec::new();
+    let mut owned: Vec<OwnedMcpEntry> = Vec::new();
     if !servers.is_empty() {
         if doc.get("mcp_servers").is_none() {
             doc.as_table_mut()
                 .insert("mcp_servers", Item::Table(Table::new()));
         }
-        let Some(container) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) else {
+        let Some(container) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_like_mut())
+        else {
             return Err("配置中的 mcp_servers 不是表，无法写入 MCP".into());
         };
         for m in servers {
             let Some((name, table)) = mcp_server_item(m) else {
                 continue;
             };
-            if container.contains_key(&name) {
-                // 同名表属于 Codex 或用户：只补 env / 请求头，保留其启动命令。
-                if let Some(existing_table) =
-                    container.get_mut(&name).and_then(|i| i.as_table_mut())
-                {
-                    merge_mcp_extras_into_table(existing_table, m);
-                }
+            let fingerprint = table_like_fingerprint(&table);
+            let replace = match container.get(&name) {
+                None => true,
+                Some(existing) => owned_by_name
+                    .get(name.as_str())
+                    .and_then(|owned_entry| existing.as_table_like().map(|t| stored_entry_matches_table(owned_entry, t)))
+                    .unwrap_or(false),
+            };
+            if replace {
+                container.insert(name.as_str(), Item::Table(table));
+                owned.push(OwnedMcpEntry {
+                    name,
+                    fingerprint: Some(fingerprint),
+                });
                 continue;
             }
-            container.insert(name.as_str(), Item::Table(table));
-            owned.push(name);
+            // 同名表属于 Codex、用户或已被用户修改：只补 env / 请求头，保留其启动命令。
+            if let Some(existing_table) =
+                container.get_mut(&name).and_then(|i| i.as_table_like_mut())
+            {
+                merge_mcp_extras_into_table(existing_table, m);
+            }
         }
     }
     Ok(TomlMcpMerge {
@@ -316,28 +423,35 @@ pub fn merge_mcp_servers_into_toml(
     })
 }
 
-pub fn record_mcp_owned_names(agent_id: &str, path_template: &str, names: &[String]) {
-    write_mcp_owned_names(agent_id, path_template, names);
+pub fn record_mcp_owned_entries_in_file(
+    agent_id: &str,
+    path_template: &str,
+    entries: &[OwnedMcpEntry],
+) {
+    write_mcp_owned_entries(agent_id, path_template, entries);
 }
 
-/// 还原时移除 ProviderDock 写过的 MCP 条目，并清空清单。
+/// 还原时移除 ProviderDock 写过且未被用户修改的 MCP 条目，并清空清单。
 pub fn remove_owned_mcp_servers_from_toml(
     agent_id: &str,
     path_template: &str,
     existing: &str,
 ) -> String {
-    let owned: HashSet<String> = read_mcp_owned_names(agent_id, path_template)
-        .into_iter()
-        .collect();
+    let owned = read_mcp_owned_entries(agent_id, path_template);
     let mut text = existing.to_string();
     if let Ok(mut doc) = existing.parse::<DocumentMut>() {
-        if let Some(table) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) {
-            for name in &owned {
-                table.remove(name);
+        if let Some(container) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_like_mut()) {
+            let names: Vec<String> = owned
+                .iter()
+                .filter(|entry| should_remove_toml_entry(entry, container.get(&entry.name)))
+                .map(|entry| entry.name.clone())
+                .collect();
+            for name in names {
+                container.remove(&name);
             }
         }
         text = doc.to_string();
     }
-    write_mcp_owned_names(agent_id, path_template, &[]);
+    write_mcp_owned_entries(agent_id, path_template, &[]);
     text
 }

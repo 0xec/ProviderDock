@@ -78,6 +78,76 @@ pub fn parse_data_uri_base64(url: &str) -> Option<(String, String)> {
     Some((media_type.to_string(), data.to_string()))
 }
 
+fn decode_tool_content(v: Option<&Value>) -> (String, Vec<ToolResultMedia>) {
+    let Some(v) = v else {
+        return (String::new(), Vec::new());
+    };
+    if let Some(s) = v.as_str() {
+        return (s.to_string(), Vec::new());
+    }
+    let mut texts = Vec::new();
+    let mut media = Vec::new();
+    if let Some(arr) = v.as_array() {
+        for item in arr {
+            let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if ty == "text" {
+                if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                    texts.push(t.to_string());
+                }
+            } else if ty == "image_url" {
+                if let Some(iu) = item.get("image_url") {
+                    let url = iu
+                        .as_str()
+                        .or_else(|| iu.get("url").and_then(|u| u.as_str()));
+                    if let Some(url) = url {
+                        if let Some((mt, data)) = parse_data_uri_base64(url) {
+                            media.push(ToolResultMedia::ImageBase64 {
+                                media_type: mt,
+                                data,
+                            });
+                        } else {
+                            media.push(ToolResultMedia::ImageUrl {
+                                url: url.to_string(),
+                                detail: iu
+                                    .get("detail")
+                                    .and_then(|d| d.as_str())
+                                    .map(str::to_string),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (texts.join("\n"), media)
+}
+
+fn tool_result_content_value(content: &str, media: &[ToolResultMedia]) -> Value {
+    if media.is_empty() {
+        return json!(content);
+    }
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(json!({"type": "text", "text": content}));
+    }
+    for m in media {
+        match m {
+            ToolResultMedia::ImageUrl { url, detail } => {
+                let mut img = json!({"url": url});
+                if let Some(d) = detail {
+                    img["detail"] = json!(d);
+                }
+                parts.push(json!({"type": "image_url", "image_url": img}));
+            }
+            ToolResultMedia::ImageBase64 { media_type, data } => {
+                let url = format!("data:{};base64,{}", media_type, data);
+                parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+        }
+    }
+    Value::Array(parts)
+}
+
 fn decode_chat_tool_choice(v: &Value) -> Option<ToolChoice> {
     if let Some(s) = v.as_str() {
         return match s {
@@ -113,8 +183,8 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
         stream: obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(false),
         max_output_tokens: obj
             .get("max_completion_tokens")
-            .or_else(|| obj.get("max_tokens"))
-            .and_then(|v| v.as_i64()),
+            .and_then(|v| v.as_i64())
+            .or_else(|| obj.get("max_tokens").and_then(|v| v.as_i64())),
         temperature: obj.get("temperature").and_then(|v| v.as_f64()),
         top_p: obj.get("top_p").and_then(|v| v.as_f64()),
         prompt_cache_key: obj
@@ -188,13 +258,14 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let text = extract_text_from_chat_content(m.get("content"));
+                    let (text, media) = decode_tool_content(m.get("content"));
                     req.messages.push(CanonicalMessage {
                         role: Role::Tool,
                         content: vec![ContentPart::ToolResult {
                             tool_call_id,
                             content: text,
                             is_error: false,
+                            media,
                         }],
                     });
                 }
@@ -290,6 +361,9 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
     if let Some(tc) = obj.get("tool_choice") {
         req.tool_choice = decode_chat_tool_choice(tc);
     }
+    if let Some(rf) = obj.get("response_format") {
+        req.response_format = ResponseFormat::from_openai_chat(rf);
+    }
 
     Ok(req)
 }
@@ -306,8 +380,16 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
     if req.stream {
         out.insert("stream_options".into(), json!({"include_usage": true}));
     }
+    let reasoning_active = req
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.effort.as_deref())
+        .is_some_and(|e| !e.eq_ignore_ascii_case("none") && !e.eq_ignore_ascii_case("off"));
     if let Some(t) = req.temperature {
-        out.insert("temperature".into(), json!(t));
+        // OpenAI reasoning models reject a non-default temperature while reasoning.
+        if !reasoning_active {
+            out.insert("temperature".into(), json!(t));
+        }
     }
     if let Some(p) = req.top_p {
         out.insert("top_p".into(), json!(p));
@@ -324,6 +406,11 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
     }
     if let Some(key) = cache_affinity_key(req) {
         out.insert("prompt_cache_key".into(), json!(key));
+    }
+    if let Some(rf) = &req.response_format {
+        if let Some(v) = rf.to_openai_chat_value() {
+            out.insert("response_format".into(), v);
+        }
     }
 
     let mut msgs: Vec<Value> = vec![];
@@ -347,13 +434,14 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
                     if let ContentPart::ToolResult {
                         tool_call_id,
                         content,
+                        media,
                         ..
                     } = p
                     {
                         msgs.push(json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": content,
+                            "content": tool_result_content_value(content, media),
                         }));
                     }
                 }
@@ -418,12 +506,13 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
                         ContentPart::ToolResult {
                             tool_call_id,
                             content,
+                            media,
                             ..
                         } => {
                             tool_results.push(json!({
                                 "role": "tool",
                                 "tool_call_id": tool_call_id,
-                                "content": content,
+                                "content": tool_result_content_value(content, media),
                             }));
                         }
                         ContentPart::Text { text, .. } => {

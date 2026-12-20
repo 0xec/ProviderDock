@@ -182,6 +182,13 @@ pub fn scan_and_migrate(existing: &[Value]) -> ScanResult {
             if skill_id.starts_with('.') {
                 continue;
             }
+            if let Err(e) = validate_skill_id(&skill_id) {
+                crate::logger::warn(
+                    "providerdock.skills",
+                    &format!("跳过目录名不合法的 Skill {}: {}", skill_id, e),
+                );
+                continue;
+            }
             let (parsed_name, desc) = parse_frontmatter(&dir);
             let meta = read_meta(&dir);
             let mut source = meta

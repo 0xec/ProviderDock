@@ -35,6 +35,14 @@ pub(crate) fn get_usage_logs_page(
 }
 
 #[tauri::command]
+pub(crate) fn get_usage_log_detail(
+    app: tauri::State<'_, App>,
+    id: i64,
+) -> Result<Value, String> {
+    ops::usage::log_detail(&app.inner().clone(), id)
+}
+
+#[tauri::command]
 pub(crate) fn clear_usage_logs(app: tauri::State<'_, App>) -> String {
     ops::usage::clear_logs(&app.inner().clone())
 }

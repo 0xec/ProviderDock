@@ -49,8 +49,10 @@ fn codec_openai_chat_to_anthropic_and_back_with_tools_and_images() {
     let anth_req = anth.encode_request(&ir).unwrap();
     assert_eq!(anth_req["system"], "You are helpful.");
     assert_eq!(anth_req["thinking"]["type"], "enabled");
-    assert_eq!(anth_req["thinking"]["budget_tokens"], 8192);
-    assert!(anth_req["max_tokens"].as_i64().unwrap() > 8192);
+    // Client's explicit max_tokens (2048) is preserved; the thinking budget is
+    // clamped below it instead of raising max_tokens above the client limit.
+    assert_eq!(anth_req["max_tokens"], 2048);
+    assert_eq!(anth_req["thinking"]["budget_tokens"], 2047);
     assert_eq!(anth_req["tools"][0]["name"], "read_file");
     assert!(anth_req["tools"][0]["input_schema"].is_object());
 

@@ -4,7 +4,7 @@
 use crate::gateway::http::{finish_chunked, write_chunk, write_chunked_head, write_simple};
 use crate::gateway::router::RouteResolution;
 use crate::modelsdev::ModelsDev;
-use crate::protocol::ir::CanonicalStreamEvent;
+use crate::protocol::ir::{merge_usage_payload, CanonicalStreamEvent};
 use crate::protocol::{codec_for, extract_usage_with_vendor, SseParser, Usage};
 use crate::providers::Provider;
 use crate::state::AppState;
@@ -278,6 +278,11 @@ impl Relay<'_> {
         let mut has_reasoning_stream = false;
         let mut client_disconnected = false;
         let mut stream_err: Option<String> = None;
+        let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
+        // Accumulate usage per SSE event as it arrives. Re-parsing only the tail
+        // at the end would lose input/cache usage carried in early events
+        // (e.g. Anthropic `message_start`) once a long stream exceeds the tail cap.
+        let mut usage_acc = Usage::default();
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
@@ -291,6 +296,7 @@ impl Relay<'_> {
                 ttft_ms = now_ms;
             }
             for (_ev, data) in sse_parser.push_bytes(&chunk) {
+                merge_usage_payload(&mut usage_acc, &data, Some(&vendor_extractor));
                 if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
                     has_reasoning_stream = true;
                 }
@@ -306,6 +312,7 @@ impl Relay<'_> {
             }
         }
         for (_ev, data) in sse_parser.flush() {
+            merge_usage_payload(&mut usage_acc, &data, Some(&vendor_extractor));
             if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
                 has_reasoning_stream = true;
             }
@@ -322,8 +329,10 @@ impl Relay<'_> {
             }
         }
 
-        let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
-        let usage = extract_usage_with_vendor(&acc, Some(&vendor_extractor));
+        // Tail fallback covers non-SSE JSON bodies that were streamed as one chunk.
+        let tail_usage = extract_usage_with_vendor(&acc, Some(&vendor_extractor));
+        usage_acc.merge_usage(&tail_usage);
+        let usage = usage_acc;
         let (log_status, log_is_err, log_err_body) = match stream_err {
             Some(msg) => (502u16, true, msg),
             None => (status, false, String::new()),
@@ -396,7 +405,13 @@ impl Relay<'_> {
         let vendor_extractor = |u: &Value| self.provider.extract_vendor_cost(u);
         let mut usage = extract_usage_with_vendor(&bytes, Some(&vendor_extractor));
 
-        let final_body = if self.needs_translation && !is_http_error {
+        let final_body = if self.needs_translation && is_http_error {
+            // Cross-protocol clients expect errors in their own wire format.
+            let incoming_codec = codec_for(self.incoming_protocol);
+            let msg = extract_upstream_error_message(&bytes)
+                .unwrap_or_else(|| format!("upstream returned HTTP {}", out_status));
+            serde_json::to_vec(&incoming_codec.encode_error(out_status, &msg)).unwrap_or_default()
+        } else if self.needs_translation {
             let incoming_codec = codec_for(self.incoming_protocol);
             let upstream_codec = codec_for(self.upstream_protocol);
             match serde_json::from_slice::<Value>(&bytes) {
@@ -418,9 +433,25 @@ impl Relay<'_> {
                             }
                         }
                     }
-                    Err(_) => bytes.to_vec(),
+                    Err(e) => {
+                        out_status = 502;
+                        is_http_error = true;
+                        serde_json::to_vec(&incoming_codec.encode_error(
+                            502,
+                            &format!("upstream response could not be translated: {}", e.message),
+                        ))
+                        .unwrap_or_default()
+                    }
                 },
-                Err(_) => bytes.to_vec(),
+                Err(_) => {
+                    out_status = 502;
+                    is_http_error = true;
+                    serde_json::to_vec(&incoming_codec.encode_error(
+                        502,
+                        "upstream response is not valid JSON",
+                    ))
+                    .unwrap_or_default()
+                }
             }
         } else {
             bytes.to_vec()
@@ -463,6 +494,25 @@ impl Relay<'_> {
             request_body,
         );
     }
+}
+
+/// Best-effort extraction of an error message from an upstream error body
+/// (OpenAI `{"error":{"message":...}}`, Anthropic `{"type":"error","error":{...}}`,
+/// plain `{"message":...}` or `{"error":"..."}`).
+fn extract_upstream_error_message(bytes: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    if let Some(err) = value.get("error") {
+        if let Some(message) = err.get("message").and_then(|m| m.as_str()) {
+            return Some(message.to_string());
+        }
+        if let Some(message) = err.as_str() {
+            return Some(message.to_string());
+        }
+    }
+    value
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
 }
 
 fn chunk_has_reasoning_delta(text: &str) -> bool {

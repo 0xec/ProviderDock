@@ -11,6 +11,7 @@
 //! base64, and we fail loudly when an image part carries no payload at all.
 
 use serde_json::{json, Value};
+use crate::net_guard::is_disallowed_ip;
 use std::time::Duration;
 
 /// Refuse downloads above this size so a misconfigured URI cannot balloon memory or the body.
@@ -38,54 +39,6 @@ fn is_google_files_uri(url: &str) -> bool {
         return false;
     };
     host == "generativelanguage.googleapis.com"
-}
-
-fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            let cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64; // 100.64.0.0/10
-            let ietf_proto = octets[0] == 192 && octets[1] == 0 && octets[2] == 0; // 192.0.0.0/24
-            let benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19); // 198.18.0.0/15
-            let reserved = octets[0] >= 240; // 240.0.0.0/4
-            octets[0] == 0 // 0.0.0.0/8
-                || v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || cgnat
-                || ietf_proto
-                || benchmark
-                || reserved
-        }
-        std::net::IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_disallowed_ip(std::net::IpAddr::V4(mapped));
-            }
-            if let Some(compat) = v6.to_ipv4() {
-                return is_disallowed_ip(std::net::IpAddr::V4(compat));
-            }
-            let segs = v6.segments();
-            // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
-            if segs[0] == 0x0064 && segs[1] == 0xff9b {
-                return true;
-            }
-            // Only permit global unicast 2000::/3, excluding Teredo (2001::/32),
-            // documentation (2001:db8::/32), and 6to4 (2002::/16).
-            if (segs[0] & 0xe000) != 0x2000 {
-                return true;
-            }
-            if segs[0] == 0x2001 && (segs[1] == 0x0000 || segs[1] == 0x0db8) {
-                return true;
-            }
-            if segs[0] == 0x2002 {
-                return true;
-            }
-            false
-        }
-    }
 }
 
 async fn validate_remote_image_url(

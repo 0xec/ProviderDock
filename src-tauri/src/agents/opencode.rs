@@ -60,8 +60,9 @@ impl OpenCodeAgent {
         if obj.get("$schema").is_none() {
             cst_set_prop(&obj, "$schema", &json!("https://opencode.ai/config.json"));
         }
-        cst_remove_prop(&obj, "provider");
+        let previous_managed = read_managed_provider_keys("opencode");
         let providers = obj.object_value_or_set("providers");
+        let mut current_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         let ordered = ctx.ordered();
         let exposed_map = ctx.exposed_model_map();
@@ -91,6 +92,7 @@ impl OpenCodeAgent {
                     "models": Value::Object(models)
                 }),
             );
+            current_keys.insert("providerdock".to_string());
         } else {
             cst_remove_prop(&providers, "providerdock");
             let mut built: Vec<(String, Value)> = vec![];
@@ -157,9 +159,28 @@ impl OpenCodeAgent {
                     .unwrap_or_else(|| ctx.model_display_name(&b.sub_id, &b.model_id));
                 entry["models"][b.model_id.clone()] = model_spec_to_opencode(spec, display_name);
             }
+            for (k, _) in &built {
+                current_keys.insert(k.clone());
+            }
             for (k, v) in built {
                 cst_set_prop(&providers, &k, &v);
             }
+        }
+        // Drop ProviderDock-managed providers from previous renders that are no
+        // longer configured (mode switch / removed subscription); user-defined
+        // providers are never touched.
+        for key in &previous_managed {
+            if !current_keys.contains(key) {
+                cst_remove_prop(&providers, key);
+            }
+        }
+        // The legacy singular `provider` section is not written anymore: remove
+        // only ProviderDock-owned keys from it instead of wiping user providers.
+        if let Some(legacy) = obj.object_value("provider") {
+            for key in &previous_managed {
+                cst_remove_prop(&legacy, key);
+            }
+            cst_remove_prop(&legacy, "providerdock");
         }
         if !plan.default_binding.model_id.is_empty() {
             let (prefix, model_key) = if plan.route_mode == "proxy" {
@@ -281,11 +302,13 @@ impl Agent for OpenCodeAgent {
                 keys.push(b.sub_id.clone());
             }
         }
-        record_managed_provider_keys("opencode", &keys);
         for path in &paths {
             let content = self.render_config_for_path(ctx, path);
             atomic_write_private("opencode", path, &content)?;
         }
+        // Record after rendering so this pass can still read the previous manifest
+        // and remove managed providers that are no longer configured.
+        record_managed_provider_keys("opencode", &keys);
         Ok(format!("已写入 {}", paths.join("、")))
     }
 

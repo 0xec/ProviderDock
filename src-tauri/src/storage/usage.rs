@@ -5,8 +5,10 @@ use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
 use rusqlite::params;
 use serde_json::{json, Value};
 
+/// List/analytics queries intentionally omit `error_body` and `request_body`:
+/// those prompt/response payloads are loaded on demand via `load_usage_log_bodies`.
 const USAGE_LOG_SELECT_COLS: &str =
-    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, error_body, source, ts_ms, session_id, effort, request_body";
+    "id, time, agent, sub, model, cost, input, output, cache, cache_pct, speed, ttft, date, http_status, '' AS error_body, source, ts_ms, session_id, effort, '' AS request_body";
 const MAX_USAGE_LOG_ROWS: i64 = 50_000;
 
 /// Usage stats only count traffic proxied by this app; direct-connect clients
@@ -196,6 +198,22 @@ impl Db {
             );
         }
         Ok(id)
+    }
+
+    /// Load the stored request/response payloads for one usage log row on demand.
+    pub fn load_usage_log_bodies(&self, id: i64) -> rusqlite::Result<Option<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT request_body, error_body FROM usage_logs WHERE id = ?1")?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some((
+                row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            )))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn clear_usage_logs(&self) -> rusqlite::Result<()> {

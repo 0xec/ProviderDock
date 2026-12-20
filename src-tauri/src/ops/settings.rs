@@ -87,12 +87,46 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     if key == "floatOpacity" && !value.parse::<f64>().is_ok_and(|v| v.is_finite()) {
         return "⚠ 无效的透明度数值".into();
     }
+    let previous_value = get_setting_or(app, key, "");
     if key == "launchAtLogin" {
         if let Err(e) = crate::autostart::set_launch_at_login(value == "true") {
             return format!("⚠ 无法设置开机启动: {}", e);
         }
     }
-    set_setting(app, key, value);
+    let mut started_for_autostart = false;
+    let mut stopped_for_autostart = false;
+    if key == "gatewayAutoStart" {
+        if value == "true" {
+            if !app.gateway.is_running() {
+                let port = gateway_port(app);
+                if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                    return format!("⚠ 无法启动本地路由网关（端口 {} 可能被占用）", port);
+                }
+                started_for_autostart = true;
+            }
+        } else if app.gateway.is_running() {
+            app.gateway.stop();
+            stopped_for_autostart = true;
+        }
+    }
+    if let Err(e) = set_setting(app, key, value) {
+        if started_for_autostart {
+            app.gateway.stop();
+        }
+        if stopped_for_autostart {
+            let port = gateway_port(app);
+            if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    &format!("回滚启动本地路由网关失败（端口 {}）", port),
+                );
+            }
+        }
+        if key == "launchAtLogin" {
+            let _ = crate::autostart::set_launch_at_login(previous_value == "true");
+        }
+        return format!("⚠ 保存设置失败: {}", e);
+    }
     // Widget-layout keys notify the desktop companion listeners immediately.
     if key == "quotaDisplayMode"
         || key == "widgetBarWidthStyle"
@@ -103,18 +137,6 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     }
     if crate::cloud_sync::is_synced_setting_key(key) {
         app.notify_sync_dirty();
-    }
-    if key == "gatewayAutoStart" {
-        if value == "true" {
-            if !app.gateway.is_running() {
-                let port = gateway_port(app);
-                if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
-                    return format!("⚠ 无法启动本地路由网关（端口 {} 可能被占用）", port);
-                }
-            }
-        } else {
-            app.gateway.stop();
-        }
     }
     // The desktop-companion "show float widget" switch controls the float
     // window immediately (same as the header toggle), not just at next launch.
@@ -153,20 +175,42 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
 
 pub fn set_gateway_port(app: &AppState, port: u16) -> String {
     let port = if port < 1024 { 18080 } else { port };
+    let previous_port = gateway_port(app);
     let was_running = app.gateway.is_running();
-    app.gateway.port.store(port, Ordering::SeqCst);
-    set_setting(app, "gatewayPort", &port.to_string());
-    app.notify_sync_dirty();
-    let mut warning = String::new();
     if was_running {
         app.gateway.stop();
         if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
-            warning = format!("⚠ 无法在端口 {} 启动本地路由网关（端口可能被占用）", port);
+            // Restore the previous port so runtime and persisted settings stay consistent.
+            if !app
+                .gateway
+                .start(previous_port, app.clone(), app.models_dev.clone())
+            {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    &format!("恢复原端口 {} 失败", previous_port),
+                );
+            }
+            return format!("⚠ 无法在端口 {} 启动本地路由网关（端口可能被占用）", port);
         }
     }
-    if !warning.is_empty() {
-        return warning;
+    app.gateway.port.store(port, Ordering::SeqCst);
+    if let Err(e) = set_setting(app, "gatewayPort", &port.to_string()) {
+        app.gateway.port.store(previous_port, Ordering::SeqCst);
+        if was_running {
+            app.gateway.stop();
+            if !app
+                .gateway
+                .start(previous_port, app.clone(), app.models_dev.clone())
+            {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    &format!("恢复原端口 {} 失败", previous_port),
+                );
+            }
+        }
+        return format!("⚠ 保存路由端口失败: {}", e);
     }
+    app.notify_sync_dirty();
     with_refreshed_agents(app, format!("✓ 路由端口已设为 {}", port))
 }
 

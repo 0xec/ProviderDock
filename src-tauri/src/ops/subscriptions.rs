@@ -5,23 +5,12 @@
 
 use super::common::{edit_and_save_sub, refresh_enabled_agent_configs};
 use crate::model::{QuotaMode, SubscriptionAccount, WireProtocol};
+use crate::net_guard::validate_http_endpoint_url;
 use crate::providers::Provider;
 use crate::state::AppState;
 
 fn validate_http_endpoint(raw: &str, label: &str) -> Result<(), String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let parsed =
-        reqwest::Url::parse(trimmed).map_err(|e| format!("{} URL 无效: {}", label, e))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!("{} 仅支持 http:// 或 https://", label));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(format!("{} URL 不允许包含用户名/密码凭据", label));
-    }
-    Ok(())
+    validate_http_endpoint_url(raw, label)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -121,9 +110,13 @@ pub fn save_subscription(
                 // Switching providers must never carry the old vendor's API key over.
                 if provider_changed {
                     s.api_key = api_key.trim().to_string();
+                    if !s.api_key.is_empty() {
+                        s.key_unavailable = false;
+                    }
                 } else if !api_key.trim().is_empty() {
                     // Empty API key on edit preserves the existing stored secret (matches redacted snapshot).
                     s.api_key = api_key.trim().to_string();
+                    s.key_unavailable = false;
                 }
                 s.team_id = team_id.trim().to_string();
                 s.project_id = project_id.trim().to_string();
@@ -190,12 +183,16 @@ pub fn save_subscription(
         return (None, "⚠ 内部状态锁异常".into());
     };
 
-    let mut final_toast = toast;
     if let Err(e) = db_guard.save_subscription(&saved_sub) {
         crate::logger::warn("providerdock.db", &format!("保存订阅失败: {}", e));
-        final_toast = format!("⚠ 保存订阅到磁盘失败: {}", e);
+        // Persist failed: reload router state from disk so UI never shows unsaved edits.
+        drop(db_guard);
+        app.reload_from_db();
+        app.emit_subscriptions_updated();
+        return (None, format!("⚠ 保存订阅到磁盘失败: {}", e));
     }
     drop(db_guard);
+    let mut final_toast = toast;
     let agent_errs = refresh_enabled_agent_configs(app);
     if !agent_errs.is_empty() {
         final_toast = format!(
@@ -253,42 +250,68 @@ pub async fn save_subscription_account(
 }
 
 pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
-    let Some(Some((name, ordered_ids))) = app.with_routing_mut(|subs, _| {
-        if from >= subs.len() || to >= subs.len() || from == to {
-            return None;
-        }
-        let moved = subs.remove(from);
-        let name = moved.name.clone();
-        subs.insert(to, moved);
-        let ids: Vec<String> = subs.iter().map(|s| s.id.clone()).collect();
-        Some((name, ids))
-    }) else {
+    let db = app
+        .db
+        .lock()
+        .map_err(|_| "保存订阅排序失败: 数据库锁异常".to_string())?;
+    let Some((name, ordered_ids, previous)) = app
+        .with_routing_mut(|subs, _| {
+            if from >= subs.len() || to >= subs.len() || from == to {
+                return None;
+            }
+            let previous = subs.clone();
+            let moved = subs.remove(from);
+            let name = moved.name.clone();
+            subs.insert(to, moved);
+            let ids: Vec<String> = subs.iter().map(|s| s.id.clone()).collect();
+            Some((name, ids, previous))
+        })
+        .flatten()
+    else {
         return Ok(String::new());
     };
-    if let Ok(db) = app.db.lock() {
-        if let Err(e) = db.save_subscription_order(&ordered_ids) {
-            crate::logger::warn("providerdock.db", &format!("保存订阅排序失败: {}", e));
-            return Err(format!("保存订阅排序失败: {}", e));
-        }
+    if let Err(e) = db.save_subscription_order(&ordered_ids) {
+        crate::logger::warn("providerdock.db", &format!("保存订阅排序失败: {}", e));
+        let _ = app.with_routing_mut(|subs, _| *subs = previous);
+        return Err(format!("保存订阅排序失败: {}", e));
     }
+    drop(db);
     app.emit_subscriptions_updated();
     app.notify_sync_dirty();
     Ok(format!("✓ 已调整「{}」顺序", name))
 }
 
 pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
+    let Some(previous) = app.find_sub(sub_id) else {
+        return String::new();
+    };
     let Some(updated) = app.edit_sub(sub_id, |s| {
         s.show_in_floating = !s.show_in_floating;
         s.clone()
     }) else {
         return String::new();
     };
-    if let Ok(db) = app.db.lock() {
-        if let Err(e) = db.save_subscription(&updated) {
-            crate::logger::warn("providerdock.db", &format!("保存悬浮窗设置失败: {}", e));
-            return format!("⚠ 保存失败: {}", e);
+    let restore = |app: &AppState| {
+        let _ = app.with_routing_mut(|subs, _| {
+            if let Some(slot) = subs.iter_mut().find(|s| s.id == sub_id) {
+                *slot = previous.clone();
+            }
+        });
+    };
+    let db = match app.db.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            restore(app);
+            return "⚠ 保存失败: 数据库锁异常".into();
         }
+    };
+    if let Err(e) = db.save_subscription(&updated) {
+        crate::logger::warn("providerdock.db", &format!("保存悬浮窗设置失败: {}", e));
+        restore(app);
+        drop(db);
+        return format!("⚠ 保存失败: {}", e);
     }
+    drop(db);
     app.emit_subscriptions_updated();
     app.notify_sync_dirty();
     if updated.show_in_floating {
@@ -299,35 +322,52 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
 }
 
 pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
-    let Some(Some((name, changed_plans))) = app.with_routing_mut(|subs, plans| {
-        let pos = subs.iter().position(|s| s.id == sub_id)?;
-        let name = subs.remove(pos).name;
-        let mut changed = vec![];
-        for plan in plans.iter_mut() {
-            let before = plan.bindings.len();
-            plan.bindings.retain(|b| b.sub_id != sub_id);
-            let mut dirty = plan.bindings.len() != before;
-            if plan.default_binding.sub_id == sub_id {
-                plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
-                dirty = true;
+    let db = match app.db.lock() {
+        Ok(g) => g,
+        Err(_) => return "⚠ 删除订阅失败: 数据库锁异常".into(),
+    };
+    let Some((name, changed_plans)) = app
+        .with_routing_mut(|subs, plans| {
+            let pos = subs.iter().position(|s| s.id == sub_id)?;
+            let name = subs.remove(pos).name;
+            let mut changed = vec![];
+            for plan in plans.iter_mut() {
+                let before = plan.bindings.len();
+                plan.bindings.retain(|b| b.sub_id != sub_id);
+                let mut dirty = plan.bindings.len() != before;
+                if plan.default_binding.sub_id == sub_id {
+                    plan.default_binding = plan.bindings.first().cloned().unwrap_or_default();
+                    dirty = true;
+                }
+                if dirty {
+                    changed.push(plan.clone());
+                }
             }
-            if dirty {
-                changed.push(plan.clone());
-            }
-        }
-        Some((name, changed))
-    }) else {
+            Some((name, changed))
+        })
+        .flatten()
+    else {
         return String::new();
     };
-    if let Ok(db) = app.db.lock() {
-        if let Err(e) = db.delete_subscription(sub_id) {
-            crate::logger::warn("providerdock.db", &format!("删除订阅失败: {}", e));
-        }
+    let mut persist_err: Option<String> = None;
+    if let Err(e) = db.delete_subscription(sub_id) {
+        crate::logger::warn("providerdock.db", &format!("删除订阅失败: {}", e));
+        persist_err = Some(format!("删除订阅失败: {}", e));
+    } else {
         for plan in &changed_plans {
             if let Err(e) = db.save_agent_plan(plan) {
                 crate::logger::warn("providerdock.db", &format!("保存 Agent 绑定失败: {}", e));
+                persist_err = Some(format!("保存 Agent 绑定失败: {}", e));
+                break;
             }
         }
+    }
+    drop(db);
+    if let Some(err) = persist_err {
+        // Reload from disk so in-memory state matches whatever actually persisted.
+        app.reload_from_db();
+        app.emit_subscriptions_updated();
+        return format!("⚠ 已移除订阅「{}」，但{}", name, err);
     }
     let agent_errs = refresh_enabled_agent_configs(app);
     app.emit_subscriptions_updated();
@@ -364,8 +404,9 @@ pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id
         let m = sub.models.iter_mut().find(|m| m.id == model_id)?;
         Some(app.models_dev.enrich_for_provider(&sub.provider_id, m))
     });
-    match res.flatten() {
-        Some(Some((matched_prov, matched_id))) => {
+    match res {
+        Err(e) => format!("⚠ {}", e),
+        Ok(Some(Some(Some((matched_prov, matched_id))))) => {
             let matched_label = if matched_prov.is_empty() {
                 matched_id
             } else {
@@ -379,8 +420,8 @@ pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id
                 ),
             )
         }
-        Some(None) => format!("未在 models.dev 中找到 {} 的匹配项", model_id),
-        None => String::new(),
+        Ok(Some(Some(None))) => format!("未在 models.dev 中找到 {} 的匹配项", model_id),
+        Ok(Some(None)) | Ok(None) => String::new(),
     }
 }
 
@@ -393,7 +434,7 @@ pub fn update_model_limits(
 ) -> String {
     let ctx_clamped = ctx_k.clamp(1, 100_000);
     let out_clamped = out_k.clamp(1, 100_000);
-    let hit = edit_and_save_sub(app, sub_id, true, |sub| {
+    let hit = match edit_and_save_sub(app, sub_id, true, |sub| {
         if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
             m.context_limit_k = ctx_clamped;
             m.max_output_tokens_k = out_clamped;
@@ -401,8 +442,11 @@ pub fn update_model_limits(
         } else {
             false
         }
-    })
-    .unwrap_or(false);
+    }) {
+        Ok(Some(hit)) => hit,
+        Ok(None) => false,
+        Err(e) => return format!("⚠ {}", e),
+    };
     if hit {
         super::common::with_refreshed_agents(
             app,
@@ -420,7 +464,7 @@ pub fn update_model_display_name(
     model_id: &str,
     display_name: &str,
 ) -> String {
-    let shown = edit_and_save_sub(app, sub_id, true, |sub| {
+    let shown = match edit_and_save_sub(app, sub_id, true, |sub| {
         let m = sub.models.iter_mut().find(|m| m.id == model_id)?;
         m.display_name = display_name.trim().to_string();
         Some(if m.display_name.is_empty() {
@@ -428,8 +472,11 @@ pub fn update_model_display_name(
         } else {
             m.display_name.clone()
         })
-    })
-    .flatten();
+    }) {
+        Ok(Some(shown)) => shown,
+        Ok(None) => None,
+        Err(e) => return format!("⚠ {}", e),
+    };
     match shown {
         Some(name) => {
             super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 显示名称", name))
@@ -444,7 +491,7 @@ pub fn toggle_model_modality(
     model_id: &str,
     modality: &str,
 ) -> String {
-    let hit = edit_and_save_sub(app, sub_id, true, |sub| {
+    let hit = match edit_and_save_sub(app, sub_id, true, |sub| {
         if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
             if let Some(pos) = m.input_modalities.iter().position(|x| x == modality) {
                 if m.input_modalities.len() > 1 {
@@ -459,8 +506,11 @@ pub fn toggle_model_modality(
         } else {
             false
         }
-    })
-    .unwrap_or(false);
+    }) {
+        Ok(Some(hit)) => hit,
+        Ok(None) => false,
+        Err(e) => return format!("⚠ {}", e),
+    };
     if hit {
         super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 输入模态", model_id))
     } else {
@@ -469,7 +519,7 @@ pub fn toggle_model_modality(
 }
 
 pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, level: &str) -> String {
-    let hit = edit_and_save_sub(app, sub_id, true, |sub| {
+    let hit = match edit_and_save_sub(app, sub_id, true, |sub| {
         if let Some(m) = sub.models.iter_mut().find(|m| m.id == model_id) {
             if let Some(pos) = m.reasoning_levels.iter().position(|x| x == level) {
                 m.reasoning_levels.remove(pos);
@@ -482,8 +532,11 @@ pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, leve
         } else {
             false
         }
-    })
-    .unwrap_or(false);
+    }) {
+        Ok(Some(hit)) => hit,
+        Ok(None) => false,
+        Err(e) => return format!("⚠ {}", e),
+    };
     if hit {
         super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 思考强度", model_id))
     } else {
@@ -524,10 +577,11 @@ pub fn add_models_to_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> 
         (sub.name.clone(), added)
     });
     match res {
-        Some((sub_name, added)) if added > 0 => {
+        Ok(Some((sub_name, added))) if added > 0 => {
             format!("✓ 已向 {} 添加 {} 个模型", sub_name, added)
         }
-        _ => String::new(),
+        Ok(_) => String::new(),
+        Err(e) => format!("⚠ {}", e),
     }
 }
 
@@ -549,13 +603,22 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
         let removed = before - sub.models.len();
         (sub.name.clone(), removed, last_removed)
     });
-    let Some((sub_name, removed, last_removed)) = res else {
-        return String::new();
+    let (sub_name, removed, last_removed) = match res {
+        Ok(Some(v)) => v,
+        Ok(None) => return String::new(),
+        Err(e) => return format!("⚠ {}", e),
     };
     if removed == 0 {
         return String::new();
     }
-    let db_guard = app.db.lock().ok();
+    let mut persist_errs: Vec<String> = Vec::new();
+    let db_guard = match app.db.lock() {
+        Ok(g) => Some(g),
+        Err(_) => {
+            persist_errs.push("数据库锁异常".to_string());
+            None
+        }
+    };
     let changed_plans = app
         .with_routing_mut(|_, plans| {
             let mut changed_out = vec![];
@@ -584,7 +647,9 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
     if let Some(db) = db_guard {
         for plan in &changed_plans {
             if let Err(e) = db.save_agent_plan(plan) {
-                crate::logger::warn("providerdock.db", &format!("保存 Agent 绑定失败: {}", e));
+                let msg = format!("保存 Agent 绑定失败: {}", e);
+                crate::logger::warn("providerdock.db", &msg);
+                persist_errs.push(msg);
             }
         }
     }
@@ -593,7 +658,12 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
     } else {
         format!("✓ 已从 {} 移除 {} 个模型", sub_name, removed)
     };
-    super::common::with_refreshed_agents(app, msg)
+    let msg = super::common::with_refreshed_agents(app, msg);
+    if persist_errs.is_empty() {
+        msg
+    } else {
+        format!("⚠ {}（{}）", msg, persist_errs.join("；"))
+    }
 }
 
 pub fn remote_catalog_for_sub(app: &AppState, sub_id: &str) -> Vec<String> {

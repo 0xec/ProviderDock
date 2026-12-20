@@ -63,6 +63,36 @@ fn sanitize_payload_agent_plans(plans: &[AgentConfigPlan]) -> (Vec<AgentConfigPl
     (out, warnings)
 }
 
+/// Strip forbidden or malformed ENV keys from synced MCP server entries.
+fn sanitize_payload_mcp_servers(servers: &[serde_json::Value]) -> (Vec<serde_json::Value>, Vec<String>) {
+    let mut out = Vec::with_capacity(servers.len());
+    let mut warnings = Vec::new();
+    for server in servers {
+        let mut sanitized = server.clone();
+        if let Some(obj) = sanitized.as_object_mut() {
+            if let Some(env) = obj.get("env") {
+                let (safe_env, dropped) =
+                    crate::agents::env_policy::sanitize_mcp_env_json(env);
+                if !dropped.is_empty() {
+                    let name = obj
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+
+                    warnings.push(format!(
+                        "已忽略 MCP「{}」中不安全的环境变量: {}",
+                        name,
+                        dropped.join(", ")
+                    ));
+                }
+                obj.insert("env".to_string(), safe_env);
+            }
+        }
+        out.push(sanitized);
+    }
+    (out, warnings)
+}
+
 pub(crate) fn apply_remote_payload_with_dirs(
     app: &AppState,
     payload: &CloudSyncPayload,
@@ -73,6 +103,12 @@ pub(crate) fn apply_remote_payload_with_dirs(
 ) -> Result<Vec<String>, String> {
     if payload.format_version != 1 {
         return Err(format!("不支持的同步包版本: {}", payload.format_version));
+    }
+    for sub in &payload.subscriptions {
+        crate::net_guard::validate_http_endpoint_url(&sub.endpoint, "Endpoint")
+            .map_err(|e| format!("云端订阅「{}」校验失败: {}", sub.name, e))?;
+        crate::net_guard::validate_http_endpoint_url(&sub.quota_endpoint, "额度接口")
+            .map_err(|e| format!("云端订阅「{}」校验失败: {}", sub.name, e))?;
     }
 
     app.cloud_sync.applying_remote.store(true, Ordering::SeqCst);
@@ -103,6 +139,8 @@ pub(crate) fn apply_remote_payload_with_dirs(
     }
 
     let (safe_agent_plans, env_warnings) = sanitize_payload_agent_plans(&payload.agent_plans);
+    let (safe_mcp_servers, mcp_env_warnings) =
+        sanitize_payload_mcp_servers(&payload.mcp_servers);
 
     let (skills_tx, expected_skill_ids) = skills_archive::apply_central_skills_tx(
         central_skills_dir,
@@ -122,7 +160,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
         db.apply_cloud_sync_snapshot(
             &payload.subscriptions,
             &safe_agent_plans,
-            &payload.mcp_servers,
+            &safe_mcp_servers,
             &payload.skills,
             &payload.settings,
             SYNCED_SETTING_KEYS,
@@ -137,6 +175,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
     }
 
     let mut warnings = env_warnings;
+    warnings.extend(mcp_env_warnings);
     warnings.extend(skills_tx.commit(&payload.skills, &expected_skill_ids, sync_external_configs));
     plugins_tx.commit();
 

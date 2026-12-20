@@ -4,10 +4,31 @@
 //! that persists a config or cache file may need it — e.g. `modelsdev` writes
 //! its cache without any agent context.
 
+use serde_json::{Map, Value};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Placeholder shown to the frontend instead of stored secret values. Sending
+/// it back on save keeps the previously stored value unchanged.
+pub const MASKED_SECRET_VALUE: &str = "••••••••";
+
+/// Mask every non-empty string value in a JSON map with [`MASKED_SECRET_VALUE`].
+pub fn mask_secret_map(value: &Value) -> Value {
+    let mut out = Map::new();
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            let masked = match v.as_str() {
+                Some(text) if !text.is_empty() => Value::String(MASKED_SECRET_VALUE.to_string()),
+                Some(_) => Value::String(String::new()),
+                None => v.clone(),
+            };
+            out.insert(k.clone(), masked);
+        }
+    }
+    Value::Object(out)
+}
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -22,12 +43,39 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Follow a symlinked destination (including dangling and relative links) so an
+/// atomic rename updates the link target instead of replacing the link itself.
+fn resolve_write_target(real: &Path) -> PathBuf {
+    let mut current = real.to_path_buf();
+    for _ in 0..16 {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match fs::read_link(&current) {
+                Ok(target) => {
+                    current = if target.is_absolute() {
+                        target
+                    } else {
+                        match current.parent() {
+                            Some(parent) => parent.join(target),
+                            None => target,
+                        }
+                    };
+                }
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    current
+}
+
 fn write_atomic_inner(
-    real: &Path,
+    target: &Path,
     bytes: &[u8],
     private_file: bool,
     private_parent: bool,
 ) -> std::io::Result<()> {
+    let resolved = resolve_write_target(target);
+    let real = resolved.as_path();
     if let Some(parent) = real.parent() {
         if private_parent {
             ensure_private_dir(parent)?;
@@ -204,4 +252,24 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).ok();
     }
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_follows_symlink_destination() {
+        let dir = std::env::temp_dir().join(format!(
+            "pd-util-symlink-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real_target = dir.join("real.txt");
+        fs::write(&real_target, b"old").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&real_target, &link).unwrap();
+
+        write_atomic(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real_target).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

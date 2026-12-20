@@ -3,7 +3,7 @@
 use super::Db;
 use crate::crypto;
 use crate::model::{ModelSpec, QuotaMetric, QuotaMode, QuotaWindow, SubscriptionAccount};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
 impl Db {
@@ -33,20 +33,16 @@ impl Db {
             let windows_json: Option<String> = row.get(12)?;
             let status_json: Option<String> = row.get(14)?;
             let snapshot_json: Option<String> = row.get(17)?;
-            Ok(SubscriptionAccount {
+            let api_key_enc: String = row.get::<_, Option<String>>(6)?.unwrap_or_default();
+            let account = SubscriptionAccount {
                 id: row.get(0)?,
                 provider_id: row.get(1)?,
                 name: row.get(2)?,
                 protocol: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 endpoint: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 quota_endpoint: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                api_key: match crypto::decrypt_checked(&row.get::<_, Option<String>>(6)?.unwrap_or_default()) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        crate::logger::warn("providerdock.db", &format!("解密订阅 API Key 失败: {}", e));
-                        String::new()
-                    }
-                },
+                api_key: String::new(),
+                key_unavailable: false,
                 team_id: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                 project_id: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
                 quota_mode: QuotaMode::from_int(quota_mode),
@@ -60,11 +56,52 @@ impl Db {
                     .and_then(|s| serde_json::from_str(s).ok()),
                 last_quota_refresh_text: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
                 show_in_floating: row.get::<_, Option<i64>>(16)?.unwrap_or(1) != 0,
-            })
+            };
+            Ok((account, api_key_enc))
         })?;
         let mut out = vec![];
         for r in rows {
-            out.push(r?);
+            let (mut sub, raw_enc) = r?;
+            if raw_enc.is_empty() {
+                out.push(sub);
+                continue;
+            }
+            match crypto::decrypt_checked(&raw_enc) {
+                Ok(plain) => {
+                    sub.api_key = plain;
+                    if raw_enc.starts_with("enc:v1:") {
+                        // Legacy v1 (unauthenticated XOR stream) is migrated to
+                        // authenticated AES-GCM v2 on load so it stops being accepted.
+                        match crypto::encrypt_checked(&sub.api_key) {
+                            Ok(new_enc) => {
+                                if let Err(e) = self.conn.execute(
+                                    "UPDATE subscriptions SET api_key_enc = ?1 WHERE id = ?2",
+                                    params![new_enc, sub.id],
+                                ) {
+                                    crate::logger::warn(
+                                        "providerdock.db",
+                                        &format!("迁移订阅 {} 的旧版密文失败: {}", sub.id, e),
+                                    );
+                                }
+                            }
+                            Err(e) => crate::logger::warn(
+                                "providerdock.db",
+                                &format!("迁移订阅 {} 的旧版密文失败: {}", sub.id, e),
+                            ),
+                        }
+                    }
+                }
+                Err(e) => {
+                    // Keep the raw ciphertext untouched and remember that the key is
+                    // unavailable, so later saves never overwrite it with an empty key.
+                    crate::logger::warn(
+                        "providerdock.db",
+                        &format!("解密订阅 {} 的 API Key 失败（保留原密文）: {}", sub.id, e),
+                    );
+                    sub.key_unavailable = true;
+                }
+            }
+            out.push(sub);
         }
         Ok(out)
     }
@@ -96,10 +133,32 @@ impl Db {
             .as_ref()
             .and_then(|snap| serde_json::to_string(snap).ok())
             .unwrap_or_default();
-        let api_key_enc = crypto::encrypt_checked(&s.api_key).map_err(|e| {
-            crate::logger::warn("providerdock.db", &format!("加密订阅 API Key 失败: {}", e));
-            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
-        })?;
+        let api_key_enc = if s.api_key.is_empty() {
+            // An empty in-memory key means "no new secret supplied" (redacted UI,
+            // or a previous decrypt failure). Preserve the stored ciphertext for
+            // the same provider instead of overwriting it with an empty value.
+            let existing: Option<(String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(api_key_enc, ''), provider_id FROM subscriptions WHERE id = ?1",
+                    params![s.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match existing {
+                Some((enc, provider_id))
+                    if !enc.is_empty() && provider_id == s.provider_id =>
+                {
+                    enc
+                }
+                _ => String::new(),
+            }
+        } else {
+            crypto::encrypt_checked(&s.api_key).map_err(|e| {
+                crate::logger::warn("providerdock.db", &format!("加密订阅 API Key 失败: {}", e));
+                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
+            })?
+        };
         self.conn.execute(
             "INSERT INTO subscriptions
              (id, provider_id, name, protocol, endpoint, quota_endpoint, api_key_enc, team_id,

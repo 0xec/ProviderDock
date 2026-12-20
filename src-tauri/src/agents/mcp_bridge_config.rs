@@ -83,15 +83,10 @@ pub fn validate_remote_bridge_url(raw: &str) -> Result<reqwest::Url, String> {
     if trimmed.is_empty() {
         return Err("远程 MCP URL 不能为空".into());
     }
+    crate::net_guard::validate_http_endpoint_url(trimmed, "远程 MCP URL")?;
     let url = reqwest::Url::parse(trimmed).map_err(|e| format!("远程 MCP URL 无效: {}", e))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("远程 MCP 仅支持 http:// 或 https:// 地址".into());
-    }
     if url.host_str().map(str::is_empty).unwrap_or(true) {
         return Err("远程 MCP URL 缺少主机名".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("远程 MCP URL 不得内嵌用户名或密码".into());
     }
     Ok(url)
 }

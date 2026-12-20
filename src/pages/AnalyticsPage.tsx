@@ -173,11 +173,50 @@ export default function AnalyticsPage() {
   });
   const data = chartState.data;
   const [errorDetail, setErrorDetail] = useState<{
+    id: number;
     status: number;
     sub: string;
     requestBody: string;
     errorBody: string;
+    loading: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    if (!errorDetail || !errorDetail.loading) return;
+    const detailId = errorDetail.id;
+    let cancelled = false;
+    api
+      .usageLogDetail(detailId)
+      .then((res) => {
+        if (cancelled) return;
+        setErrorDetail((cur) =>
+          cur && cur.id === detailId
+            ? {
+                ...cur,
+                requestBody: res.requestBody || "（无记录）",
+                errorBody: res.errorBody || "（无内容）",
+                loading: false,
+              }
+            : cur
+        );
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setErrorDetail((cur) =>
+          cur && cur.id === detailId
+            ? {
+                ...cur,
+                requestBody: `加载失败: ${String(e)}`,
+                errorBody: `加载失败: ${String(e)}`,
+                loading: false,
+              }
+            : cur
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [errorDetail]);
 
   useEffect(() => {
     if (
@@ -357,10 +396,12 @@ export default function AnalyticsPage() {
               style={{ marginInlineEnd: 0, cursor: "pointer", flexShrink: 0 }}
               onClick={() =>
                 setErrorDetail({
+                  id: r.id,
                   status: r.status,
                   sub: v,
-                  requestBody: r.requestBody || "（无记录）",
-                  errorBody: r.errorBody || "（无内容）",
+                  requestBody: "加载中…",
+                  errorBody: "加载中…",
+                  loading: true,
                 })
               }
             >

@@ -75,6 +75,62 @@ fn agent_env_is_persisted_and_normalized() {
     duplicate.insert(" FOO ".into(), "b".into());
     assert!(crate::ops::agents_ops::save_agent_env(&app, "claude", duplicate).is_err());
     assert!(crate::ops::agents_ops::save_agent_env(&app, "codex", Default::default()).is_err());
+
+    // Snapshot masks env values; sending the placeholder back preserves the stored secret.
+    let model = crate::snapshot::agents_model(&app);
+    let claude = model.iter().find(|a| a["id"] == "claude").unwrap();
+    assert_eq!(
+        claude["env"]["API_MODE"],
+        json!(crate::util::MASKED_SECRET_VALUE)
+    );
+    let mut roundtrip = std::collections::BTreeMap::new();
+    roundtrip.insert("API_MODE".into(), crate::util::MASKED_SECRET_VALUE.into());
+    roundtrip.insert("NEW_KEY".into(), "fresh".into());
+    crate::ops::agents_ops::save_agent_env(&app, "claude", roundtrip).unwrap();
+    let saved = app.find_plan("claude").unwrap();
+    assert_eq!(
+        saved.env.get("API_MODE").map(String::as_str),
+        Some("strict")
+    );
+    assert_eq!(saved.env.get("NEW_KEY").map(String::as_str), Some("fresh"));
+}
+
+#[test]
+fn mcp_masked_secrets_roundtrip_preserves_stored_values() {
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    let mut headers = std::collections::HashMap::new();
+    headers.insert("Authorization".to_string(), "Bearer secret".to_string());
+    let msg = crate::ops::mcp::save_mcp_server(
+        &app,
+        "",
+        "remote",
+        "https://mcp.example.com/mcp",
+        "",
+        Some(&headers),
+        None,
+    );
+    assert!(msg.starts_with('✓'), "msg={}", msg);
+    let list = crate::ops::mcp::mcp_servers(&app);
+    let masked = &list[0]["headers"]["Authorization"];
+    assert_eq!(masked, &json!(crate::util::MASKED_SECRET_VALUE));
+    let id = list[0]["id"].as_str().unwrap().to_string();
+    let mut roundtrip = std::collections::HashMap::new();
+    roundtrip.insert(
+        "Authorization".to_string(),
+        crate::util::MASKED_SECRET_VALUE.to_string(),
+    );
+    let msg = crate::ops::mcp::save_mcp_server(
+        &app,
+        &id,
+        "remote",
+        "https://mcp.example.com/mcp",
+        "",
+        Some(&roundtrip),
+        None,
+    );
+    assert!(msg.starts_with('✓'), "msg={}", msg);
+    let raw = crate::ops::mcp::mcp_list(&app);
+    assert_eq!(raw[0]["headers"]["Authorization"], json!("Bearer secret"));
 }
 
 
@@ -637,12 +693,22 @@ fn scan_mcp_populates_and_backfills_remote_headers() {
     let msg = crate::ops::mcp::scan_mcp(&app);
     assert!(msg.contains("扫描完成"), "msg={}", msg);
 
-    let list = crate::ops::mcp::mcp_servers(&app);
+    let list = crate::ops::mcp::mcp_list(&app);
     let existing = list.iter().find(|m| m["name"] == "existing-empty").unwrap();
     assert_eq!(existing["headers"]["Authorization"], json!("Bearer backfilled"));
 
     let brand_new = list.iter().find(|m| m["name"] == "brand-new").unwrap();
     assert_eq!(brand_new["headers"]["X-Key"], json!("new-secret"));
+
+    let ui_list = crate::ops::mcp::mcp_servers(&app);
+    let ui_existing = ui_list
+        .iter()
+        .find(|m| m["name"] == "existing-empty")
+        .unwrap();
+    assert_eq!(
+        ui_existing["headers"]["Authorization"],
+        json!(crate::util::MASKED_SECRET_VALUE)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2187,13 +2187,13 @@ fn fresh_install_backup_uses_absent_marker_and_never_pollutes_orig() {
     let bak_root = dir.join("backups");
 
     // First write on fresh install creates `.absent`, NOT `.orig`.
-    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg);
+    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg).unwrap();
     assert!(agents::config_io::backup_absent_marker_path_in(&bak_root, "codex", &cfg).exists());
     assert!(!agents::config_io::backup_file_path_in(&bak_root, "codex", &cfg).exists());
 
     // Subsequent writes after ProviderDock creates the file must NOT copy it into `.orig`.
     std::fs::write(&cfg, "model_provider = \"providerdock\"\n").unwrap();
-    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg);
+    agents::config_io::ensure_backup_in(&bak_root, "codex", &cfg).unwrap();
     assert!(!agents::config_io::backup_file_path_in(&bak_root, "codex", &cfg).exists());
 
     // `atomic_replace_private` must never create `.orig`.

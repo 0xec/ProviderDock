@@ -145,12 +145,23 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
     let meta_bytes =
         serde_json::to_vec_pretty(&meta).map_err(|e| format!("序列化云端清单失败: {}", e))?;
 
+    // Keep the previously published backup so a failed meta.json publish can roll
+    // back instead of leaving a backup that no longer matches the remote meta hash.
+    let previous_backup = backend.read_file(BACKUP_FILENAME).await.ok().flatten();
     if let Err(e) = backend.write_file(BACKUP_FILENAME, backup_bytes).await {
         status.last_error = e.clone();
         save_status(app, &status);
         return Err(e);
     }
     if let Err(e) = backend.write_file(META_FILENAME, meta_bytes).await {
+        if let Some(prev) = previous_backup {
+            if let Err(rb_err) = backend.write_file(BACKUP_FILENAME, prev).await {
+                crate::logger::warn(
+                    "providerdock.cloud_sync",
+                    &format!("回滚云端备份失败: {}", rb_err),
+                );
+            }
+        }
         status.last_error = e.clone();
         save_status(app, &status);
         return Err(e);
@@ -219,11 +230,12 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             save_status(app, &status);
             return Ok(DownloadOutcome::NoRemoteBackup);
         };
+        // Only identical content is UpToDate. Peer clocks are untrusted: a remote
+        // backup with a different content hash must not be skipped just because its
+        // timestamp is older than one we observed before (clock skew).
         let same_sha = !status.last_synced_content_sha.is_empty()
             && m.content_sha256 == status.last_synced_content_sha;
-        let not_newer = status.last_remote_updated_at_ms > 0
-            && m.updated_at_ms <= status.last_remote_updated_at_ms;
-        if same_sha || not_newer {
+        if same_sha {
             status.last_error.clear();
             save_status(app, &status);
             return Ok(DownloadOutcome::UpToDate);
@@ -261,6 +273,13 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         }
     }
 
+    let Some(meta) = meta else {
+        let err = "云端缺少 meta.json 清单，已拒绝应用未经校验的备份".to_string();
+        status.last_error = err.clone();
+        save_status(app, &status);
+        return Err(err);
+    };
+
     let passphrase = match decrypted_passphrase(&cfg) {
         Ok(p) => p,
         Err(e) => {
@@ -270,14 +289,12 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         }
     };
 
-    if let Some(ref m) = meta {
-        if passphrase.is_some() && !m.encrypted {
-            let err =
-                "云端清单标记为明文备份，但本地已配置「云数据加密密钥」，已拒绝降级下载".to_string();
-            status.last_error = err.clone();
-            save_status(app, &status);
-            return Err(err);
-        }
+    if passphrase.is_some() && !meta.encrypted {
+        let err =
+            "云端清单标记为明文备份，但本地已配置「云数据加密密钥」，已拒绝降级下载".to_string();
+        status.last_error = err.clone();
+        save_status(app, &status);
+        return Err(err);
     }
 
     let backup_bytes = match backend.read_file(BACKUP_FILENAME).await {
@@ -316,18 +333,13 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     };
 
     let computed_sha = compute_payload_content_sha256(&payload);
-    if let Some(ref m) = meta {
-        if m.content_sha256.is_empty() || m.content_sha256 != computed_sha {
-            let err = "云端备份内容校验哈希缺失或与 meta.json 不一致，已中止应用".to_string();
-            status.last_error = err.clone();
-            save_status(app, &status);
-            return Err(err);
-        }
+    if meta.content_sha256.is_empty() || meta.content_sha256 != computed_sha {
+        let err = "云端备份内容校验哈希缺失或与 meta.json 不一致，已中止应用".to_string();
+        status.last_error = err.clone();
+        save_status(app, &status);
+        return Err(err);
     }
-    let remote_ts = meta
-        .as_ref()
-        .map(|m| m.updated_at_ms)
-        .unwrap_or(payload.exported_at_ms);
+    let remote_ts = meta.updated_at_ms;
 
     let apply_app = app.clone();
     let payload_for_apply = payload;

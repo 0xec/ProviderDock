@@ -301,9 +301,22 @@ async fn run_server(
         let client = gw.http_client.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(req) = http::read_http_request(&mut socket).await {
-                pipeline::handle_request(socket, req, app, md, client).await;
+            let Some(head) = http::read_head(&mut socket).await else {
+                return;
+            };
+            // Reject/answer from headers alone before reading the (up to 64 MiB) body.
+            match pipeline::preflight(&head, &app) {
+                pipeline::Preflight::Continue => {}
+                pipeline::Preflight::Respond { status, body } => {
+                    http::write_simple(&mut socket, status, body.as_bytes(), "application/json")
+                        .await;
+                    return;
+                }
             }
+            let Some(body) = http::read_body(&mut socket, &head).await else {
+                return;
+            };
+            pipeline::handle_request(socket, head.into_request(body), app, md, client).await;
         });
     }
 }

@@ -108,11 +108,10 @@ pub(super) async fn prepare(
     // upstreams: self-hosted model servers have no route to arbitrary hosts and Google Files
     // URIs need API-key auth. Inline the bytes here; unresolved references are logged, never
     // dropped quietly.
-    let is_google_sub = sub.provider_id.eq_ignore_ascii_case("gemini")
-        || reqwest::Url::parse(sub.endpoint.trim())
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-            .is_some_and(|h| h == "googleapis.com" || h.ends_with(".googleapis.com"));
+    let is_google_sub = reqwest::Url::parse(sub.endpoint.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()))
+        .is_some_and(|h| h == "generativelanguage.googleapis.com");
     let img_api_key = is_google_sub.then_some(sub.api_key.as_str());
     let img_report =
         remote_image::hydrate_request_images(http_client, &mut out_body, img_api_key).await;

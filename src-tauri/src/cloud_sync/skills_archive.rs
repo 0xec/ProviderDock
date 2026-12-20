@@ -166,11 +166,53 @@ fn collect_skill_files(
                 return Err("本地 Skills 总大小超过 50MB 云同步限制".into());
             }
 
-            let rel = path
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("Skill 文件名不是有效的 UTF-8: {}", path.display()))?
+                .to_string();
+            let parent_rel = match path
                 .strip_prefix(root)
                 .map_err(|_| format!("计算相对路径失败: {}", path.display()))?
-                .to_string_lossy()
-                .replace('\\', "/");
+                .parent()
+            {
+                Some(p) => {
+                    let mut segs = Vec::new();
+                    for comp in p.components() {
+                        match comp {
+                            Component::Normal(s) => {
+                                let text = s.to_str().ok_or_else(|| {
+                                    format!("Skill 目录名不是有效的 UTF-8: {}", p.display())
+                                })?;
+                                segs.push(text.to_string());
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "非法的 Skill 文件相对路径: {}",
+                                    path.display()
+                                ));
+                            }
+                        }
+                    }
+                    segs.join("/")
+                }
+                None => String::new(),
+            };
+            let rel = if parent_rel.is_empty() {
+                file_name
+            } else {
+                format!("{}/{}", parent_rel, file_name)
+            };
+            // Files whose names cannot round-trip through the restore validator
+            // (backslash, colon, control chars, Windows reserved names) must not be
+            // uploaded: otherwise every device's restore would reject the archive.
+            if let Err(e) = validate_rel_path(&rel) {
+                crate::logger::warn(
+                    "providerdock.skills",
+                    &format!("跳过无法云同步的文件 {}: {}", path.display(), e),
+                );
+                continue;
+            }
 
             #[cfg(unix)]
             let executable = {
@@ -219,7 +261,13 @@ pub fn pack_central_skills(central_dir: &Path) -> Result<String, String> {
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            crate::skills::validate_skill_id(&skill_id)?;
+            if let Err(e) = crate::skills::validate_skill_id(&skill_id) {
+                crate::logger::warn(
+                    "providerdock.skills",
+                    &format!("跳过目录名不合法的 Skill {}: {}", skill_id, e),
+                );
+                continue;
+            }
             collect_skill_files(&skill_id, &dir, &dir, &mut total_bytes, &mut files)?;
         }
     }
@@ -366,12 +414,18 @@ pub(super) fn apply_central_skills_tx(
     archive_b64: &str,
     skill_rows: &[Value],
 ) -> Result<(SkillsRestoreTx, HashSet<String>), String> {
+    let mut row_ids: HashSet<String> = HashSet::new();
     for row in skill_rows {
         let raw_id = row.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-        crate::skills::validate_skill_id(raw_id)?;
+        row_ids.insert(crate::skills::validate_skill_id(raw_id)?.to_string());
     }
 
     let archive: SkillsArchive = if archive_b64.trim().is_empty() {
+        if !row_ids.is_empty() {
+            return Err(
+                "云端备份登记了 Skills 但缺少归档内容，已拒绝应用以保护本地 Skills".into(),
+            );
+        }
         SkillsArchive::default()
     } else {
         let compressed = STANDARD
@@ -415,6 +469,14 @@ pub(super) fn apply_central_skills_tx(
         }
         expected_ids.insert(sid.clone());
         decoded_files.push((sid, file.rel_path.clone(), file.executable, bytes));
+    }
+    for sid in &row_ids {
+        if !expected_ids.contains(sid) {
+            return Err(format!(
+                "云端备份缺少 Skill「{}」的文件内容，已拒绝应用以保护本地 Skills",
+                sid
+            ));
+        }
     }
 
     fs::create_dir_all(central_dir)

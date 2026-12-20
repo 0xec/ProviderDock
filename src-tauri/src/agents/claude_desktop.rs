@@ -379,7 +379,7 @@ impl Agent for ClaudeDesktopAgent {
         if let Some(parent) = mp.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        ensure_backup(&format!("{}_meta", plan.agent_id), &mp);
+        ensure_backup(&format!("{}_meta", plan.agent_id), &mp)?;
         write_atomic(&mp, json_pretty(&meta).as_bytes())
             .map_err(|e| format!("原子写入失败：{} ({})", mp.display(), e))?;
 
@@ -388,7 +388,7 @@ impl Agent for ClaudeDesktopAgent {
         if let Some(parent) = profile.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        ensure_backup(&plan.agent_id, &profile);
+        ensure_backup(&plan.agent_id, &profile)?;
         crate::util::write_atomic_private(&profile, self.preview_config(ctx).as_bytes())
             .map_err(|e| format!("原子写入失败：{} ({})", profile.display(), e))?;
         Ok(format!("已写入 {}", profile.display()))

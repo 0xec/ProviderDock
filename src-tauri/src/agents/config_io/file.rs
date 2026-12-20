@@ -33,28 +33,44 @@ pub fn backup_absent_marker_path(agent_id: &str, real: &Path) -> PathBuf {
     backup_absent_marker_path_in(&backups_dir(), agent_id, real)
 }
 
-pub fn ensure_backup_in(backup_root: &Path, agent_id: &str, real: &Path) {
+pub fn ensure_backup_in(backup_root: &Path, agent_id: &str, real: &Path) -> Result<(), String> {
     let bak = backup_file_path_in(backup_root, agent_id, real);
     let absent = backup_absent_marker_path_in(backup_root, agent_id, real);
     if bak.exists() || absent.exists() {
-        return;
+        return Ok(());
     }
     if let Some(parent) = bak.parent() {
-        let _ = crate::util::ensure_private_dir(parent);
+        crate::util::ensure_private_dir(parent)
+            .map_err(|e| format!("创建备份目录失败 {}: {}", parent.display(), e))?;
     }
-    if !real.exists() {
-        // Record that the file did not exist prior to first write so later
-        // refreshes never copy ProviderDock's generated config into `.orig`.
-        let _ = crate::util::write_atomic_private(&absent, b"");
-        return;
+    match fs::symlink_metadata(real) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Record that the file did not exist prior to first write so later
+            // refreshes never copy ProviderDock's generated config into `.orig`.
+            crate::util::write_atomic_private(&absent, b"")
+                .map_err(|e| format!("写入备份标记失败 {}: {}", absent.display(), e))?;
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(format!(
+                "无法检查配置文件以创建备份 {}: {}",
+                real.display(),
+                e
+            ))
+        }
+        Ok(_) => {}
     }
-    if let Ok(bytes) = fs::read(real) {
-        let _ = crate::util::write_atomic_private(&bak, &bytes);
-    }
+    // Never silently skip the backup when the existing file cannot be read:
+    // overwriting without a backup would destroy the user's configuration.
+    let bytes = fs::read(real)
+        .map_err(|e| format!("无法读取配置文件以创建备份 {}: {}", real.display(), e))?;
+    crate::util::write_atomic_private(&bak, &bytes)
+        .map_err(|e| format!("写入备份失败 {}: {}", bak.display(), e))?;
+    Ok(())
 }
 
-pub fn ensure_backup(agent_id: &str, real: &Path) {
-    ensure_backup_in(&backups_dir(), agent_id, real);
+pub fn ensure_backup(agent_id: &str, real: &Path) -> Result<(), String> {
+    ensure_backup_in(&backups_dir(), agent_id, real)
 }
 
 fn managed_providers_manifest_in(backup_root: &Path, agent_id: &str) -> PathBuf {
@@ -110,7 +126,7 @@ pub fn clear_managed_provider_keys(agent_id: &str) {
 
 pub fn atomic_write(agent_id: &str, path_template: &str, content: &str) -> Result<(), String> {
     let real = expand_home(path_template);
-    ensure_backup(agent_id, &real);
+    ensure_backup(agent_id, &real)?;
     write_atomic(&real, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
@@ -123,7 +139,7 @@ pub fn atomic_write_private(
     content: &str,
 ) -> Result<(), String> {
     let real = expand_home(path_template);
-    ensure_backup(agent_id, &real);
+    ensure_backup(agent_id, &real)?;
     crate::util::write_atomic_private(&real, content.as_bytes())
         .map_err(|e| format!("原子写入失败：{} ({})", real.display(), e))
 }
@@ -143,20 +159,42 @@ pub fn atomic_replace_private(path_template: &str, content: &str) -> Result<(), 
 pub fn restore_backup(agent_id: &str, path_template: &str) -> Result<(), String> {
     let real = expand_home(path_template);
     let bak = backup_file_path(agent_id, &real);
-    if !bak.exists() {
+    let absent = backup_absent_marker_path(agent_id, &real);
+    if bak.exists() {
+        let bytes =
+            fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
+        crate::util::write_atomic_private(&real, &bytes)
+            .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))?;
+        let _ = fs::remove_file(&absent);
         return Ok(());
     }
-    let bytes = fs::read(&bak).map_err(|e| format!("无法读取备份：{} ({})", bak.display(), e))?;
-    crate::util::write_atomic_private(&real, &bytes)
-        .map_err(|e| format!("还原提交失败：{} ({})", real.display(), e))
+    if absent.exists() {
+        // The file did not exist before ProviderDock generated it: delete it so
+        // disabling the agent leaves no generated (or secret-bearing) config behind.
+        match fs::remove_file(&real) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "删除生成的配置文件失败：{} ({})",
+                    real.display(),
+                    e
+                ))
+            }
+        }
+        let _ = fs::remove_file(&absent);
+    }
+    Ok(())
 }
 
 pub fn restore_backup_if_exists(agent_id: &str, path_template: &str) -> Result<(), String> {
     let real = expand_home(path_template);
-    if !backup_file_path(agent_id, &real).exists() {
-        return Ok(());
+    if backup_file_path(agent_id, &real).exists()
+        || backup_absent_marker_path(agent_id, &real).exists()
+    {
+        return restore_backup(agent_id, path_template);
     }
-    restore_backup(agent_id, path_template)
+    Ok(())
 }
 
 /// 清理指定备份键目录下保存的历史 `.orig` 备份与 `.mcp_owned.json` 清单。

@@ -109,6 +109,20 @@ pub fn analytics(
     compute_analytics_at(&rows, agent_filter, metric_idx, range, today_date)
 }
 
+pub fn log_detail(app: &AppState, id: i64) -> Result<Value, String> {
+    let db = app.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    match db
+        .load_usage_log_bodies(id)
+        .map_err(|e| format!("读取日志详情失败: {}", e))?
+    {
+        Some((request_body, error_body)) => Ok(json!({
+            "requestBody": request_body,
+            "errorBody": error_body,
+        })),
+        None => Err("未找到请求日志".into()),
+    }
+}
+
 pub fn clear_logs(app: &AppState) -> String {
     match app.db.lock().map(|db| db.clear_usage_logs()) {
         Ok(Ok(_)) => {

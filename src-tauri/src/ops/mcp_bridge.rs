@@ -1114,12 +1114,26 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
         match serde_json::from_str::<Value>(trimmed) {
             Ok(val) if is_valid_jsonrpc_object(&val) => {
                 self.maybe_record_init_protocol(msg, &val).await;
-                if let Some(req) = req_handle {
-                    if !req.try_claim() {
-                        return StreamableOutcome::Handled;
+                if is_jsonrpc_response(&val) {
+                    // Never forward stray responses for messages with no pending request.
+                    if let Some(req) = req_handle {
+                        if !response_matches_request(&val, req) {
+                            self.emit_request_error(
+                                Some(req),
+                                "服务端返回了不匹配的 JSON-RPC 响应".into(),
+                            )
+                            .await;
+                            return StreamableOutcome::Handled;
+                        }
+                        if !req.try_claim() {
+                            return StreamableOutcome::Handled;
+                        }
+                        let _ = self.stdout.write_json(&val).await;
                     }
+                } else if req_handle.is_none_or(|r| !r.is_cancelled()) {
+                    // Server-initiated notifications / requests remain forwardable.
+                    let _ = self.stdout.write_json(&val).await;
                 }
-                let _ = self.stdout.write_json(&val).await;
             }
             _ => {
                 self.emit_request_error(req_handle, "服务端未返回有效 JSON-RPC 2.0 响应".into())
@@ -1177,12 +1191,24 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
                             continue;
                         }
                         self.maybe_record_init_protocol(msg, &val).await;
-                        if let Some(req) = req_handle {
+                        if is_jsonrpc_response(&val) {
+                            match req_handle {
+                                Some(req) => {
+                                    if req.is_cancelled() {
+                                        return;
+                                    }
+                                    if !response_matches_request(&val, req) {
+                                        continue;
+                                    }
+                                    if !req.try_claim() {
+                                        continue;
+                                    }
+                                }
+                                None => continue,
+                            }
+                        } else if let Some(req) = req_handle {
                             if req.is_cancelled() {
                                 return;
-                            }
-                            if response_matches_request(&val, req) && !req.try_claim() {
-                                continue;
                             }
                         }
                         if self.stdout.write_json(&val).await.is_err() {
@@ -1514,12 +1540,24 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
                     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
                         if is_valid_jsonrpc_object(&val) {
                             self.maybe_record_init_protocol(msg, &val).await;
-                            let should_emit = match req_handle {
-                                Some(req) if response_matches_request(&val, req) => req.try_claim(),
-                                Some(req) => !req.is_cancelled(),
-                                None => true,
-                            };
-                            if should_emit {
+                            if is_jsonrpc_response(&val) {
+                                match req_handle {
+                                    Some(req) if response_matches_request(&val, req) => {
+                                        if req.try_claim() {
+                                            let _ = self.stdout.write_json(&val).await;
+                                        }
+                                    }
+                                    Some(_) => {
+                                        self.emit_request_error(
+                                            req_handle,
+                                            "服务端返回了不匹配的 JSON-RPC 响应".into(),
+                                        )
+                                        .await;
+                                        return;
+                                    }
+                                    None => {}
+                                }
+                            } else {
                                 let _ = self.stdout.write_json(&val).await;
                             }
                             if req_handle.is_some_and(|r| r.responded.load(Ordering::Acquire)) {
@@ -1552,10 +1590,12 @@ impl<W: AsyncWrite + Unpin + Send + 'static> BridgeContext<W> {
     }
 }
 
+fn is_jsonrpc_response(val: &Value) -> bool {
+    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
+}
+
 fn response_matches_request(val: &Value, req: &RegisteredRequest) -> bool {
-    let is_response =
-        val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some());
-    if !is_response {
+    if !is_jsonrpc_response(val) {
         return false;
     }
     let Some(resp_key) = val.get("id").and_then(RequestIdKey::from_value) else {

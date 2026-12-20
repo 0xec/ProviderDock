@@ -139,6 +139,15 @@ pub(crate) fn export_local_payload_with_dirs(
         (subs, plans, mcps, skills, settings)
     };
 
+    // A subscription whose stored key could not be decrypted must not be exported:
+    // uploading an empty key would overwrite the real secret in the cloud backup.
+    if let Some(bad) = subs_raw.iter().find(|s| s.key_unavailable) {
+        return Err(format!(
+            "订阅「{}」的 API Key 无法解密，已中止同步以保护云端密钥；请检查本地主密钥后重试",
+            bad.name
+        ));
+    }
+
     let subscriptions: Vec<SubscriptionAccount> = subs_raw
         .into_iter()
         .map(normalize_subscription_for_sync)

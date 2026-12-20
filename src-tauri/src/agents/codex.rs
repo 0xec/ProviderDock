@@ -49,17 +49,41 @@ pub(crate) fn strip_codex_managed_config(text: &str) -> String {
     strip_codex_managed_config_keys(text, &[])
 }
 
-fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
+fn read_codex_config_with_managed(
+    ctx: &PlanCtx<'_>,
+    previous_managed: &[String],
+) -> Result<String, String> {
     let real = expand_home("~/.codex/config.toml");
-    let existing = if real.exists() {
-        fs::read_to_string(&real).unwrap_or_default()
-    } else {
-        String::new()
+    let existing = match fs::read_to_string(&real) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(format!(
+                "读取 Codex 配置失败：{} ({})",
+                real.display(),
+                e
+            ))
+        }
     };
-    build_codex_config_from(&existing, ctx)
+    build_codex_config_from_with_managed(&existing, ctx, previous_managed)
 }
 
+fn build_codex_config(ctx: &PlanCtx<'_>) -> Result<String, String> {
+    let previous = read_managed_provider_keys("codex");
+    read_codex_config_with_managed(ctx, &previous)
+}
+
+#[cfg(test)]
 pub(crate) fn build_codex_config_from(existing: &str, ctx: &PlanCtx<'_>) -> Result<String, String> {
+    let previous = read_managed_provider_keys("codex");
+    build_codex_config_from_with_managed(existing, ctx, &previous)
+}
+
+fn build_codex_config_from_with_managed(
+    existing: &str,
+    ctx: &PlanCtx<'_>,
+    previous_managed: &[String],
+) -> Result<String, String> {
     let plan = ctx.plan;
     let provider_key = if plan.route_mode == "proxy" {
         "providerdock".to_string()
@@ -89,6 +113,9 @@ pub(crate) fn build_codex_config_from(existing: &str, ctx: &PlanCtx<'_>) -> Resu
     {
         providers.remove(&provider_key);
         providers.remove("providerdock");
+        for key in previous_managed {
+            providers.remove(key.as_str());
+        }
     }
 
     let catalog = expand_home("~/.codex/providerdock-model-catalog.json")
@@ -353,9 +380,10 @@ impl Agent for CodexAgent {
         } else {
             "providerdock".to_string()
         };
-        record_managed_provider_keys(&plan.agent_id, &[provider_key]);
-        let content = build_codex_config(ctx)?;
+        let previous = read_managed_provider_keys(&plan.agent_id);
+        let content = read_codex_config_with_managed(ctx, &previous)?;
         atomic_write_private(&plan.agent_id, "~/.codex/config.toml", &content)?;
+        record_managed_provider_keys(&plan.agent_id, &[provider_key]);
         Ok(format!(
             "已写入 {}",
             expand_home("~/.codex/config.toml").display()
@@ -428,7 +456,7 @@ impl Agent for CodexAgent {
             servers,
         )?;
         atomic_write_private("codex", "~/.codex/config.toml", &merged.text)?;
-        crate::agents::config_io::record_mcp_owned_names(
+        crate::agents::config_io::record_mcp_owned_entries_in_file(
             "codex",
             "~/.codex/config.toml",
             &merged.owned,

@@ -19,7 +19,9 @@ pub const PBKDF2_ITERATIONS: u32 = 600_000;
 const MIN_DECODE_ITERATIONS: u32 = 100_000;
 const MAX_DECODE_ITERATIONS: u32 = 2_000_000;
 const MIN_SALT_BYTES: usize = 16;
+const MAX_SALT_BYTES: usize = 64;
 const MAX_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ENVELOPE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -125,6 +127,9 @@ pub fn encode_envelope<T: Serialize>(payload: &T, passphrase: Option<&str>) -> R
 
 /// 解码云端同步信封，校验格式、派生密钥并解压还原载荷。
 pub fn decode_envelope<T: DeserializeOwned>(raw: &[u8], passphrase: Option<&str>) -> Result<T, String> {
+    if raw.len() > MAX_ENVELOPE_BYTES {
+        return Err("云端备份文件超出安全大小限制".into());
+    }
     let env: SyncEnvelope<T> = serde_json::from_slice(raw)
         .map_err(|e| format!("解析云端备份格式失败（文件可能损坏或非本程序备份）: {}", e))?;
 
@@ -169,6 +174,9 @@ pub fn decode_envelope<T: DeserializeOwned>(raw: &[u8], passphrase: Option<&str>
                 .map_err(|_| "云端备份 salt 字段损坏".to_string())?;
             if salt.len() < MIN_SALT_BYTES {
                 return Err("云端备份 salt 长度不足".into());
+            }
+            if salt.len() > MAX_SALT_BYTES {
+                return Err("云端备份 salt 长度超出安全限制".into());
             }
             let nonce_bytes = STANDARD
                 .decode(enc.nonce.trim())

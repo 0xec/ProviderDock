@@ -413,21 +413,7 @@ pub fn endpoint_matches_official_hosts(
 }
 
 pub fn validate_quota_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("额度接口 URL 无效: {e}"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("额度接口 URL 不允许包含凭据".into());
-    }
-    let is_loopback = parsed.host_str().is_some_and(|h| {
-        matches!(
-            h.to_ascii_lowercase().as_str(),
-            "127.0.0.1" | "localhost" | "[::1]"
-        )
-    });
-    if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback) {
-        Ok(())
-    } else {
-        Err("额度接口 URL 必须使用 https://（仅本地回环地址允许 http://）".into())
-    }
+    crate::net_guard::validate_http_endpoint_url(url, "额度接口")
 }
 
 pub async fn read_quota_body_bounded(

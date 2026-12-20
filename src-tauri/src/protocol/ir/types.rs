@@ -1,7 +1,7 @@
 //! Canonical request/response/stream IR shared by every protocol codec.
 
 use super::usage::Usage;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +44,188 @@ pub enum ContentPart {
         tool_call_id: String,
         content: String,
         is_error: bool,
+        /// Multimodal parts attached to the tool result (e.g. MCP screenshots).
+        media: Vec<ToolResultMedia>,
     },
+}
+
+/// Non-text content carried inside a tool result.
+#[derive(Clone, Debug)]
+pub enum ToolResultMedia {
+    ImageUrl {
+        url: String,
+        detail: Option<String>,
+    },
+    ImageBase64 {
+        media_type: String,
+        data: String,
+    },
+}
+
+/// Structured-output constraint (`response_format` / `text.format` / `output_config.format`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResponseFormat {
+    Text,
+    JsonObject,
+    JsonSchema {
+        name: String,
+        description: Option<String>,
+        schema: Value,
+        strict: Option<bool>,
+    },
+}
+
+impl ResponseFormat {
+    /// Parse OpenAI Chat Completions `response_format` (`{"type":"json_schema","json_schema":{...}}`).
+    pub fn from_openai_chat(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        match obj.get("type").and_then(|t| t.as_str())? {
+            "text" => Some(Self::Text),
+            "json_object" => Some(Self::JsonObject),
+            "json_schema" => {
+                let spec = obj.get("json_schema").and_then(|s| s.as_object())?;
+                Some(Self::JsonSchema {
+                    name: spec
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("response")
+                        .to_string(),
+                    description: spec
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .map(str::to_string),
+                    schema: spec
+                        .get("schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type": "object"})),
+                    strict: spec.get("strict").and_then(|s| s.as_bool()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn to_openai_chat_value(&self) -> Option<Value> {
+        match self {
+            Self::Text => Some(json!({"type": "text"})),
+            Self::JsonObject => Some(json!({"type": "json_object"})),
+            Self::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+            } => {
+                let mut spec = Map::new();
+                spec.insert(
+                    "name".into(),
+                    json!(if name.is_empty() { "response" } else { name.as_str() }),
+                );
+                spec.insert("schema".into(), schema.clone());
+                if let Some(d) = description {
+                    spec.insert("description".into(), json!(d));
+                }
+                if let Some(s) = strict {
+                    spec.insert("strict".into(), json!(s));
+                }
+                Some(json!({"type": "json_schema", "json_schema": Value::Object(spec)}))
+            }
+        }
+    }
+
+    /// Parse OpenAI Responses `text.format` (json_schema fields live at top level).
+    pub fn from_responses_format(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        match obj.get("type").and_then(|t| t.as_str())? {
+            "text" => Some(Self::Text),
+            "json_object" => Some(Self::JsonObject),
+            "json_schema" => {
+                let spec = obj
+                    .get("json_schema")
+                    .and_then(|s| s.as_object())
+                    .unwrap_or(obj);
+                Some(Self::JsonSchema {
+                    name: spec
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("response")
+                        .to_string(),
+                    description: spec
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .map(str::to_string),
+                    schema: spec
+                        .get("schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type": "object"})),
+                    strict: spec.get("strict").and_then(|s| s.as_bool()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn to_responses_format_value(&self) -> Option<Value> {
+        match self {
+            Self::Text => Some(json!({"type": "text"})),
+            Self::JsonObject => Some(json!({"type": "json_object"})),
+            Self::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+            } => {
+                let mut spec = Map::new();
+                spec.insert("type".into(), json!("json_schema"));
+                spec.insert(
+                    "name".into(),
+                    json!(if name.is_empty() { "response" } else { name.as_str() }),
+                );
+                spec.insert("schema".into(), schema.clone());
+                if let Some(d) = description {
+                    spec.insert("description".into(), json!(d));
+                }
+                if let Some(s) = strict {
+                    spec.insert("strict".into(), json!(s));
+                }
+                Some(Value::Object(spec))
+            }
+        }
+    }
+
+    /// Parse Anthropic `output_config.format`.
+    pub fn from_anthropic_format(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        match obj.get("type").and_then(|t| t.as_str())? {
+            "text" => Some(Self::Text),
+            "json_object" => Some(Self::JsonObject),
+            "json_schema" => Some(Self::JsonSchema {
+                name: obj
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("response")
+                    .to_string(),
+                description: obj
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .map(str::to_string),
+                schema: obj
+                    .get("schema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object"})),
+                strict: obj.get("strict").and_then(|s| s.as_bool()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Anthropic only supports `json_schema` structured output; other variants
+    /// return `None` so the encoder can log the degradation.
+    pub fn to_anthropic_format_value(&self) -> Option<Value> {
+        match self {
+            Self::JsonSchema { schema, .. } => Some(json!({"type": "json_schema", "schema": schema})),
+            Self::Text | Self::JsonObject => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +270,7 @@ pub struct CanonicalRequest {
     pub stop_sequences: Vec<String>,
     pub reasoning: Option<ReasoningConfig>,
     pub prompt_cache_key: Option<String>,
+    pub response_format: Option<ResponseFormat>,
     #[allow(dead_code)]
     pub extra: Map<String, Value>,
 }

@@ -250,10 +250,14 @@ impl AppInner {
         } else {
             None
         };
-        if let Some(id) = inserted_id {
-            if let Some(obj) = entry.as_object_mut() {
+        // The live event only carries summary fields; request/response bodies stay
+        // in SQLite and are fetched on demand, never broadcast to the webview.
+        if let Some(obj) = entry.as_object_mut() {
+            if let Some(id) = inserted_id {
                 obj.insert("id".to_string(), json!(id));
             }
+            obj.insert("requestBody".to_string(), json!(""));
+            obj.insert("errorBody".to_string(), json!(""));
         }
         self.emit_usage_updated(entry);
     }

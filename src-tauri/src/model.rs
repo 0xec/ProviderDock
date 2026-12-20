@@ -279,6 +279,10 @@ pub struct SubscriptionAccount {
     pub quota_endpoint: String,
     #[serde(default)]
     pub api_key: String,
+    /// True when the persisted ciphertext could not be decrypted on load. Kept
+    /// out of serialized payloads; used to avoid wiping the stored secret.
+    #[serde(skip)]
+    pub key_unavailable: bool,
     #[serde(default)]
     pub team_id: String,
     #[serde(default)]
@@ -323,6 +327,7 @@ impl Default for SubscriptionAccount {
             endpoint: String::new(),
             quota_endpoint: String::new(),
             api_key: String::new(),
+            key_unavailable: false,
             team_id: String::new(),
             project_id: String::new(),
             quota_mode: QuotaMode::Window,

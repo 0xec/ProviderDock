@@ -9,40 +9,6 @@ use crate::paths::central_skills_dir;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-fn is_disallowed_repo_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
-        return true;
-    }
-    if let Ok(ip) = lower.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                oct[0] == 0
-                    || v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
-            }
-            std::net::IpAddr::V6(v6) => {
-                if let Some(mapped) = v6.to_ipv4_mapped() {
-                    let oct = mapped.octets();
-                    return oct[0] == 0
-                        || mapped.is_loopback()
-                        || mapped.is_private()
-                        || mapped.is_link_local()
-                        || (oct[0] == 100 && (oct[1] & 0xC0) == 64);
-                }
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || (v6.segments()[0] & 0xfe00) == 0xfc00
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
-    }
-    false
-}
-
 fn validate_clone_url(source: &str) -> Result<String, String> {
     let trimmed = source.trim();
     if trimmed.starts_with("https://") {
@@ -57,9 +23,11 @@ fn validate_clone_url(source: &str) -> Result<String, String> {
         let host = parsed
             .host_str()
             .ok_or_else(|| "仓库 URL 缺少主机名".to_string())?;
-        if is_disallowed_repo_host(host) {
-            return Err("不允许克隆本地或内网仓库地址".into());
-        }
+        // Resolve DNS and reject hostnames that point at loopback/private/link-local
+        // addresses (e.g. `127.0.0.1.nip.io`) so `git clone` cannot hit internal hosts.
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        crate::net_guard::resolve_public_host(host, port)
+            .map_err(|e| format!("不允许克隆本地或内网仓库地址: {}", e))?;
         return Ok(parsed.to_string());
     }
     if trimmed.contains("://") {

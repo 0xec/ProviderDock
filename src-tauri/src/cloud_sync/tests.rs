@@ -24,6 +24,7 @@ fn make_test_app() -> AppState {
         endpoint: "https://api.deepseek.com/v1".into(),
         quota_endpoint: String::new(),
         api_key: "sk-secret-value-123".into(),
+        key_unavailable: false,
         team_id: String::new(),
         project_id: String::new(),
         quota_mode: QuotaMode::Balance,

@@ -41,6 +41,50 @@ const HEADER_DEADLINE: Duration = Duration::from_secs(15);
 const BODY_DEADLINE: Duration = Duration::from_secs(120);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy)]
+enum BodyFraming {
+    ContentLength(usize),
+    Chunked,
+}
+
+/// Parsed request head (line + headers) plus any body bytes that arrived in the
+/// same read. Security preflight runs on this before the body is read.
+pub struct HttpHead {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub content_type: Option<String>,
+    pub auth_token: Option<String>,
+    framing: BodyFraming,
+    expect_continue: bool,
+    prebuffered: Vec<u8>,
+}
+
+impl HttpHead {
+    /// True when the request framing declares a non-empty body.
+    pub fn declares_body(&self) -> bool {
+        match self.framing {
+            BodyFraming::ContentLength(n) => n > 0,
+            BodyFraming::Chunked => true,
+        }
+    }
+
+    pub fn into_request(self, body: Vec<u8>) -> ParsedHttpRequest {
+        ParsedHttpRequest {
+            method: self.method,
+            path: self.path,
+            headers: self.headers,
+            body,
+            host: self.host,
+            origin: self.origin,
+            content_type: self.content_type,
+            auth_token: self.auth_token,
+        }
+    }
+}
+
 enum ChunkState {
     SizeLine,
     Data(usize),
@@ -131,150 +175,185 @@ impl IncrementalChunkDecoder {
     }
 }
 
-/// Read an HTTP/1.1 request from a TCP stream, supporting both `Content-Length`
-/// and incremental `Transfer-Encoding: chunked` request bodies with strict framing checks.
-pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<ParsedHttpRequest> {
+/// Read and parse only the request line + headers. Callers validate Host/Origin/
+/// Content-Type/auth on the returned head before reading any body bytes.
+pub async fn read_head(socket: &mut tokio::net::TcpStream) -> Option<HttpHead> {
     let mut buf = Vec::new();
-    let mut header_end = None;
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    let mut chunk_decoder = IncrementalChunkDecoder::new();
-    let header_deadline = Instant::now() + HEADER_DEADLINE;
-    let mut body_deadline: Option<Instant> = None;
-
+    let deadline = Instant::now() + HEADER_DEADLINE;
     loop {
-        if let Some(pos) = header_end {
-            let body_slice = &buf[pos + 4..];
-            if body_slice.len() > MAX_BODY_BYTES {
+        if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
+            let fields = parse_head_block(&buf[..pos])?;
+            if buf.len() - (pos + 4) > MAX_BODY_BYTES {
                 return None;
             }
-            if is_chunked {
-                match chunk_decoder.advance(body_slice) {
-                    Ok(true) => return build_request(&buf[..pos], chunk_decoder.out),
-                    Ok(false) => {}
-                    Err(()) => return None,
-                }
-            } else {
-                let need = content_length.unwrap_or(0);
-                if body_slice.len() >= need {
-                    return build_request(&buf[..pos], body_slice[..need].to_vec());
-                }
-            }
-        } else if buf.len() > MAX_HEADER_BYTES {
+            return Some(HttpHead {
+                method: fields.method,
+                path: fields.path,
+                headers: fields.headers,
+                host: fields.host,
+                origin: fields.origin,
+                content_type: fields.content_type,
+                auth_token: fields.auth_token,
+                framing: fields.framing,
+                expect_continue: fields.expect_continue,
+                prebuffered: buf[pos + 4..].to_vec(),
+            });
+        }
+        if buf.len() > MAX_HEADER_BYTES {
             return None;
         }
-
-        let deadline = body_deadline.unwrap_or(header_deadline);
         let now = Instant::now();
         if now >= deadline {
             return None;
         }
         let wait_dur = (deadline - now).min(READ_IDLE_TIMEOUT);
-
         let mut chunk = [0u8; 8192];
         let n = match tokio::time::timeout(wait_dur, socket.read(&mut chunk)).await {
-            Ok(Ok(0)) => break,
+            Ok(Ok(0)) => return None,
             Ok(Ok(n)) => n,
             _ => return None,
         };
         buf.extend_from_slice(&chunk[..n]);
+    }
+}
 
-        if header_end.is_none() {
-            if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
-                let head = std::str::from_utf8(&buf[..pos]).ok()?;
-                // Reject bare LF inside header block (RFC 9112 smuggling defense).
-                for line in head.split("\r\n") {
-                    if line.contains('\n') || line.contains('\r') {
-                        return None;
-                    }
-                }
-                let mut expect_continue = false;
-                for line in head.split("\r\n").skip(1) {
-                    let (k, v) = line.split_once(':')?;
-                    if k.bytes().any(|b| b.is_ascii_whitespace()) || k.is_empty() {
-                        return None;
-                    }
-                    let k_low = k.to_ascii_lowercase();
-                    let v_trim = v.trim();
-                    if k_low == "content-length" {
-                        if content_length.is_some() {
-                            // Reject duplicate Content-Length headers.
-                            return None;
-                        }
-                        match v_trim.parse::<usize>() {
-                            Ok(n) if n <= MAX_BODY_BYTES => content_length = Some(n),
-                            _ => return None,
-                        }
-                    } else if k_low == "transfer-encoding" {
-                        if is_chunked {
-                            return None;
-                        }
-                        if v_trim.eq_ignore_ascii_case("chunked") {
-                            is_chunked = true;
-                        } else {
-                            return None;
-                        }
-                    } else if k_low == "expect"
-                        && v_trim.eq_ignore_ascii_case("100-continue")
-                    {
-                        expect_continue = true;
-                    }
-                }
-                // Reject ambiguous CL + TE framing (RFC 9112 §6.1).
-                if is_chunked && content_length.is_some() {
+/// Read the request body according to the framing parsed in [`read_head`].
+pub async fn read_body(socket: &mut tokio::net::TcpStream, head: &HttpHead) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + BODY_DEADLINE;
+    if head.expect_continue {
+        let _ = socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+        let _ = socket.flush().await;
+    }
+    match head.framing {
+        BodyFraming::ContentLength(need) => {
+            let mut body = head.prebuffered.clone();
+            if body.len() >= need {
+                body.truncate(need);
+                return Some(body);
+            }
+            while body.len() < need {
+                let now = Instant::now();
+                if now >= deadline {
                     return None;
                 }
-                header_end = Some(pos);
-                body_deadline = Some(Instant::now() + BODY_DEADLINE);
-                if expect_continue {
-                    let _ = socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
-                    let _ = socket.flush().await;
+                let wait_dur = (deadline - now).min(READ_IDLE_TIMEOUT);
+                let mut chunk = [0u8; 8192];
+                let n = match tokio::time::timeout(wait_dur, socket.read(&mut chunk)).await {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(n)) => n,
+                    _ => return None,
+                };
+                let take = n.min(need - body.len());
+                body.extend_from_slice(&chunk[..take]);
+            }
+            if body.len() >= need {
+                body.truncate(need);
+                Some(body)
+            } else {
+                None
+            }
+        }
+        BodyFraming::Chunked => {
+            let mut decoder = IncrementalChunkDecoder::new();
+            let mut raw = head.prebuffered.clone();
+            loop {
+                match decoder.advance(&raw) {
+                    Ok(true) => return Some(decoder.out),
+                    Ok(false) => {}
+                    Err(()) => return None,
                 }
+                // Bound raw chunked bytes (framing overhead included) to avoid
+                // unbounded buffering of tiny chunks or trailers.
+                if raw.len() > MAX_BODY_BYTES.saturating_mul(2) {
+                    return None;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return None;
+                }
+                let wait_dur = (deadline - now).min(READ_IDLE_TIMEOUT);
+                let mut chunk = [0u8; 8192];
+                let n = match tokio::time::timeout(wait_dur, socket.read(&mut chunk)).await {
+                    Ok(Ok(0)) => return None,
+                    Ok(Ok(n)) => n,
+                    _ => return None,
+                };
+                raw.extend_from_slice(&chunk[..n]);
             }
         }
     }
-
-    // Premature EOF: only accept if the full request body was received.
-    let pos = header_end?;
-    let body_slice = &buf[pos + 4..];
-    if is_chunked {
-        match chunk_decoder.advance(body_slice) {
-            Ok(true) => build_request(&buf[..pos], chunk_decoder.out),
-            _ => None,
-        }
-    } else {
-        let need = content_length.unwrap_or(0);
-        if body_slice.len() >= need {
-            build_request(&buf[..pos], body_slice[..need].to_vec())
-        } else {
-            None
-        }
-    }
 }
 
-fn extract_bearer_or_raw(val: &str) -> Option<String> {
-    let trimmed = val.trim();
-    if trimmed.is_empty() {
+/// Read a complete HTTP/1.1 request (head + body) from a TCP stream, supporting
+/// both `Content-Length` and incremental `Transfer-Encoding: chunked` bodies.
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<ParsedHttpRequest> {
+    let head = read_head(socket).await?;
+    let body = read_body(socket, &head).await?;
+    Some(head.into_request(body))
+}
+
+struct ParsedHeadFields {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    host: Option<String>,
+    origin: Option<String>,
+    content_type: Option<String>,
+    auth_token: Option<String>,
+    framing: BodyFraming,
+    expect_continue: bool,
+}
+
+fn parse_head_block(head_bytes: &[u8]) -> Option<ParsedHeadFields> {
+    let head = std::str::from_utf8(head_bytes).ok()?;
+    // Reject bare LF/CR inside header block (RFC 9112 smuggling defense).
+    for line in head.split("\r\n") {
+        if line.contains('\n') || line.contains('\r') {
+            return None;
+        }
+    }
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    let mut expect_continue = false;
+    for line in head.split("\r\n").skip(1) {
+        let (k, v) = line.split_once(':')?;
+        if k.is_empty() || k.bytes().any(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        let k_low = k.to_ascii_lowercase();
+        let v_trim = v.trim();
+        if k_low == "content-length" {
+            if content_length.is_some() {
+                return None;
+            }
+            match v_trim.parse::<usize>() {
+                Ok(n) if n <= MAX_BODY_BYTES => content_length = Some(n),
+                _ => return None,
+            }
+        } else if k_low == "transfer-encoding" {
+            if is_chunked {
+                return None;
+            }
+            if v_trim.eq_ignore_ascii_case("chunked") {
+                is_chunked = true;
+            } else {
+                return None;
+            }
+        } else if k_low == "expect" && v_trim.eq_ignore_ascii_case("100-continue") {
+            expect_continue = true;
+        }
+    }
+    // Reject ambiguous CL + TE framing (RFC 9112 §6.1).
+    if is_chunked && content_length.is_some() {
         return None;
     }
-    if trimmed
-        .as_bytes()
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
-    {
-        let tok = trimmed[7..].trim();
-        if tok.is_empty() {
-            None
-        } else {
-            Some(tok.to_string())
-        }
+    let framing = if is_chunked {
+        BodyFraming::Chunked
     } else {
-        Some(trimmed.to_string())
-    }
-}
+        BodyFraming::ContentLength(content_length.unwrap_or(0))
+    };
 
-fn build_request(head_bytes: &[u8], body: Vec<u8>) -> Option<ParsedHttpRequest> {
-    let head = std::str::from_utf8(head_bytes).ok()?;
     let mut lines = head.split("\r\n");
     let first = lines.next()?.trim();
     let parts: Vec<&str> = first.split_whitespace().collect();
@@ -344,16 +423,38 @@ fn build_request(head_bytes: &[u8], body: Vec<u8>) -> Option<ParsedHttpRequest> 
         })
         .collect();
 
-    Some(ParsedHttpRequest {
+    Some(ParsedHeadFields {
         method,
         path,
         headers,
-        body,
         host,
         origin,
         content_type,
         auth_token,
+        framing,
+        expect_continue,
     })
+}
+
+fn extract_bearer_or_raw(val: &str) -> Option<String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
+    {
+        let tok = trimmed[7..].trim();
+        if tok.is_empty() {
+            None
+        } else {
+            Some(tok.to_string())
+        }
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// Attempt to decode an HTTP/1.1 chunked body. Returns `Some(bytes)` once the terminal `0\r\n\r\n` chunk is present.

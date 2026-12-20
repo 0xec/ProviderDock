@@ -412,7 +412,7 @@ pub fn set_floating_opacity(
         return Err("无效的透明度数值".to_string());
     }
     let opacity = opacity.clamp(FLOAT_MIN_OPACITY, 1.0);
-    set_setting(state, "floatOpacity", &format!("{:.2}", opacity));
+    let _ = set_setting(state, "floatOpacity", &format!("{:.2}", opacity));
     // Broadcast so the float widget applies the new opacity immediately.
     let _ = app.emit("float-opacity-changed", opacity);
     // Rebuild the native backdrop when the window exists (it may have been

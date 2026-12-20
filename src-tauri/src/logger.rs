@@ -168,19 +168,151 @@ fn redact_url_userinfo(text: &str) -> String {
     out
 }
 
+/// Redact the string/bare value of a JSON key such as `"x-api-key":"secret"`.
+/// Handles escaped quotes inside string values, spacing before `:`, and any case.
+fn redact_json_value_ci(text: &str, key: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = format!("\"{}\"", key.to_ascii_lowercase());
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let after_key = start + needle.len();
+        let mut i = after_key;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            out.push_str(&text[pos..after_key]);
+            pos = after_key;
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'{' || bytes[i] == b'[' {
+            // Nested object/array or truncated input: leave structure alone.
+            out.push_str(&text[pos..i]);
+            pos = i;
+            continue;
+        }
+        out.push_str(&text[pos..i]);
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            out.push(quote as char);
+            out.push_str("***");
+            out.push(quote as char);
+            let mut j = i + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == quote {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            pos = j.min(bytes.len());
+        } else {
+            out.push_str("***");
+            let rest = &text[i..];
+            pos = match rest.find(is_token_delim) {
+                Some(end) => i + end,
+                None => text.len(),
+            };
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// Redact everything after a header-style `name:` up to the end of the line,
+/// covering schemes like `Authorization: Token <secret>` as well as Bearer/Basic.
+fn redact_header_line_ci(text: &str, key: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = key.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let after = start + needle.len();
+        let prev = text[..start].chars().next_back();
+        let boundary_ok = prev
+            .map(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '"' || c == '\''))
+            .unwrap_or(true);
+        if !boundary_ok {
+            out.push_str(&text[pos..after]);
+            pos = after;
+            continue;
+        }
+        let mut i = after;
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            out.push_str(&text[pos..after]);
+            pos = after;
+            continue;
+        }
+        i += 1;
+        let line_end = text[i..]
+            .find(['\r', '\n'])
+            .map(|end| i + end)
+            .unwrap_or(text.len());
+        out.push_str(&text[pos..i]);
+        out.push_str(" ***");
+        pos = line_end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 fn redact_secrets(text: &str) -> String {
     let mut s = redact_url_userinfo(text);
+    for key in [
+        "apiKey",
+        "api_key",
+        "api-key",
+        "x-api-key",
+        "x-goog-api-key",
+        "x-amz-security-token",
+        "secretAccessKey",
+        "secret_access_key",
+        "access_token",
+        "accessToken",
+        "refresh_token",
+        "refreshToken",
+        "token",
+        "password",
+        "passwd",
+        "secret",
+        "client_secret",
+        "authorization",
+        "cookie",
+        "set-cookie",
+    ] {
+        s = redact_json_value_ci(&s, key);
+    }
+    for key in [
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "x-goog-api-key",
+        "x-amz-security-token",
+        "x-auth-token",
+    ] {
+        s = redact_header_line_ci(&s, key);
+    }
     for (prefix, repl) in [
         ("Bearer ", "Bearer "),
         ("Basic ", "Basic "),
-        ("x-api-key:", "x-api-key:"),
-        ("x-goog-api-key:", "x-goog-api-key:"),
-        ("x-amz-security-token:", "x-amz-security-token:"),
-        ("authorization:", "authorization:"),
-        ("cookie:", "cookie:"),
-        ("\"apiKey\":", "\"apiKey\":"),
-        ("\"api_key\":", "\"api_key\":"),
-        ("\"secretAccessKey\":", "\"secretAccessKey\":"),
     ] {
         s = redact_after_ws_ci(&s, prefix, repl);
     }
@@ -206,4 +338,26 @@ fn redact_secrets(text: &str) -> String {
         s = redact_prefix_ci(&s, prefix, repl);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_secrets;
+
+    #[test]
+    fn redacts_header_auth_schemes_and_json_keys() {
+        let header = redact_secrets("Authorization: Token super-secret-token");
+        assert!(!header.contains("super-secret-token"), "{header}");
+
+        let json = redact_secrets(r#"{"x-api-key":"abcdef123","token":"tok-999","ok":"keep"}"#);
+        assert!(!json.contains("abcdef123"), "{json}");
+        assert!(!json.contains("tok-999"), "{json}");
+        assert!(json.contains(r#""ok":"keep""#), "{json}");
+
+        let escaped = redact_secrets(r#"{"apiKey":"ab\"cd"}"#);
+        assert!(!escaped.contains("ab\\\"cd"), "{escaped}");
+
+        let plain = redact_secrets("X-Goog-Api-Key: AIzaSySecret123");
+        assert!(!plain.contains("AIzaSySecret123"), "{plain}");
+    }
 }

@@ -249,7 +249,7 @@ impl Agent for GrokBuildAgent {
             servers,
         )?;
         atomic_write_private("grok-build", config_path(), &merged.text)?;
-        crate::agents::config_io::record_mcp_owned_names(
+        crate::agents::config_io::record_mcp_owned_entries_in_file(
             "grok-build",
             config_path(),
             &merged.owned,

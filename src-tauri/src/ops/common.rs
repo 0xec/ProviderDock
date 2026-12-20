@@ -17,30 +17,29 @@ pub fn gateway_port(app: &AppState) -> u16 {
 
 /// Persist an agent plan to disk and refresh the in-memory router state without notifying cloud sync.
 /// Used for device-local enable/disable switches that are excluded from cloud sync.
-pub fn save_plan_local(app: &AppState, plan: &crate::model::AgentConfigPlan) {
-    match app.db.lock() {
-        Ok(db) => {
-            if let Err(e) = db.save_agent_plan(plan) {
-                crate::logger::warn(
-                    "providerdock.storage",
-                    &format!("保存 Agent 方案 {} 失败: {}", plan.agent_id, e),
-                );
-            }
-        }
-        Err(_) => {
-            crate::logger::warn(
-                "providerdock.storage",
-                &format!("保存 Agent 方案 {} 失败: 数据库锁异常", plan.agent_id),
-            );
-        }
+pub fn save_plan_local(
+    app: &AppState,
+    plan: &crate::model::AgentConfigPlan,
+) -> Result<(), String> {
+    let persisted = match app.db.lock() {
+        Ok(db) => db
+            .save_agent_plan(plan)
+            .map_err(|e| format!("保存 Agent 方案 {} 失败: {}", plan.agent_id, e)),
+        Err(_) => Err(format!("保存 Agent 方案 {} 失败: 数据库锁异常", plan.agent_id)),
+    };
+    if let Err(msg) = persisted {
+        crate::logger::warn("providerdock.storage", &msg);
+        return Err(msg);
     }
     app.replace_plan(plan.clone());
+    Ok(())
 }
 
 /// Persist an agent plan to disk and refresh the in-memory router state.
-pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) {
-    save_plan_local(app, plan);
+pub fn save_plan(app: &AppState, plan: &crate::model::AgentConfigPlan) -> Result<(), String> {
+    save_plan_local(app, plan)?;
     app.notify_sync_dirty();
+    Ok(())
 }
 
 /// Persist a subscription to disk and refresh the in-memory router state
@@ -78,32 +77,40 @@ pub fn edit_and_save_sub<R>(
     sub_id: &str,
     notify_sync: bool,
     f: impl FnOnce(&mut crate::model::SubscriptionAccount) -> R,
-) -> Option<R> {
+) -> Result<Option<R>, String> {
     let db = match app.db.lock() {
         Ok(g) => g,
         Err(_) => {
-            crate::logger::warn(
-                "providerdock.storage",
-                &format!("更新订阅 {} 失败: 数据库锁异常", sub_id),
-            );
-            return None;
+            let msg = format!("更新订阅 {} 失败: 数据库锁异常", sub_id);
+            crate::logger::warn("providerdock.storage", &msg);
+            return Err(msg);
         }
     };
-    let (saved, result) = app.edit_sub(sub_id, |s| {
+    let Some(previous) = app.find_sub(sub_id) else {
+        return Ok(None);
+    };
+    let Some((saved, result)) = app.edit_sub(sub_id, |s| {
         let out = f(s);
         (s.clone(), out)
-    })?;
+    }) else {
+        return Ok(None);
+    };
     if let Err(e) = db.save_subscription(&saved) {
-        crate::logger::warn(
-            "providerdock.storage",
-            &format!("保存订阅 {} 失败: {}", sub_id, e),
-        );
+        // Roll back the in-memory mutation so UI state never diverges from disk.
+        let _ = app.with_routing_mut(|subs, _| {
+            if let Some(slot) = subs.iter_mut().find(|s| s.id == sub_id) {
+                *slot = previous;
+            }
+        });
+        let msg = format!("保存订阅 {} 失败: {}", sub_id, e);
+        crate::logger::warn("providerdock.storage", &msg);
+        return Err(msg);
     }
     drop(db);
     if notify_sync {
         app.notify_sync_dirty();
     }
-    Some(result)
+    Ok(Some(result))
 }
 
 /// Build a [`PlanCtx`] for an agent config write with the live plan and

@@ -39,9 +39,18 @@ pub fn scan_skills(app: &AppState) -> String {
     let existing = skills_list(app);
     let scan = skills::scan_and_migrate(&existing);
     let mut seen = std::collections::HashSet::new();
+    let mut save_errs = 0usize;
     for v in &scan.skills {
-        if let Ok(db) = app.db.lock() {
-            let _ = db.save_skill(v);
+        let saved = match app.db.lock() {
+            Ok(db) => db.save_skill(v).map_err(|e| e.to_string()),
+            Err(_) => Err("数据库锁异常".to_string()),
+        };
+        if let Err(e) = saved {
+            crate::logger::warn(
+                "providerdock.db",
+                &format!("保存扫描到的 Skill 失败: {}", e),
+            );
+            save_errs += 1;
         }
         if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
             seen.insert(id.to_string());
@@ -50,18 +59,31 @@ pub fn scan_skills(app: &AppState) -> String {
     for old in &existing {
         let id = old.get("id").and_then(|v| v.as_str()).unwrap_or("");
         if !seen.contains(id) {
-            if let Ok(db) = app.db.lock() {
-                let _ = db.delete_skill(id);
+            let removed = match app.db.lock() {
+                Ok(db) => db.delete_skill(id).map_err(|e| e.to_string()),
+                Err(_) => Err("数据库锁异常".to_string()),
+            };
+            if let Err(e) = removed {
+                crate::logger::warn(
+                    "providerdock.db",
+                    &format!("清理失效 Skill 记录「{}」失败: {}", id, e),
+                );
+                save_errs += 1;
             }
         }
     }
     if scan.migrated > 0 || seen.len() != existing.len() {
         app.notify_sync_dirty();
     }
-    format!(
+    let base = format!(
         "✓ 扫描完成：共 {} 个 Skill（本次迁移并链接 {} 个）",
         scan.discovered, scan.migrated
-    )
+    );
+    if save_errs > 0 {
+        format!("⚠ {}（{} 项保存失败）", base, save_errs)
+    } else {
+        base
+    }
 }
 
 pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> String {
@@ -83,8 +105,19 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
         }
         targets[agent_id] = json!(next);
         map["targets"] = targets;
-        if let Ok(db) = app.db.lock() {
-            let _ = db.save_skill(map);
+        let saved = match app.db.lock() {
+            Ok(db) => db.save_skill(map).map_err(|e| e.to_string()),
+            Err(_) => Err("数据库锁异常".to_string()),
+        };
+        if let Err(e) = saved {
+            // Revert the filesystem link so it stays consistent with the persisted record.
+            if let Err(revert_err) = skills::set_enabled_for_agent(skill_id, agent_id, !next) {
+                crate::logger::warn(
+                    "providerdock.skills",
+                    &format!("回滚 Skill「{}」链接失败: {}", skill_id, revert_err),
+                );
+            }
+            return format!("⚠ 保存 Skill 状态失败: {}", e);
         }
         app.notify_sync_dirty();
         let name = map
@@ -121,10 +154,13 @@ pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
     if let Err(e) = skills::delete_skill_files(valid_id) {
         return format!("⚠ {}", e);
     }
-    if let Ok(db) = app.db.lock() {
-        if let Err(e) = db.delete_skill(valid_id) {
-            crate::logger::warn("providerdock.db", &format!("删除 Skill 记录失败: {}", e));
-        }
+    let removed = match app.db.lock() {
+        Ok(db) => db.delete_skill(valid_id).map_err(|e| e.to_string()),
+        Err(_) => Err("数据库锁异常".to_string()),
+    };
+    if let Err(e) = removed {
+        crate::logger::warn("providerdock.db", &format!("删除 Skill 记录失败: {}", e));
+        return format!("⚠ 已删除 Skill「{}」的文件，但删除记录失败: {}", name, e);
     }
     app.notify_sync_dirty();
     format!("已删除 Skill「{}」", name)

@@ -15,6 +15,7 @@ mod icons;
 mod logger;
 mod model;
 mod modelsdev;
+mod net_guard;
 mod ops;
 mod paths;
 mod protocol;
@@ -117,7 +118,7 @@ pub fn run() {
                     window::save_float_position(window);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<state::AppState>() {
-                        settings::set_setting(state.inner(), "floatVisible", "false");
+                        let _ = settings::set_setting(state.inner(), "floatVisible", "false");
                         let _ = tauri::Emitter::emit(window.app_handle(), "float-widget-changed", false);
                         widget_sync::sync_widget_state(state.inner());
                     }
@@ -240,6 +241,7 @@ pub fn run() {
             commands::skills::update_all_skills,
             commands::usage::compute_analytics,
             commands::usage::get_usage_logs_page,
+            commands::usage::get_usage_log_detail,
             commands::usage::clear_usage_logs,
             commands::quota::refresh_all_quotas,
             commands::quota::refresh_quota_for_sub,

@@ -20,8 +20,8 @@ struct PendingFloatPosition {
 static FLOAT_POSITION_TX: OnceLock<Option<Sender<PendingFloatPosition>>> = OnceLock::new();
 
 fn persist_float_position(state: &AppState, x: f64, y: f64) {
-    set_setting(state, "floatPosX", &format!("{:.1}", x));
-    set_setting(state, "floatPosY", &format!("{:.1}", y));
+    let _ = set_setting(state, "floatPosX", &format!("{:.1}", x));
+    let _ = set_setting(state, "floatPosY", &format!("{:.1}", y));
 }
 
 /// Coalesce the stream of `Moved` events produced while dragging into one DB
@@ -85,8 +85,8 @@ fn save_geometry(win: &tauri::Window, x_key: &str, y_key: &str) {
         let lx = p.x as f64 / scale;
         let ly = p.y as f64 / scale;
         if lx.is_finite() && ly.is_finite() {
-            set_setting(state.inner(), x_key, &format!("{:.1}", lx));
-            set_setting(state.inner(), y_key, &format!("{:.1}", ly));
+            let _ = set_setting(state.inner(), x_key, &format!("{:.1}", lx));
+            let _ = set_setting(state.inner(), y_key, &format!("{:.1}", ly));
         }
     }
 }

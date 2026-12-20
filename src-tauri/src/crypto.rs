@@ -181,6 +181,11 @@ pub fn decrypt_checked(ciphertext: &str) -> Result<String, String> {
         let plain = keystream_xor_v1(&key, &nonce, &cipher);
         return String::from_utf8(plain).map_err(|_| "旧版解密结果非有效 UTF-8".to_string());
     }
+    // Unknown encrypted schemes (e.g. a future `enc:v3:` or a truncated
+    // `enc:v2` prefix) must never be treated as plaintext secrets.
+    if ciphertext.starts_with("enc:") {
+        return Err("不支持的本地密文格式版本".to_string());
+    }
     Ok(ciphertext.to_string())
 }
 

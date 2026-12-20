@@ -241,7 +241,7 @@ pub fn agents_model(app: &AppState) -> Vec<Value> {
             "thinkingTiers": agent.thinking_tiers(),
             "thinkingForwardMode": agent.thinking_forward_mode(),
             "thinkingFallbackDirection": plan.thinking_fallback_direction,
-            "env": plan.env,
+            "env": crate::util::mask_secret_map(&json!(plan.env)),
             "bindings": bindings,
             "bindingCount": plan.bindings.len(),
         }));

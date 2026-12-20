@@ -85,6 +85,10 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
         .and_then(|o| o.get("effort"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    req.response_format = obj
+        .get("output_config")
+        .and_then(|o| o.get("format"))
+        .and_then(ResponseFormat::from_anthropic_format);
     if let Some(thinking) = obj.get("thinking").and_then(|v| v.as_object()) {
         let ty = thinking.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if ty == "enabled" || ty == "adaptive" {
@@ -227,19 +231,51 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
                     }
                     "tool_result" => {
                         let mut tr_text = String::new();
+                        let mut media: Vec<ToolResultMedia> = Vec::new();
                         if let Some(c) = b.get("content") {
                             if let Some(s) = c.as_str() {
                                 tr_text = s.to_string();
                             } else if let Some(arr) = c.as_array() {
-                                tr_text = arr
-                                    .iter()
-                                    .filter_map(|p| {
-                                        p.get("text")
-                                            .and_then(|t| t.as_str())
-                                            .map(|s| s.to_string())
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
+                                let mut texts = Vec::new();
+                                for p in arr {
+                                    match p.get("type").and_then(|t| t.as_str()) {
+                                        Some("text") => {
+                                            if let Some(t) = p.get("text").and_then(|t| t.as_str()) {
+                                                texts.push(t.to_string());
+                                            }
+                                        }
+                                        Some("image") => {
+                                            if let Some(src) = p.get("source") {
+                                                match src.get("type").and_then(|t| t.as_str()) {
+                                                    Some("base64") => {
+                                                        if let (Some(mt), Some(data)) = (
+                                                            src.get("media_type").and_then(|v| v.as_str()),
+                                                            src.get("data").and_then(|v| v.as_str()),
+                                                        ) {
+                                                            media.push(ToolResultMedia::ImageBase64 {
+                                                                media_type: mt.to_string(),
+                                                                data: data.to_string(),
+                                                            });
+                                                        }
+                                                    }
+                                                    Some("url") => {
+                                                        if let Some(url) =
+                                                            src.get("url").and_then(|v| v.as_str())
+                                                        {
+                                                            media.push(ToolResultMedia::ImageUrl {
+                                                                url: url.to_string(),
+                                                                detail: None,
+                                                            });
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                tr_text = texts.join("\n");
                             }
                         }
                         tool_results.push(ContentPart::ToolResult {
@@ -250,6 +286,7 @@ pub(super) fn decode_request(raw: &Value) -> Result<CanonicalRequest, ProtocolEr
                                 .to_string(),
                             content: tr_text,
                             is_error: b.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false),
+                            media,
                         });
                     }
                     _ => {}
@@ -341,14 +378,31 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
                 })
             });
             if let Some(raw_b) = budget {
-                let b = raw_b.max(1024);
-                if max_tokens <= b {
-                    max_tokens = b.saturating_add(4096);
+                // Anthropic requires 1024 <= budget_tokens < max_tokens. When the
+                // client set an explicit max_tokens, clamp the budget down rather
+                // than raising max_tokens above its limit. Only our own default
+                // (no client limit) is raised enough to fit the requested budget.
+                if req.max_output_tokens.is_none() {
+                    let desired = raw_b.max(1024).saturating_add(1024);
+                    if max_tokens < desired {
+                        max_tokens = desired;
+                    }
                 }
-                out.insert(
-                    "thinking".into(),
-                    json!({"type": "enabled", "budget_tokens": b}),
-                );
+                if max_tokens > 1024 {
+                    let b = raw_b.max(1024).min(max_tokens - 1);
+                    out.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "budget_tokens": b}),
+                    );
+                } else {
+                    crate::logger::warn(
+                        "providerdock.gateway",
+                        &format!(
+                            "Skipping Anthropic thinking: max_tokens {} is too small for a 1024-token budget",
+                            max_tokens
+                        ),
+                    );
+                }
             }
         }
     }
@@ -356,14 +410,15 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
     out.insert("max_tokens".into(), json!(max_tokens));
     out.insert("stream".into(), json!(req.stream));
     if let Some(t) = req.temperature {
-        // Anthropic disallows non-1 temperature when thinking is enabled; only set if no thinking
+        // Anthropic disallows non-1 temperature when thinking is enabled; only set if no thinking.
         if !out.contains_key("thinking") {
-            out.insert("temperature".into(), json!(t));
+            // Anthropic accepts 0..=1 (OpenAI clients may send values up to 2).
+            out.insert("temperature".into(), json!(t.clamp(0.0, 1.0)));
         }
     }
     if let Some(p) = req.top_p {
         if !out.contains_key("thinking") {
-            out.insert("top_p".into(), json!(p));
+            out.insert("top_p".into(), json!(p.clamp(0.0, 1.0)));
         }
     }
     if !req.stop_sequences.is_empty() {
@@ -466,11 +521,44 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
                     tool_call_id,
                     content,
                     is_error,
+                    media,
                 } => {
+                    let content_val = if media.is_empty() {
+                        json!(content)
+                    } else {
+                        let mut content_blocks = Vec::new();
+                        if !content.is_empty() {
+                            content_blocks.push(json!({"type": "text", "text": content}));
+                        }
+                        for m in media {
+                            match m {
+                                ToolResultMedia::ImageBase64 { media_type, data } => {
+                                    content_blocks.push(json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": media_type,
+                                            "data": data,
+                                        }
+                                    }));
+                                }
+                                ToolResultMedia::ImageUrl { url, .. } => {
+                                    content_blocks.push(json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "url",
+                                            "url": url,
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                        Value::Array(content_blocks)
+                    };
                     let mut b = json!({
                         "type": "tool_result",
                         "tool_use_id": tool_call_id,
-                        "content": content,
+                        "content": content_val,
                     });
                     if *is_error {
                         b["is_error"] = json!(true);
@@ -545,6 +633,21 @@ pub(super) fn encode_request(req: &CanonicalRequest) -> Result<Value, ProtocolEr
                     ToolChoice::Named(name) => json!({"type": "tool", "name": name}),
                 },
             );
+        }
+    }
+
+    if let Some(format) = &req.response_format {
+        match format.to_anthropic_format_value() {
+            Some(v) => {
+                out.insert("output_config".into(), json!({ "format": v }));
+            }
+            None if !matches!(format, ResponseFormat::Text) => {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    "Anthropic upstream does not support response_format json_object; omitting it",
+                );
+            }
+            None => {}
         }
     }
 

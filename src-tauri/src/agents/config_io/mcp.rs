@@ -29,7 +29,7 @@ pub fn m_env(m: &Value) -> Value {
     if let Some(obj) = m.get("env").and_then(|v| v.as_object()) {
         for (k, v) in obj {
             let k = k.trim();
-            if k.is_empty() {
+            if k.is_empty() || !crate::agents::env_policy::is_allowed_mcp_env_key(k) {
                 continue;
             }
             out.insert(k.to_string(), json!(v.as_str().unwrap_or("")));
@@ -39,7 +39,7 @@ pub fn m_env(m: &Value) -> Value {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OwnedMcpEntry {
+pub struct OwnedMcpEntry {
     pub name: String,
     pub fingerprint: Option<String>,
 }
@@ -254,20 +254,3 @@ pub(crate) fn write_mcp_owned_entries(
     let _ = crate::util::write_atomic(&path, json_pretty(&payload).as_bytes());
 }
 
-pub(super) fn read_mcp_owned_names(agent_id: &str, path_template: &str) -> Vec<String> {
-    read_mcp_owned_entries(agent_id, path_template)
-        .into_iter()
-        .map(|e| e.name)
-        .collect()
-}
-
-pub(super) fn write_mcp_owned_names(agent_id: &str, path_template: &str, names: &[String]) {
-    let entries: Vec<OwnedMcpEntry> = names
-        .iter()
-        .map(|name| OwnedMcpEntry {
-            name: name.clone(),
-            fingerprint: None,
-        })
-        .collect();
-    write_mcp_owned_entries(agent_id, path_template, &entries);
-}

@@ -22,8 +22,7 @@ pub(crate) fn get_setting_or(app: &AppInner, key: &str, default_val: &str) -> St
 }
 
 /// Persist a setting raw, without side effects (no event emission).
-pub(crate) fn set_setting(app: &AppInner, key: &str, value: &str) {
-    if let Ok(db) = app.db.lock() {
-        let _ = db.set_setting(key, value);
-    }
+pub(crate) fn set_setting(app: &AppInner, key: &str, value: &str) -> Result<(), String> {
+    let db = app.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    db.set_setting(key, value).map_err(|e| e.to_string())
 }
