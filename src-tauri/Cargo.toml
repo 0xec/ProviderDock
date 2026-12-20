@@ -51,7 +51,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSColor", "NSApplication", "NSResponder", "NSVisualEffectView"] }
 objc2-core-foundation = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSNotification"] }
+objc2-foundation = { version = "0.3", features = ["NSNotification", "NSOperation"] }
 window-vibrancy = "0.8"
 
 [profile.release]

@@ -114,10 +114,38 @@ pub fn sync_widget_state(app: &AppInner) {
 static REFRESH_APP: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
+static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static LAST_REFRESH_EPOCH_SECS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+#[cfg(target_os = "macos")]
 extern "C" fn on_widget_refresh_requested() {
+    use std::sync::atomic::Ordering;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let last = LAST_REFRESH_EPOCH_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(last) < 10 {
+        return;
+    }
+    if REFRESH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    LAST_REFRESH_EPOCH_SECS.store(now_secs, Ordering::Relaxed);
     if let Some(app) = REFRESH_APP.get() {
         let hub = app.clone();
         tauri::async_runtime::spawn(async move {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    REFRESH_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _guard = Guard;
             for sub in hub.subs() {
                 if sub.api_key.trim().is_empty() || sub.quota_mode == crate::model::QuotaMode::None
                 {
@@ -126,6 +154,8 @@ extern "C" fn on_widget_refresh_requested() {
                 let _ = crate::ops::quota::fetch_quota_for(&hub, &sub).await;
             }
         });
+    } else {
+        REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
     }
 }
 

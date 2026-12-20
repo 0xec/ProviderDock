@@ -4,21 +4,13 @@
 #include <stddef.h>
 
 // 为指定文件夹合成「macOS 蓝色文件夹 + 应用图标徽章」自定义图标（类似 iA Writer）。
-int pd_set_badged_folder_icon(
-    const char *folder_path_utf8,
-    const unsigned char *icon_png_bytes,
-    size_t icon_png_len
-) {
-    if (!folder_path_utf8 || !icon_png_bytes || icon_png_len == 0) {
-        return -1;
-    }
+static int pd_set_badged_folder_icon_on_main(NSString *folderPath, NSData *pngData) {
     @autoreleasepool {
+        BOOL savedState = NO;
         @try {
-            NSString *folderPath = [NSString stringWithUTF8String:folder_path_utf8];
-            if (folderPath.length == 0) {
+            if (folderPath.length == 0 || pngData.length == 0) {
                 return -2;
             }
-            NSData *pngData = [NSData dataWithBytes:icon_png_bytes length:icon_png_len];
             NSImage *appIcon = [[NSImage alloc] initWithData:pngData];
             if (!appIcon) {
                 return -3;
@@ -52,6 +44,7 @@ int pd_set_badged_folder_icon(
             }
 
             [NSGraphicsContext saveGraphicsState];
+            savedState = YES;
             [NSGraphicsContext setCurrentContext:ctx];
 
             [[NSColor clearColor] setFill];
@@ -78,6 +71,7 @@ int pd_set_badged_folder_icon(
 
             [ctx flushGraphics];
             [NSGraphicsContext restoreGraphicsState];
+            savedState = NO;
 
             NSImage *composite = [[NSImage alloc] initWithSize:NSMakeSize(canvasSize, canvasSize)];
             [composite addRepresentation:rep];
@@ -87,6 +81,34 @@ int pd_set_badged_folder_icon(
         } @catch (NSException *exception) {
             (void)exception;
             return -8;
+        } @finally {
+            if (savedState) {
+                [NSGraphicsContext restoreGraphicsState];
+            }
         }
+    }
+}
+
+int pd_set_badged_folder_icon(
+    const char *folder_path_utf8,
+    const unsigned char *icon_png_bytes,
+    size_t icon_png_len
+) {
+    if (!folder_path_utf8 || !icon_png_bytes || icon_png_len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *folderPath = [NSString stringWithUTF8String:folder_path_utf8];
+        if (folderPath.length == 0) {
+            return -2;
+        }
+        NSData *pngData = [NSData dataWithBytes:icon_png_bytes length:icon_png_len];
+        if (![NSThread isMainThread] && NSApp != nil && [NSApp isRunning]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                (void)pd_set_badged_folder_icon_on_main(folderPath, pngData);
+            });
+            return 0;
+        }
+        return pd_set_badged_folder_icon_on_main(folderPath, pngData);
     }
 }

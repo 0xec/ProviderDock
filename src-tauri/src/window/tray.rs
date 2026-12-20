@@ -4,7 +4,7 @@ use super::float::toggle_floating_widget;
 #[cfg(target_os = "macos")]
 use super::misc::set_dock_icon_visible;
 use crate::settings::get_setting;
-use crate::state::{self, AppState};
+use crate::state::AppState;
 use tauri::Manager;
 
 pub fn show_main_window(app: &tauri::AppHandle) {
@@ -71,7 +71,7 @@ pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "tray_open" => show_main_window(app),
             "tray_float_toggle" => toggle_float_window(app),
             "tray_quit" => {
-                if let Some(state) = app.try_state::<state::AppInner>() {
+                if let Some(state) = app.try_state::<AppState>() {
                     state.gateway.stop();
                 }
                 app.exit(0);

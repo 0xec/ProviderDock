@@ -18,6 +18,7 @@ const FLOAT_MIN_OPACITY: f64 = 0.2;
 fn float_opacity(state: &state::AppInner) -> f64 {
     get_setting(state, "floatOpacity")
         .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
         .unwrap_or(1.0)
         .clamp(FLOAT_MIN_OPACITY, 1.0)
 }
@@ -43,20 +44,17 @@ mod float_backdrop {
     };
     use objc2_foundation::{NSArray, NSNotificationCenter, NSObjectProtocol};
     use std::sync::OnceLock;
-    /// A `Send + Sync` wrapper around a raw pointer. The pointed-to data is
-    /// only ever touched from AppKit's main thread (observer blocks run on
-    /// the main queue), so sharing the *pointer* across threads is safe.
-    struct MainThreadPtr<T>(#[allow(dead_code)] *mut T);
-    unsafe impl<T> Send for MainThreadPtr<T> {}
-    unsafe impl<T> Sync for MainThreadPtr<T> {}
+    /// Wrapper marking observer tokens as `Send + Sync` so they can live in a
+    /// `OnceLock<Mutex<...>>`. Tokens are only ever created, read, and removed
+    /// from the AppKit main thread.
+    struct MainThreadToken(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    unsafe impl Send for MainThreadToken {}
+    unsafe impl Sync for MainThreadToken {}
 
-    type ObserverTokenList = Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>;
+    type ObserverRegistry = Option<(usize, Vec<MainThreadToken>)>;
 
-    /// Observer tokens kept alive for the process lifetime (installed once,
-    /// keyed on the first float window created). The observer objects are
-    /// !Send/!Sync, so they are leaked and only the pointer is stored;
-    /// observers are never removed while the app runs.
-    static OBSERVER_TOKENS: OnceLock<MainThreadPtr<ObserverTokenList>> = OnceLock::new();
+    /// Observer tokens scoped strictly to the active float window.
+    static OBSERVER_TOKENS: OnceLock<std::sync::Mutex<ObserverRegistry>> = OnceLock::new();
 
     fn surface_color(dark: bool) -> Retained<NSColor> {
         if dark {
@@ -101,6 +99,9 @@ mod float_backdrop {
     /// (Re)install the backdrop for the given opacity and theme.
     /// Must run on the main thread (AppKit requirement).
     pub fn update(ns_win: &NSWindow, opacity: f64, theme_mode: &str) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
         let dark = theme_mode != "light";
         let fully_opaque = opacity >= super::FLOAT_FULLY_OPAQUE;
 
@@ -128,10 +129,6 @@ mod float_backdrop {
             if (alpha - 1.0).abs() > f64::EPSILON {
                 ns_win.setAlphaValue(alpha);
             }
-            let mtm = match MainThreadMarker::new() {
-                Some(m) => m,
-                None => return,
-            };
             let eff = NSVisualEffectView::initWithFrame(
                 mtm.alloc::<NSVisualEffectView>(),
                 content.bounds(),
@@ -152,52 +149,67 @@ mod float_backdrop {
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             content.addSubview_positioned_relativeTo(&eff, NSWindowOrderingMode::Below, None);
-            ensure_observers(ns_win);
+            ensure_observers(ns_win, &content);
         }
     }
 
-    /// Observe key-state changes once per process. On macOS versions where
-    /// the visual effect layer still reacts to window key state despite
-    /// `setState(Active)`, re-asserting the state keeps the material from
-    /// dimming.
-    fn ensure_observers(ns_win: &NSWindow) {
-        if OBSERVER_TOKENS.get().is_some() {
-            return;
+    fn reassert_active_for_window(win: &NSWindow) {
+        if let Some(content) = win.contentView() {
+            let subviews: &NSArray<NSView> = &content.subviews();
+            for view in subviews.iter() {
+                if is_vibrancy_view(&view) {
+                    if let Ok(eff) = view.downcast::<NSVisualEffectView>() {
+                        eff.setState(NSVisualEffectState::Active);
+                    }
+                }
+            }
         }
-        let center = NSNotificationCenter::defaultCenter();
-        let win_ptr: *const NSWindow = ns_win;
-        let mut tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> = Vec::new();
-        // SAFETY: reading the extern static notification names is safe.
-        let names: [&objc2_foundation::NSNotificationName; 3] = unsafe {
-            [
-                NSWindowDidBecomeKeyNotification,
-                NSWindowDidResignKeyNotification,
-                NSViewFrameDidChangeNotification,
-            ]
+    }
+
+    /// Observe key-state and content-view frame changes scoped strictly to the
+    /// float window on the main queue, without capturing raw NSWindow pointers.
+    fn ensure_observers(ns_win: &NSWindow, content: &NSView) {
+        let win_addr = ns_win as *const NSWindow as usize;
+        let lock = OBSERVER_TOKENS.get_or_init(|| std::sync::Mutex::new(None));
+        let Ok(mut slot) = lock.lock() else {
+            return;
         };
-        for name in names {
-            // SAFETY: the captured raw pointer is only dereferenced on the
-            // main queue, and the float window is never destroyed while the
-            // app runs.
+        if let Some((registered_addr, _)) = slot.as_ref() {
+            if *registered_addr == win_addr {
+                return;
+            }
+        }
+
+        let center = NSNotificationCenter::defaultCenter();
+        if let Some((_, old_tokens)) = slot.take() {
+            for token in old_tokens {
+                // SAFETY: removing tokens previously registered on `center`.
+                unsafe {
+                    center.removeObserver(token.0.as_ref());
+                }
+            }
+        }
+
+        let main_queue = objc2_foundation::NSOperationQueue::mainQueue();
+        let mut tokens: Vec<MainThreadToken> = Vec::new();
+
+        // SAFETY: reading the extern static notification names is safe.
+        let win_names: [&objc2_foundation::NSNotificationName; 2] =
+            unsafe { [NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] };
+        let win_obj: &objc2::runtime::AnyObject = ns_win.as_ref();
+        for name in win_names {
+            // SAFETY: scoped to `ns_win` on `mainQueue`; reads the window from
+            // `note.object()` instead of capturing a raw pointer.
             let token = unsafe {
                 center.addObserverForName_object_queue_usingBlock(
                     Some(name),
-                    None,
-                    None,
+                    Some(win_obj),
+                    Some(&main_queue),
                     &block2::RcBlock::new(
-                        move |_note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
-                            // SAFETY: see the outer SAFETY comment; main-queue only.
-                            let win = (win_ptr as *mut NSWindow).as_ref();
-                            if let Some(win) = win {
-                                if let Some(content) = win.contentView() {
-                                    let subviews: &NSArray<NSView> = &content.subviews();
-                                    for view in subviews.iter() {
-                                        if is_vibrancy_view(&view) {
-                                            if let Ok(eff) = view.downcast::<NSVisualEffectView>() {
-                                                eff.setState(NSVisualEffectState::Active);
-                                            }
-                                        }
-                                    }
+                        move |note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                            if let Some(obj) = note.as_ref().object() {
+                                if let Ok(win) = obj.downcast::<NSWindow>() {
+                                    reassert_active_for_window(&win);
                                 }
                             }
                         },
@@ -205,32 +217,70 @@ mod float_backdrop {
                     .copy(),
                 )
             };
-            tokens.push(token);
+            tokens.push(MainThreadToken(token));
         }
-        let boxed = Box::leak(Box::new(tokens));
-        let _ = OBSERVER_TOKENS.set(MainThreadPtr(boxed as *mut _));
+
+        // SAFETY: reading the extern static notification name is safe.
+        let frame_name: &objc2_foundation::NSNotificationName =
+            unsafe { NSViewFrameDidChangeNotification };
+        let content_obj: &objc2::runtime::AnyObject = content.as_ref();
+        // SAFETY: scoped to `content` on `mainQueue`; reads the view from
+        // `note.object()` instead of capturing a raw pointer.
+        let frame_token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(frame_name),
+                Some(content_obj),
+                Some(&main_queue),
+                &block2::RcBlock::new(
+                    move |note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                        if let Some(obj) = note.as_ref().object() {
+                            if let Ok(view) = obj.downcast::<NSView>() {
+                                if let Some(win) = view.window() {
+                                    reassert_active_for_window(&win);
+                                }
+                            }
+                        }
+                    },
+                )
+                .copy(),
+            )
+        };
+        tokens.push(MainThreadToken(frame_token));
+
+        *slot = Some((win_addr, tokens));
     }
 }
 
-/// Run a closure with the float window's raw NSWindow pointer on the main
-/// thread (Tauri window events and commands already run there; this guards
-/// against future call sites).
+/// Dispatch float-window backdrop updates onto the main thread (AppKit requirement).
 #[cfg(target_os = "macos")]
-fn with_float_ns_window<R>(
-    app: &tauri::AppHandle,
-    f: impl FnOnce(&objc2_app_kit::NSWindow) -> R,
-) -> Option<R> {
-    use objc2::rc::Retained;
-    use objc2_app_kit::NSWindow;
-    let win = app.get_webview_window("float")?;
-    let ptr = win.ns_window().ok()?;
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: tao guarantees the NSWindow outlives the Tauri window handle;
-    // outer is a leak-free borrow managed by AppKit.
-    let ns_win: &NSWindow = unsafe { &*Retained::retain(ptr as *mut NSWindow)? };
-    Some(f(ns_win))
+fn with_float_ns_window_on_main(app: &tauri::AppHandle, opacity: f64, theme_mode: String) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use objc2::rc::Retained;
+        use objc2_app_kit::NSWindow;
+        let Some(win) = app_handle.get_webview_window("float") else {
+            return;
+        };
+        let resolved_mode = match theme_mode.as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            _ => match win.theme() {
+                Ok(tauri::Theme::Light) => "light",
+                _ => "dark",
+            },
+        };
+        let Ok(ptr) = win.ns_window() else {
+            return;
+        };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: executing on the main thread; tao guarantees the NSWindow
+        // outlives the live Tauri window handle.
+        if let Some(ns_win) = unsafe { Retained::retain(ptr as *mut NSWindow) } {
+            float_backdrop::update(&ns_win, opacity, resolved_mode);
+        }
+    });
 }
 
 /// Re-apply the native backdrop from persisted settings (after create, after
@@ -239,9 +289,7 @@ fn with_float_ns_window<R>(
 pub(crate) fn refresh_float_backdrop(app: &tauri::AppHandle, state: &state::AppInner) {
     let opacity = float_opacity(state);
     let theme_mode = get_setting(state, "themeMode").unwrap_or_else(|| "dark".to_string());
-    let _ = with_float_ns_window(app, |ns_win| {
-        float_backdrop::update(ns_win, opacity, &theme_mode);
-    });
+    with_float_ns_window_on_main(app, opacity, theme_mode);
 }
 
 #[cfg(windows)]
@@ -355,21 +403,21 @@ pub fn set_floating_opacity(
     state: &AppState,
     opacity: f64,
 ) -> Result<f64, String> {
+    if !opacity.is_finite() {
+        return Err("无效的透明度数值".to_string());
+    }
     let opacity = opacity.clamp(FLOAT_MIN_OPACITY, 1.0);
     set_setting(state, "floatOpacity", &format!("{:.2}", opacity));
     // Broadcast so the float widget applies the new opacity immediately.
     let _ = app.emit("float-opacity-changed", opacity);
     // Rebuild the native backdrop when the window exists (it may have been
     // hidden or not created yet; create_float_window applies it on build).
-    if let Some(w) = app.get_webview_window("float") {
+    if app.get_webview_window("float").is_some() {
         #[cfg(target_os = "macos")]
         {
             let theme_mode = get_setting(state, "themeMode").unwrap_or_else(|| "dark".to_string());
-            let _ = with_float_ns_window(app, |ns_win| {
-                float_backdrop::update(ns_win, opacity, &theme_mode);
-            });
+            with_float_ns_window_on_main(app, opacity, theme_mode);
         }
-        let _ = w;
     }
     Ok(opacity)
 }

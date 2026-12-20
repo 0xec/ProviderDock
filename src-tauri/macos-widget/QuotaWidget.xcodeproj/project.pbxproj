@@ -14,14 +14,12 @@
 		100000000000000000000105 /* QuotaViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000105 /* QuotaViewModel.swift */; };
 		100000000000000000000106 /* AccountEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000106 /* AccountEditorSheet.swift */; };
 		100000000000000000000107 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000107 /* ContentView.swift */; };
-		100000000000000000000108 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000110 /* Assets.xcassets */; };
 		100000000000000000000109 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000111 /* Localizable.xcstrings */; };
 		100000000000000000000110 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000112 /* InfoPlist.xcstrings */; };
 		100000000000000000000201 /* ProviderModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000101 /* ProviderModels.swift */; };
 		100000000000000000000202 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000102 /* SharedStore.swift */; };
 		100000000000000000000203 /* QuotaAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000103 /* QuotaAPIClient.swift */; };
 		100000000000000000000204 /* QuotaWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000201 /* QuotaWidgetBundle.swift */; };
-		100000000000000000000205 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000110 /* Assets.xcassets */; };
 		100000000000000000000206 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000111 /* Localizable.xcstrings */; };
 		100000000000000000000207 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000112 /* InfoPlist.xcstrings */; };
 		100000000000000000000301 /* QuotaWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000902 /* QuotaWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -64,7 +62,6 @@
 		200000000000000000000107 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		200000000000000000000108 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		200000000000000000000109 /* QuotaWidgetApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuotaWidgetApp.entitlements; sourceTree = "<group>"; };
-		200000000000000000000110 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		200000000000000000000111 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		200000000000000000000112 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		200000000000000000000201 /* QuotaWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaWidgetBundle.swift; sourceTree = "<group>"; };
@@ -130,7 +127,6 @@
 				200000000000000000000107 /* ContentView.swift */,
 				200000000000000000000108 /* Info.plist */,
 				200000000000000000000109 /* QuotaWidgetApp.entitlements */,
-				200000000000000000000110 /* Assets.xcassets */,
 			);
 			path = QuotaWidgetApp;
 			sourceTree = "<group>";
@@ -239,7 +235,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				100000000000000000000108 /* Assets.xcassets in Resources */,
 				100000000000000000000109 /* Localizable.xcstrings in Resources */,
 				100000000000000000000110 /* InfoPlist.xcstrings in Resources */,
 			);
@@ -249,7 +244,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				100000000000000000000205 /* Assets.xcassets in Resources */,
 				100000000000000000000206 /* Localizable.xcstrings in Resources */,
 				100000000000000000000207 /* InfoPlist.xcstrings in Resources */,
 			);

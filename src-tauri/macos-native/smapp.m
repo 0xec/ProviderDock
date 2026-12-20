@@ -15,20 +15,41 @@
 // to link against the older libSystem.
 
 int smapp_main_status(void) {
-    if (NSAppKitVersionNumber < 1504) return -12500; // macOS 13 (Ventura) = 1504
-    return (NSInteger)[SMAppService.mainAppService status];
+    @autoreleasepool {
+        @try {
+            if (NSAppKitVersionNumber < 2299) return -12500; // macOS 13 (Ventura) = 2299
+            return (int)[SMAppService.mainAppService status];
+        } @catch (NSException *exception) {
+            (void)exception;
+            return -12501;
+        }
+    }
 }
 
 int smapp_main_register(void) {
-    if (NSAppKitVersionNumber < 1504) return -12500;
-    NSError *error = nil;
-    if ([SMAppService.mainAppService registerAndReturnError:&error]) return 0;
-    return (int)error.code;
+    @autoreleasepool {
+        @try {
+            if (NSAppKitVersionNumber < 2299) return -12500;
+            NSError *error = nil;
+            if ([SMAppService.mainAppService registerAndReturnError:&error]) return 0;
+            return error ? (int)error.code : -1;
+        } @catch (NSException *exception) {
+            (void)exception;
+            return -12501;
+        }
+    }
 }
 
 int smapp_main_unregister(void) {
-    if (NSAppKitVersionNumber < 1504) return -12500;
-    NSError *error = nil;
-    if ([SMAppService.mainAppService unregisterAndReturnError:&error]) return 0;
-    return (int)error.code;
+    @autoreleasepool {
+        @try {
+            if (NSAppKitVersionNumber < 2299) return -12500;
+            NSError *error = nil;
+            if ([SMAppService.mainAppService unregisterAndReturnError:&error]) return 0;
+            return error ? (int)error.code : -1;
+        } @catch (NSException *exception) {
+            (void)exception;
+            return -12501;
+        }
+    }
 }

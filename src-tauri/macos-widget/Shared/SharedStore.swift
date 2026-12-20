@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 import WidgetKit
 
 public final class SharedStore: @unchecked Sendable {
@@ -14,10 +15,9 @@ public final class SharedStore: @unchecked Sendable {
     private let masterKeyDefaultsKey = "quota_widget_vault_key_v1"
 
     private let lock = NSLock()
-
-    private var defaults: UserDefaults {
-        UserDefaults(suiteName: Self.appGroupID) ?? .standard
-    }
+    private let defaults: UserDefaults? = UserDefaults(suiteName: SharedStore.appGroupID)
+    private let keychainService = "com.agent.provider.dock.widget-vault"
+    private let keychainAccount = "master-key-v1"
 
     private init() {}
 
@@ -26,13 +26,13 @@ public final class SharedStore: @unchecked Sendable {
     public func loadAccounts() -> [AccountConfig] {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = defaults.data(forKey: accountsKey) else { return [] }
+        guard let data = defaults?.data(forKey: accountsKey) else { return [] }
         return (try? JSONDecoder().decode([AccountConfig].self, from: data)) ?? []
     }
 
     public func saveAccounts(_ accounts: [AccountConfig]) {
         lock.lock()
-        if let data = try? JSONEncoder().encode(accounts) {
+        if let defaults, let data = try? JSONEncoder().encode(accounts) {
             defaults.set(data, forKey: accountsKey)
         }
         lock.unlock()
@@ -44,34 +44,43 @@ public final class SharedStore: @unchecked Sendable {
     public func loadSnapshots() -> [UUID: QuotaSnapshot] {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = defaults.data(forKey: snapshotsKey) else { return [:] }
+        guard let data = defaults?.data(forKey: snapshotsKey) else { return [:] }
         return (try? JSONDecoder().decode([UUID: QuotaSnapshot].self, from: data)) ?? [:]
     }
 
     public func saveSnapshots(_ snapshots: [UUID: QuotaSnapshot]) {
         lock.lock()
-        if let data = try? JSONEncoder().encode(snapshots) {
+        if let defaults, let data = try? JSONEncoder().encode(snapshots) {
             defaults.set(data, forKey: snapshotsKey)
+        }
+        lock.unlock()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    public func mergeSnapshots(_ updates: [UUID: QuotaSnapshot]) {
+        guard !updates.isEmpty else { return }
+        lock.lock()
+        if let defaults {
+            var all: [UUID: QuotaSnapshot]
+            if let data = defaults.data(forKey: snapshotsKey),
+               let decoded = try? JSONDecoder().decode([UUID: QuotaSnapshot].self, from: data) {
+                all = decoded
+            } else {
+                all = [:]
+            }
+            for (k, v) in updates {
+                all[k] = v
+            }
+            if let data = try? JSONEncoder().encode(all) {
+                defaults.set(data, forKey: snapshotsKey)
+            }
         }
         lock.unlock()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
     public func saveSnapshot(_ snapshot: QuotaSnapshot) {
-        lock.lock()
-        var all: [UUID: QuotaSnapshot]
-        if let data = defaults.data(forKey: snapshotsKey),
-           let decoded = try? JSONDecoder().decode([UUID: QuotaSnapshot].self, from: data) {
-            all = decoded
-        } else {
-            all = [:]
-        }
-        all[snapshot.accountId] = snapshot
-        if let data = try? JSONEncoder().encode(all) {
-            defaults.set(data, forKey: snapshotsKey)
-        }
-        lock.unlock()
-        WidgetCenter.shared.reloadAllTimelines()
+        mergeSnapshots([snapshot.accountId: snapshot])
     }
 
     // MARK: - Refresh Interval
@@ -80,34 +89,84 @@ public final class SharedStore: @unchecked Sendable {
         get {
             lock.lock()
             defer { lock.unlock() }
-            let val = defaults.integer(forKey: refreshIntervalKey)
+            let val = defaults?.integer(forKey: refreshIntervalKey) ?? 0
             return val > 0 ? val : 15
         }
         set {
             lock.lock()
-            defaults.set(max(1, newValue), forKey: refreshIntervalKey)
+            defaults?.set(max(1, newValue), forKey: refreshIntervalKey)
             lock.unlock()
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
 
-    // MARK: - Encrypted Token Storage (Shared App Group Vault)
+    // MARK: - Encrypted Token Storage (Keychain Master Key + Shared App Group Vault)
 
-    private func getOrCreateSymmetricKey() -> SymmetricKey {
-        if let b64 = defaults.string(forKey: masterKeyDefaultsKey),
+    private func loadKeychainKey() -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
+            return nil
+        }
+        return data
+    }
+
+    private func saveKeychainKey(_ keyData: Data) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: keyData,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecSuccess {
+            return true
+        }
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery.merge(attributes) { _, new in new }
+            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        }
+        return false
+    }
+
+    private func getOrCreateSymmetricKey() -> SymmetricKey? {
+        if let keyData = loadKeychainKey() {
+            return SymmetricKey(data: keyData)
+        }
+        if let defaults,
+           let b64 = defaults.string(forKey: masterKeyDefaultsKey),
            let keyData = Data(base64Encoded: b64),
            keyData.count == 32 {
+            if saveKeychainKey(keyData) {
+                defaults.removeObject(forKey: masterKeyDefaultsKey)
+            }
             return SymmetricKey(data: keyData)
         }
         let key = SymmetricKey(size: .bits256)
-        let b64 = key.withUnsafeBytes { Data($0).base64EncodedString() }
-        defaults.set(b64, forKey: masterKeyDefaultsKey)
+        let keyData = key.withUnsafeBytes { Data($0) }
+        guard saveKeychainKey(keyData) else {
+            return nil
+        }
         return key
     }
 
     private func loadTokenMap() -> [String: String] {
-        guard let sealedData = defaults.data(forKey: tokensDataKey) else { return [:] }
-        let key = getOrCreateSymmetricKey()
+        guard let defaults,
+              let sealedData = defaults.data(forKey: tokensDataKey),
+              let key = getOrCreateSymmetricKey() else {
+            return [:]
+        }
         guard let box = try? AES.GCM.SealedBox(combined: sealedData),
               let plaintext = try? AES.GCM.open(box, using: key),
               let dict = try? JSONDecoder().decode([String: String].self, from: plaintext) else {
@@ -117,8 +176,9 @@ public final class SharedStore: @unchecked Sendable {
     }
 
     private func saveTokenMap(_ map: [String: String]) {
-        let key = getOrCreateSymmetricKey()
-        guard let plaintext = try? JSONEncoder().encode(map),
+        guard let defaults,
+              let key = getOrCreateSymmetricKey(),
+              let plaintext = try? JSONEncoder().encode(map),
               let box = try? AES.GCM.seal(plaintext, using: key),
               let combined = box.combined else {
             return
@@ -153,7 +213,7 @@ public final class SharedStore: @unchecked Sendable {
 
     public func loadProviderDockState() -> (accounts: [AccountConfig], snapshots: [UUID: QuotaSnapshot], updatedAt: Date, floatVisible: Bool)? {
         lock.lock()
-        let raw = defaults.string(forKey: providerDockStateKey)
+        let raw = defaults?.string(forKey: providerDockStateKey)
         lock.unlock()
         guard let raw, let data = raw.data(using: .utf8),
               let payload = try? JSONDecoder().decode(ProviderDockWidgetPayload.self, from: data) else {

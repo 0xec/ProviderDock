@@ -51,7 +51,7 @@ public final class QuotaAPIClient: Sendable {
             let (data, response) = try await session.data(for: request)
             let httpResponse = response as? HTTPURLResponse
             let statusCode = httpResponse?.statusCode ?? 0
-            let rawSnippet = String(data: data.prefix(4096), encoding: .utf8)
+            let rawSnippet: String? = nil
 
             guard (200...299).contains(statusCode) else {
                 let errDetail = extractErrorMessage(from: data) ?? "HTTP \(statusCode)"
@@ -116,10 +116,11 @@ public final class QuotaAPIClient: Sendable {
                         NSLocalizedDescriptionKey: String(localized: "Grok 需要填写 Team ID")
                     ])
                 }
+                let encodedTeamId = encodePathSegment(teamId)
                 if account.quotaMode == .monthly {
-                    endpointString = "https://management-api.x.ai/v1/billing/teams/\(teamId)/postpaid/invoice/preview"
+                    endpointString = "https://management-api.x.ai/v1/billing/teams/\(encodedTeamId)/postpaid/invoice/preview"
                 } else {
-                    endpointString = "https://management-api.x.ai/v1/billing/teams/\(teamId)/prepaid/balance"
+                    endpointString = "https://management-api.x.ai/v1/billing/teams/\(encodedTeamId)/prepaid/balance"
                 }
             case .glm:
                 if !account.teamOrOrgId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -136,12 +137,12 @@ public final class QuotaAPIClient: Sendable {
             }
         } else if account.provider == .grok && endpointString.contains("{team_id}") {
             let teamId = account.teamOrOrgId.trimmingCharacters(in: .whitespacesAndNewlines)
-            endpointString = endpointString.replacingOccurrences(of: "{team_id}", with: teamId)
+            endpointString = endpointString.replacingOccurrences(of: "{team_id}", with: encodePathSegment(teamId))
         }
 
-        guard let url = URL(string: endpointString) else {
+        guard let url = URL(string: endpointString), isAllowedEndpointURL(url) else {
             throw NSError(domain: "QuotaAPIClient", code: 400, userInfo: [
-                NSLocalizedDescriptionKey: String(localized: "无效的 URL: \(endpointString)")
+                NSLocalizedDescriptionKey: String(localized: "无效或不安全的 URL: \(endpointString)")
             ])
         }
 
@@ -329,7 +330,7 @@ public final class QuotaAPIClient: Sendable {
 
             guard let percentage else { continue }
             let clampedPct = min(100.0, max(0.0, percentage))
-            let pctInt = Int(clampedPct.rounded())
+            let pctInt = safeInt(clampedPct)
             let remPct = max(0, 100 - pctInt)
             let resetStr = nextReset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
 
@@ -379,27 +380,27 @@ public final class QuotaAPIClient: Sendable {
             if planFamily != 2 {
                 if let left5h = doubleValue(dict["five_hour_usage_left_rate"]) {
                     let usedPct = min(100, max(0, (1.0 - left5h) * 100.0))
-                    let remPct = max(0, 100 - Int(usedPct.rounded()))
+                    let remPct = max(0, 100 - safeInt(usedPct))
                     let reset = dateFromTimestamp(dict["five_hour_usage_reset_time"])
                     let resetStr = reset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
                     windows.append(QuotaWindow(
                         label: "5h",
                         usedPercent: usedPct,
                         remainingText: "\(remPct)%",
-                        detailText: String(localized: "已用 \(Int(usedPct.rounded()))%\(resetStr)"),
+                        detailText: String(localized: "已用 \(safeInt(usedPct))%\(resetStr)"),
                         resetDate: reset
                     ))
                 }
                 if let left7d = doubleValue(dict["weekly_usage_left_rate"]) {
                     let usedPct = min(100, max(0, (1.0 - left7d) * 100.0))
-                    let remPct = max(0, 100 - Int(usedPct.rounded()))
+                    let remPct = max(0, 100 - safeInt(usedPct))
                     let reset = dateFromTimestamp(dict["weekly_usage_reset_time"])
                     let resetStr = reset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
                     windows.append(QuotaWindow(
                         label: String(localized: "本周"),
                         usedPercent: usedPct,
                         remainingText: "\(remPct)%",
-                        detailText: String(localized: "已用 \(Int(usedPct.rounded()))%\(resetStr)"),
+                        detailText: String(localized: "已用 \(safeInt(usedPct))%\(resetStr)"),
                         resetDate: reset
                     ))
                 }
@@ -417,14 +418,14 @@ public final class QuotaAPIClient: Sendable {
                 }
                 if let leftRate {
                     let usedPct = min(100, max(0, (1.0 - leftRate) * 100.0))
-                    let remPct = max(0, 100 - Int(usedPct.rounded()))
+                    let remPct = max(0, 100 - safeInt(usedPct))
                     let reset = dateFromTimestamp(creditObj["subscription_credit_reset_time"])
                     let resetStr = reset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
                     windows.append(QuotaWindow(
                         label: String(localized: "本月"),
                         usedPercent: usedPct,
                         remainingText: "\(remPct)%",
-                        detailText: String(localized: "已用 \(Int(usedPct.rounded()))%\(resetStr)"),
+                        detailText: String(localized: "已用 \(safeInt(usedPct))%\(resetStr)"),
                         resetDate: reset
                     ))
                 }
@@ -478,10 +479,15 @@ public final class QuotaAPIClient: Sendable {
         let remaining = doubleValue(dataObj["remaining_credits"])
             ?? doubleValue(dataObj["remaining_quota"])
             ?? doubleValue(dataObj["remaining"])
-        let used = doubleValue(dataObj["used_credits"])
+        let used: Double? = doubleValue(dataObj["used_credits"])
             ?? doubleValue(dataObj["used_quota"])
             ?? doubleValue(dataObj["used"])
-            ?? (total != nil && remaining != nil ? max(0, total! - remaining!) : nil)
+            ?? {
+                if let total, let remaining {
+                    return max(0, total - remaining)
+                }
+                return nil
+            }()
 
         var usedPct: Double?
         if let rawPct = doubleValue(dataObj["used_percentage"]) ?? doubleValue(dataObj["percentage"]) {
@@ -496,14 +502,14 @@ public final class QuotaAPIClient: Sendable {
         if let remaining {
             remText = String(format: "%.0f", remaining)
         } else if let usedPct {
-            remText = "\(max(0, 100 - Int(usedPct.rounded())))%"
+            remText = "\(max(0, 100 - safeInt(usedPct)))%"
         } else {
             remText = String(localized: "正常")
         }
 
         let detail: String? = {
             var parts: [String] = []
-            if let usedPct { parts.append(String(localized: "已用 \(Int(usedPct.rounded()))%")) }
+            if let usedPct { parts.append(String(localized: "已用 \(safeInt(usedPct))%")) }
             if let expireDate { parts.append(String(localized: "\(formatCountdown(expireDate))到期")) }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }()
@@ -547,7 +553,7 @@ public final class QuotaAPIClient: Sendable {
                 let resetMs = doubleValue(w["resets_at_ms"]) ?? doubleValue(w["reset_at_ms"])
                 let reset = (resetMs ?? 0) > 0 ? Date(timeIntervalSince1970: resetMs! / 1000) : nil
                 let resetStr = reset.map { String(localized: " · \(formatCountdown($0))重置") } ?? ""
-                let pctInt = Int((usedPct ?? 0).rounded())
+                let pctInt = safeInt(usedPct ?? 0)
                 let remPct = max(0, 100 - pctInt)
                 windows.append(QuotaWindow(
                     label: normalizeWindowLabel(rawLabel),
@@ -567,7 +573,7 @@ public final class QuotaAPIClient: Sendable {
             if total > 0 {
                 usedPct = min(100, max(0, (1 - remaining / total) * 100))
             }
-            let remPct = usedPct.map { max(0, 100 - Int($0.rounded())) }
+            let remPct = usedPct.map { max(0, 100 - safeInt($0)) }
             // 重置时间取最早的桶
             let resetMs = buckets.compactMap { doubleValue($0["resets_at_ms"]) }.filter { $0 > 0 }.min()
             let reset = resetMs.map { Date(timeIntervalSince1970: $0 / 1000) }
@@ -798,7 +804,7 @@ public final class QuotaAPIClient: Sendable {
         let resetDate = dateFromTimestamp(obj["resetsAt"] ?? obj["resetAt"] ?? obj["reset_at"] ?? obj["nextResetTime"] ?? obj["resets_at"] ?? obj["next_reset_time"])
         let remText: String
         if let pct {
-            let rem = min(100, max(0, 100 - Int(pct.rounded())))
+            let rem = min(100, max(0, 100 - safeInt(pct)))
             remText = "\(rem)%"
         } else if let remaining {
             remText = String(format: "%.2f", remaining)
@@ -808,7 +814,7 @@ public final class QuotaAPIClient: Sendable {
 
         var details: [String] = []
         if let pct {
-            details.append(String(localized: "已用 \(Int(pct.rounded()))%"))
+            details.append(String(localized: "已用 \(safeInt(pct))%"))
         }
         if let resetDate {
             details.append(String(localized: "\(formatCountdown(resetDate))重置"))
@@ -868,16 +874,45 @@ public final class QuotaAPIClient: Sendable {
         return nil
     }
 
+    private func encodePathSegment(_ raw: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
+    private func isAllowedEndpointURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+            return false
+        }
+        if url.user != nil || url.password != nil {
+            return false
+        }
+        if scheme == "https" {
+            return true
+        }
+        return scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1")
+    }
+
+    private func safeInt(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let rounded = value.rounded()
+        if rounded >= Double(Int.max) { return Int.max }
+        if rounded <= Double(Int.min) { return Int.min }
+        return Int(rounded)
+    }
+
     private func doubleValue(_ any: Any?) -> Double? {
-        if let d = any as? Double { return d }
+        if let d = any as? Double { return d.isFinite ? d : nil }
         if let i = any as? Int { return Double(i) }
-        if let s = any as? String { return Double(s) }
+        if let s = any as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite {
+            return d
+        }
         return nil
     }
 
     private func intValue(_ any: Any?) -> Int? {
         if let i = any as? Int { return i }
-        if let d = any as? Double { return Int(d) }
+        if let d = any as? Double, d.isFinite { return safeInt(d) }
         if let s = any as? String { return Int(s) }
         return nil
     }
@@ -910,7 +945,7 @@ public final class QuotaAPIClient: Sendable {
     }
 
     private func formatCountdown(_ date: Date) -> String {
-        let diff = Int(date.timeIntervalSinceNow)
+        let diff = safeInt(date.timeIntervalSinceNow)
         if diff <= 0 { return String(localized: "即将") }
         let hours = diff / 3600
         let mins = (diff % 3600) / 60
@@ -982,7 +1017,7 @@ public final class QuotaAPIClient: Sendable {
 
             let (data, response) = try await session.data(for: creditsReq)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let rawSnippet = String(data: data.prefix(4096), encoding: .utf8)
+            let rawSnippet: String? = nil
 
             guard (200...299).contains(statusCode) else {
                 let errDetail = extractErrorMessage(from: data) ?? "HTTP \(statusCode)"
@@ -1092,7 +1127,7 @@ public final class QuotaAPIClient: Sendable {
             if let granted, granted > 0 {
                 let pct = min(100, max(0, ((granted - monthlyRem) / granted) * 100.0))
                 usedPct = pct
-                detailParts.append(String(localized: "已用 \(Int(pct.rounded()))%"))
+                detailParts.append(String(localized: "已用 \(safeInt(pct))%"))
                 detailParts.append(String(localized: "余 \(formatCreditAmount(monthlyRem))/\(formatCreditAmount(granted))"))
             } else {
                 detailParts.append(String(localized: "周期余 \(formatCreditAmount(monthlyRem)) cr"))
@@ -1104,7 +1139,7 @@ public final class QuotaAPIClient: Sendable {
 
             let remText: String
             if let usedPct {
-                remText = "\(max(0, 100 - Int(usedPct.rounded())))%"
+                remText = "\(max(0, 100 - safeInt(usedPct)))%"
             } else {
                 remText = "\(formatCreditAmount(monthlyRem)) cr"
             }
@@ -1154,7 +1189,7 @@ public final class QuotaAPIClient: Sendable {
         guard cap > 0 || used > 0 || exceeded else { return nil }
 
         let pct = cap > 0 ? min(100, max(0, (used / cap) * 100.0)) : (exceeded ? 100.0 : 0.0)
-        let remPct = max(0, 100 - Int(pct.rounded()))
+        let remPct = max(0, 100 - safeInt(pct))
 
         var details: [String] = []
         if cap > 0 {
@@ -1336,7 +1371,7 @@ public final class QuotaAPIClient: Sendable {
            let rawCount = doubleValue(model[countKey]) {
             let used = isChinaCountsUsed ? max(0, rawCount) : max(0, total - min(total, rawCount))
             usedPct = min(100, max(0, (used / total) * 100.0))
-            detailParts.append("\(Int(used.rounded()))/\(Int(total.rounded()))")
+            detailParts.append("\(safeInt(used))/\(safeInt(total))")
         } else if let remPct = percentValue(model[remainsPercentKey]) {
             usedPct = min(100, max(0, 100.0 - remPct))
         } else if let usedP = percentValue(model[usedPercentKey]) {
@@ -1350,9 +1385,9 @@ public final class QuotaAPIClient: Sendable {
             resetDate = Date().addingTimeInterval(remainsMs / 1000.0)
         }
 
-        let remPct = max(0, 100 - Int(usedPct.rounded()))
+        let remPct = max(0, 100 - safeInt(usedPct))
         if detailParts.isEmpty {
-            detailParts.append(String(localized: "已用 \(Int(usedPct.rounded()))%"))
+            detailParts.append(String(localized: "已用 \(safeInt(usedPct))%"))
         }
         if let resetDate {
             detailParts.append(String(localized: "\(formatCountdown(resetDate))重置"))
@@ -1382,13 +1417,18 @@ public final class QuotaAPIClient: Sendable {
         if let quotaObj = dataObj["quota"] as? [String: Any] {
             let total = doubleValue(quotaObj["total_credits"])
             let used = doubleValue(quotaObj["used_credits"])
-            let remaining = doubleValue(quotaObj["remaining_credits"])
-                ?? (total != nil && used != nil ? max(0, total! - used!) : nil)
+            let remaining: Double? = doubleValue(quotaObj["remaining_credits"])
+                ?? {
+                    if let total, let used {
+                        return max(0, total - used)
+                    }
+                    return nil
+                }()
 
             let usedPct = computePercent(used: used, remaining: remaining, total: total)
             let remText: String
             if let usedPct {
-                remText = "\(max(0, 100 - Int(usedPct.rounded())))%"
+                remText = "\(max(0, 100 - safeInt(usedPct)))%"
             } else if let remaining {
                 remText = "\(formatCompactNumber(remaining))"
             } else {
@@ -1485,7 +1525,9 @@ public final class QuotaAPIClient: Sendable {
         if let v = doubleValue(any) { return v }
         if let str = any as? String {
             let cleaned = str.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return Double(cleaned)
+            if let d = Double(cleaned), d.isFinite {
+                return d
+            }
         }
         return nil
     }

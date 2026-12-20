@@ -24,12 +24,22 @@ fn compile_smapp_bridge() {
     let obj_path = out_dir.join("smapp.o");
     let lib_path = out_dir.join("libsmapp.a");
 
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "arm64".into());
+    let clang_arch = match target_arch.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => other,
+    };
+    let clang_target = format!("{clang_arch}-apple-macos13.0");
+
     let status = Command::new("clang")
         .args([
             "-c",
             "-O",
             "-fobjc-arc",
             "-fmodules",
+            "-target",
+            &clang_target,
             "-mmacosx-version-min=13.0",
             "-o",
             obj_path.to_str().unwrap(),
@@ -63,12 +73,22 @@ fn compile_folder_icon_bridge() {
     let obj_path = out_dir.join("folder_icon.o");
     let lib_path = out_dir.join("libfolder_icon.a");
 
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "arm64".into());
+    let clang_arch = match target_arch.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => other,
+    };
+    let clang_target = format!("{clang_arch}-apple-macos13.0");
+
     let status = Command::new("clang")
         .args([
             "-c",
             "-O",
             "-fobjc-arc",
             "-fmodules",
+            "-target",
+            &clang_target,
             "-mmacosx-version-min=13.0",
             "-o",
             obj_path.to_str().unwrap(),
@@ -109,7 +129,7 @@ fn compile_macos_widget_bridge() {
         "x86_64" => "x86_64",
         other => other,
     };
-    let target_triple = format!("{swift_arch}-apple-macosx14.0");
+    let target_triple = format!("{swift_arch}-apple-macosx13.0");
 
     let status = Command::new("swiftc")
         .args([

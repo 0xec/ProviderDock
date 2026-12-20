@@ -20,11 +20,7 @@ struct RefreshQuotaIntent: AppIntent {
             .sorted { $0.sortOrder < $1.sortOrder }
         if !accounts.isEmpty {
             let fetched = await QuotaAPIClient.shared.fetchAll(accounts: accounts)
-            var current = SharedStore.shared.loadSnapshots()
-            for (k, v) in fetched {
-                current[k] = v
-            }
-            SharedStore.shared.saveSnapshots(current)
+            SharedStore.shared.mergeSnapshots(fetched)
         }
         return .result()
     }
@@ -115,7 +111,7 @@ struct QuotaTimelineProvider: TimelineProvider {
                 for (id, snap) in fetched {
                     snapshots[id] = snap
                 }
-                SharedStore.shared.saveSnapshots(snapshots)
+                SharedStore.shared.mergeSnapshots(fetched)
             }
 
             let afterFetchNow = Date()

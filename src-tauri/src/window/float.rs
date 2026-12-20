@@ -55,7 +55,7 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
     // reopen at the OS default location. Off-monitor saved points pin to
     // (0, 0) so the widget stays reachable.
     let saved_position = resolve_saved_position(app, state, "floatPosX", "floatPosY")
-        .map(|(x, y, on_screen)| if on_screen { (x, y) } else { (0.0, 0.0) });
+        .map(|(x, y, on_screen)| if on_screen { (x, y) } else { (40.0, 60.0) });
     let mut builder =
         WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
             .title("AI 额度总览")
@@ -94,9 +94,11 @@ pub fn set_float_widget_visible(app: &tauri::AppHandle, state: &AppState, value:
         }
         // Also sync widget visibility to show desktop companion
         sync_widget_visibility(state, true);
-    } else if let Some(w) = app.get_webview_window("float") {
-        let _ = w.hide();
-        // Also sync widget visibility to hide desktop companion
+    } else {
+        if let Some(w) = app.get_webview_window("float") {
+            let _ = w.hide();
+        }
+        // Always sync widget visibility even if the float window has not been created yet.
         sync_widget_visibility(state, false);
     }
 }

@@ -2,16 +2,16 @@
 
 pub(crate) fn open_path(path: &str) {
     #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
+    let spawned = std::process::Command::new("explorer").arg(path).spawn();
     #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
+    let spawned = std::process::Command::new("open").args(["--", path]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    let spawned = std::process::Command::new("xdg-open").args(["--", path]).spawn();
+
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 

@@ -74,7 +74,7 @@ fn save_geometry(win: &tauri::Window, x_key: &str, y_key: &str) {
     // `app.manage()` on macOS (tao activates windows during
     // applicationDidFinishLaunching). Managed state is absent then; skipping
     // the save is safe — setup() restores/creates windows right after.
-    let Some(state) = win.try_state::<state::AppInner>() else {
+    let Some(state) = win.try_state::<AppState>() else {
         return;
     };
     if let Ok(p) = win.outer_position() {
@@ -124,6 +124,22 @@ pub(super) fn resolve_saved_position(
     ) else {
         return None;
     };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let is_on_any_monitor = |x: f64, y: f64| {
+        monitors.iter().any(|m| {
+            let p = m.position().to_logical::<f64>(m.scale_factor());
+            let s = m.size().to_logical::<f64>(m.scale_factor());
+            x >= p.x && y >= p.y && x <= p.x + s.width - 1.0 && y <= p.y + s.height - 1.0
+        })
+    };
+
+    // First check raw saved coordinates directly against all connected displays
+    // so valid logical positions on secondary monitors to the right/below a
+    // Retina primary display are never misclassified as legacy physical pixels.
+    if is_on_any_monitor(raw_x, raw_y) {
+        return Some((raw_x, raw_y, true));
+    }
+
     let primary = app.primary_monitor().ok().flatten();
     let (pw, ph) = primary
         .as_ref()
@@ -139,16 +155,7 @@ pub(super) fn resolve_saved_position(
     } else {
         (raw_x, raw_y)
     };
-
-    let on_screen = app
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .any(|m| {
-            let p = m.position().to_logical::<f64>(m.scale_factor());
-            let s = m.size().to_logical::<f64>(m.scale_factor());
-            x >= p.x && y >= p.y && x <= p.x + s.width - 1.0 && y <= p.y + s.height - 1.0
-        });
+    let on_screen = is_on_any_monitor(x, y);
     Some((x, y, on_screen))
 }
 
@@ -156,7 +163,7 @@ pub(super) fn resolve_saved_position(
 /// default placement, which is always reachable.
 fn restore_geometry(app: &tauri::AppHandle, win: &tauri::WebviewWindow, x_key: &str, y_key: &str) {
     // Same pre-`manage()` window: nothing saved to restore from yet.
-    let Some(state) = win.try_state::<state::AppInner>() else {
+    let Some(state) = win.try_state::<AppState>() else {
         return;
     };
     let Some((x, y, on_screen)) = resolve_saved_position(app, state.inner(), x_key, y_key) else {

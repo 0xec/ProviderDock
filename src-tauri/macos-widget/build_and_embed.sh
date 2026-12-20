@@ -16,13 +16,20 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   exit 1
 fi
 
+SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+ARCH_ARGS=()
+if [ -n "${ARCHS:-}" ]; then
+  ARCH_ARGS+=("ARCHS=$ARCHS")
+fi
+
 echo "Building QuotaWidgetExtension..."
 xcodebuild \
   -quiet \
   -project "$SCRIPT_DIR/QuotaWidget.xcodeproj" \
   -target QuotaWidgetExtension \
   -configuration Release \
-  CODE_SIGN_IDENTITY="-" \
+  "${ARCH_ARGS[@]}" \
+  CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
   DEBUG_INFORMATION_FORMAT=dwarf \
@@ -39,10 +46,16 @@ if [ -d "$APP_BUNDLE" ]; then
   PLUGINS_DIR="$APP_BUNDLE/Contents/PlugIns"
   mkdir -p "$PLUGINS_DIR"
   rm -rf "$PLUGINS_DIR/QuotaWidgetExtension.appex"
-  cp -R "$APPEX_SRC" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
-  codesign --force --sign - --entitlements "$SCRIPT_DIR/QuotaWidgetExtension/QuotaWidgetExtension.entitlements" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
-  codesign --force --sign - "$APP_BUNDLE"
-  pluginkit -a "$PLUGINS_DIR/QuotaWidgetExtension.appex" || true
+  ditto "$APPEX_SRC" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  SIGN_FLAGS=()
+  if [ "$SIGN_IDENTITY" != "-" ]; then
+    SIGN_FLAGS+=(--options runtime --timestamp)
+  fi
+  codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" --entitlements "$SCRIPT_DIR/QuotaWidgetExtension/QuotaWidgetExtension.entitlements" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" --preserve-metadata=entitlements "$APP_BUNDLE"
+  if [ "${REGISTER_PLUGIN:-0}" = "1" ]; then
+    pluginkit -a "$PLUGINS_DIR/QuotaWidgetExtension.appex" || true
+  fi
   echo "Embedded QuotaWidgetExtension.appex into $APP_BUNDLE"
 else
   echo "Built $APPEX_SRC (app bundle not found at $APP_BUNDLE, skipping embed)"
