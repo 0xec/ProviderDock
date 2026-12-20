@@ -993,7 +993,7 @@ public final class QuotaAPIClient: Sendable {
             creditsURLString = custom
         }
 
-        guard let creditsURL = URL(string: creditsURLString) else {
+        guard let creditsURL = URL(string: creditsURLString), isAllowedEndpointURL(creditsURL) else {
             return errorSnapshot(account, String(localized: "无效的 URL: \(creditsURLString)"), nil)
         }
 
@@ -1063,7 +1063,7 @@ public final class QuotaAPIClient: Sendable {
     }
 
     private func fetchOptionalJSON(urlString: String, token: String, customHeadersJSON: String) async -> [String: Any]? {
-        guard let url = URL(string: urlString) else { return nil }
+        guard let url = URL(string: urlString), isAllowedEndpointURL(url) else { return nil }
         let req = makeCommandCodeRequest(url: url, token: token, customHeadersJSON: customHeadersJSON)
         guard let (data, response) = try? await session.data(for: req),
               let http = response as? HTTPURLResponse,

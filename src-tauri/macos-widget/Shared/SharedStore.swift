@@ -57,7 +57,7 @@ public final class SharedStore: @unchecked Sendable {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    public func mergeSnapshots(_ updates: [UUID: QuotaSnapshot]) {
+    public func mergeSnapshots(_ updates: [UUID: QuotaSnapshot], reloadTimelines: Bool = true) {
         guard !updates.isEmpty else { return }
         lock.lock()
         if let defaults {
@@ -76,7 +76,9 @@ public final class SharedStore: @unchecked Sendable {
             }
         }
         lock.unlock()
-        WidgetCenter.shared.reloadAllTimelines()
+        if reloadTimelines {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
 
     public func saveSnapshot(_ snapshot: QuotaSnapshot) {
@@ -102,7 +104,13 @@ public final class SharedStore: @unchecked Sendable {
 
     // MARK: - Encrypted Token Storage (Keychain Master Key + Shared App Group Vault)
 
-    private func loadKeychainKey() -> Data? {
+    private enum KeychainLookupResult {
+        case found(Data)
+        case notFound
+        case unavailable
+    }
+
+    private func loadKeychainKey() -> KeychainLookupResult {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -112,10 +120,13 @@ public final class SharedStore: @unchecked Sendable {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
-            return nil
+        if status == errSecItemNotFound {
+            return .notFound
         }
-        return data
+        guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
+            return .unavailable
+        }
+        return .found(data)
     }
 
     private func saveKeychainKey(_ keyData: Data) -> Bool {
@@ -140,9 +151,15 @@ public final class SharedStore: @unchecked Sendable {
         return false
     }
 
-    private func getOrCreateSymmetricKey() -> SymmetricKey? {
-        if let keyData = loadKeychainKey() {
+    private func getSymmetricKey(allowCreate: Bool) -> SymmetricKey? {
+        switch loadKeychainKey() {
+        case .found(let keyData):
             return SymmetricKey(data: keyData)
+        case .unavailable:
+            // Never regenerate or overwrite an existing Keychain key on transient errors.
+            return nil
+        case .notFound:
+            break
         }
         if let defaults,
            let b64 = defaults.string(forKey: masterKeyDefaultsKey),
@@ -152,6 +169,9 @@ public final class SharedStore: @unchecked Sendable {
                 defaults.removeObject(forKey: masterKeyDefaultsKey)
             }
             return SymmetricKey(data: keyData)
+        }
+        guard allowCreate else {
+            return nil
         }
         let key = SymmetricKey(size: .bits256)
         let keyData = key.withUnsafeBytes { Data($0) }
@@ -164,7 +184,7 @@ public final class SharedStore: @unchecked Sendable {
     private func loadTokenMap() -> [String: String] {
         guard let defaults,
               let sealedData = defaults.data(forKey: tokensDataKey),
-              let key = getOrCreateSymmetricKey() else {
+              let key = getSymmetricKey(allowCreate: false) else {
             return [:]
         }
         guard let box = try? AES.GCM.SealedBox(combined: sealedData),
@@ -177,7 +197,7 @@ public final class SharedStore: @unchecked Sendable {
 
     private func saveTokenMap(_ map: [String: String]) {
         guard let defaults,
-              let key = getOrCreateSymmetricKey(),
+              let key = getSymmetricKey(allowCreate: true),
               let plaintext = try? JSONEncoder().encode(map),
               let box = try? AES.GCM.seal(plaintext, using: key),
               let combined = box.combined else {

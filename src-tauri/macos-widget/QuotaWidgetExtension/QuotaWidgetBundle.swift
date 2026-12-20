@@ -111,7 +111,7 @@ struct QuotaTimelineProvider: TimelineProvider {
                 for (id, snap) in fetched {
                     snapshots[id] = snap
                 }
-                SharedStore.shared.mergeSnapshots(fetched)
+                SharedStore.shared.mergeSnapshots(fetched, reloadTimelines: false)
             }
 
             let afterFetchNow = Date()

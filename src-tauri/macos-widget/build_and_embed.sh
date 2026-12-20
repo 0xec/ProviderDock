@@ -28,7 +28,7 @@ xcodebuild \
   -project "$SCRIPT_DIR/QuotaWidget.xcodeproj" \
   -target QuotaWidgetExtension \
   -configuration Release \
-  "${ARCH_ARGS[@]}" \
+  ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} \
   CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
@@ -51,8 +51,8 @@ if [ -d "$APP_BUNDLE" ]; then
   if [ "$SIGN_IDENTITY" != "-" ]; then
     SIGN_FLAGS+=(--options runtime --timestamp)
   fi
-  codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" --entitlements "$SCRIPT_DIR/QuotaWidgetExtension/QuotaWidgetExtension.entitlements" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
-  codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" --preserve-metadata=entitlements "$APP_BUNDLE"
+  codesign --force --sign "$SIGN_IDENTITY" ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --entitlements "$SCRIPT_DIR/QuotaWidgetExtension/QuotaWidgetExtension.entitlements" "$PLUGINS_DIR/QuotaWidgetExtension.appex"
+  codesign --force --sign "$SIGN_IDENTITY" ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --preserve-metadata=entitlements "$APP_BUNDLE"
   if [ "${REGISTER_PLUGIN:-0}" = "1" ]; then
     pluginkit -a "$PLUGINS_DIR/QuotaWidgetExtension.appex" || true
   fi

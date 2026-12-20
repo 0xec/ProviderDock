@@ -6,7 +6,7 @@ pub(crate) fn open_path(path: &str) {
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").args(["--", path]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").args(["--", path]).spawn();
+    let spawned = std::process::Command::new("xdg-open").arg(path).spawn();
 
     if let Ok(mut child) = spawned {
         std::thread::spawn(move || {

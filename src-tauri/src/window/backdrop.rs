@@ -89,10 +89,12 @@ mod float_backdrop {
     /// class instead of by tag.
     fn remove_backdrop_layers(content: &NSView) {
         let subviews: &NSArray<NSView> = &content.subviews();
-        for view in subviews.iter() {
-            if is_vibrancy_view(&view) {
-                view.removeFromSuperview();
-            }
+        let to_remove: Vec<objc2::rc::Retained<NSView>> = subviews
+            .iter()
+            .filter(|view| is_vibrancy_view(view))
+            .collect();
+        for view in to_remove {
+            view.removeFromSuperview();
         }
     }
 
@@ -125,9 +127,12 @@ mod float_backdrop {
             // material never fades with window focus. The web layer paints a
             // translucent tint on top carrying the user's opacity.
             ns_win.setOpaque(false);
+            ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
             let alpha = window_alpha(opacity);
             if (alpha - 1.0).abs() > f64::EPSILON {
                 ns_win.setAlphaValue(alpha);
+            } else {
+                ns_win.setAlphaValue(1.0);
             }
             let eff = NSVisualEffectView::initWithFrame(
                 mtm.alloc::<NSVisualEffectView>(),

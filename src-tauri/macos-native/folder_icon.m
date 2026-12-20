@@ -103,11 +103,16 @@ int pd_set_badged_folder_icon(
             return -2;
         }
         NSData *pngData = [NSData dataWithBytes:icon_png_bytes length:icon_png_len];
-        if (![NSThread isMainThread] && NSApp != nil && [NSApp isRunning]) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                (void)pd_set_badged_folder_icon_on_main(folderPath, pngData);
-            });
-            return 0;
+        if (![NSThread isMainThread]) {
+            if (NSApp != nil && [NSApp isRunning]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    (void)pd_set_badged_folder_icon_on_main(folderPath, pngData);
+                });
+                return 0;
+            }
+            if (NSApp != nil) {
+                return -9;
+            }
         }
         return pd_set_badged_folder_icon_on_main(folderPath, pngData);
     }

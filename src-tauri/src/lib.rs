@@ -116,6 +116,11 @@ pub fn run() {
                     api.prevent_close();
                     window::save_float_position(window);
                     let _ = window.hide();
+                    if let Some(state) = window.try_state::<state::AppState>() {
+                        settings::set_setting(state.inner(), "floatVisible", "false");
+                        let _ = tauri::Emitter::emit(window.app_handle(), "float-widget-changed", false);
+                        widget_sync::sync_widget_state(state.inner());
+                    }
                 }
                 if let tauri::WindowEvent::Focused(false) = event {
                     window::save_float_position(window);

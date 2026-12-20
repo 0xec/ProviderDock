@@ -79,10 +79,15 @@ fn save_geometry(win: &tauri::Window, x_key: &str, y_key: &str) {
     };
     if let Ok(p) = win.outer_position() {
         let scale = win.scale_factor().unwrap_or(1.0);
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
         let lx = p.x as f64 / scale;
         let ly = p.y as f64 / scale;
-        set_setting(state.inner(), x_key, &format!("{:.1}", lx));
-        set_setting(state.inner(), y_key, &format!("{:.1}", ly));
+        if lx.is_finite() && ly.is_finite() {
+            set_setting(state.inner(), x_key, &format!("{:.1}", lx));
+            set_setting(state.inner(), y_key, &format!("{:.1}", ly));
+        }
     }
 }
 
@@ -98,11 +103,15 @@ pub fn save_float_position_after_move(win: &tauri::Window, position: tauri::Phys
         return;
     };
     let scale = win.scale_factor().unwrap_or(1.0);
-    queue_float_position(
-        state.inner().clone(),
-        position.x as f64 / scale,
-        position.y as f64 / scale,
-    );
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let lx = position.x as f64 / scale;
+    let ly = position.y as f64 / scale;
+    if !lx.is_finite() || !ly.is_finite() {
+        return;
+    }
+    queue_float_position(state.inner().clone(), lx, ly);
 }
 
 pub fn save_main_position(win: &tauri::Window) {
@@ -124,6 +133,9 @@ pub(super) fn resolve_saved_position(
     ) else {
         return None;
     };
+    if !raw_x.is_finite() || !raw_y.is_finite() {
+        return None;
+    }
     let monitors = app.available_monitors().unwrap_or_default();
     let is_on_any_monitor = |x: f64, y: f64| {
         monitors.iter().any(|m| {
