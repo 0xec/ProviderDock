@@ -394,6 +394,108 @@ pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String,
     Ok(format!("✓ 已从 /models 获取 {} 个模型", count))
 }
 
+/// 用对话框里尚未保存的填写内容探测上游连通性。
+/// 编辑已有订阅且 Token 留空时，沿用已保存的密钥（切换平台后必须重新填写）。
+#[allow(clippy::too_many_arguments)]
+pub async fn test_subscription_connection(
+    app: &AppState,
+    sub_id: &str,
+    provider_id: &str,
+    endpoint: &str,
+    api_key: &str,
+    quota_mode_str: &str,
+    protocol_str: &str,
+) -> super::remote_models::ConnectionTestResult {
+    match draft_subscription_for_probe(
+        app,
+        sub_id,
+        provider_id,
+        endpoint,
+        api_key,
+        quota_mode_str,
+        protocol_str,
+    ) {
+        Ok(sub) => super::remote_models::probe_remote_connection(&sub).await,
+        Err(message) => super::remote_models::ConnectionTestResult {
+            ok: false,
+            message,
+            latency_ms: 0,
+            http_status: None,
+        },
+    }
+}
+
+fn draft_subscription_for_probe(
+    app: &AppState,
+    sub_id: &str,
+    provider_id: &str,
+    endpoint: &str,
+    api_key: &str,
+    quota_mode_str: &str,
+    protocol_str: &str,
+) -> Result<SubscriptionAccount, String> {
+    let prov = app.provider_for(provider_id);
+    if prov.is_none() && provider_id != "custom" {
+        return Err(format!("未知的 Provider: {}", provider_id));
+    }
+    validate_http_endpoint(endpoint, "Endpoint")?;
+    let prov_desc = prov.as_ref().map(|p| p.descriptor());
+    let mut resolved_mode = QuotaMode::from_str(quota_mode_str);
+    if quota_mode_str != "window" && quota_mode_str != "balance" && quota_mode_str != "none" {
+        resolved_mode = prov_desc
+            .as_ref()
+            .map(|d| QuotaMode::from_str(&d.quota_mode))
+            .unwrap_or(QuotaMode::Balance);
+    }
+    let protocol_trimmed = protocol_str.trim();
+    let protocol = if protocol_trimmed == "__default__" {
+        resolve_protocol_label("", prov.as_deref())
+    } else {
+        resolve_protocol_label(protocol_trimmed, prov.as_deref())
+    };
+
+    let existing = if sub_id.trim().is_empty() {
+        None
+    } else {
+        app.find_sub(sub_id)
+    };
+    let provider_changed = existing
+        .as_ref()
+        .is_some_and(|s| s.provider_id != provider_id);
+    let resolved_key = if !api_key.trim().is_empty() {
+        api_key.trim().to_string()
+    } else if let Some(saved) = existing.as_ref() {
+        if provider_changed {
+            String::new()
+        } else {
+            saved.api_key.clone()
+        }
+    } else {
+        String::new()
+    };
+
+    let trimmed_ep = endpoint.trim();
+    let resolved_endpoint = if let Some(p) = prov.as_ref() {
+        if trimmed_ep.is_empty() {
+            p.default_endpoint_for_mode(resolved_mode)
+        } else {
+            trimmed_ep.to_string()
+        }
+    } else {
+        trimmed_ep.to_string()
+    };
+
+    Ok(SubscriptionAccount {
+        id: sub_id.to_string(),
+        provider_id: provider_id.to_string(),
+        protocol,
+        endpoint: resolved_endpoint,
+        api_key: resolved_key,
+        quota_mode: resolved_mode,
+        ..Default::default()
+    })
+}
+
 pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
     if let Err(err) = app.models_dev.ensure_fresh().await {
         if app.models_dev.cached_count() == 0 {

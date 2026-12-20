@@ -257,6 +257,13 @@ export type McpTestResult = {
   latencyMs: number;
 };
 
+export type ConnectionTestResult = {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  httpStatus?: number | null;
+};
+
 export type CloudSyncProvider = "s3" | "icloud";
 
 export type CloudSyncS3Input = {
@@ -418,6 +425,22 @@ export const api = {
       "fetch_remote_models_for_sub",
       { subId }
     ),
+  testSubscriptionConnection: (p: {
+    subId: string;
+    providerId: string;
+    endpoint: string;
+    apiKey: string;
+    quotaMode: string;
+    protocol: string;
+  }) =>
+    invoke<ConnectionTestResult>("test_subscription_connection", {
+      subId: p.subId,
+      providerId: p.providerId,
+      endpoint: p.endpoint,
+      apiKey: p.apiKey,
+      quotaMode: p.quotaMode,
+      protocol: p.protocol,
+    }),
   enrichModel: (subId: string, modelId: string) =>
     invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
   refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),

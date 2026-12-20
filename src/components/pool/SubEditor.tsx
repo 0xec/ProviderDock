@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Flex, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Typography } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Typography } from "antd";
 import { useSnapshot, useToast } from "../../store";
 import { api, type Subscription } from "../../api";
 import { MacFormRow, useMacSurface } from "./surface";
@@ -24,10 +24,17 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
   const { groupStyle } = useMacSurface();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const testSeqRef = useRef(0);
   const subIdKey = sub?.id ?? "";
 
   useEffect(() => {
+    testSeqRef.current += 1;
     if (!open) return;
+    setSaving(false);
+    setTesting(false);
+    setTestResult(null);
     if (sub) {
       const prov = providers.find((p) => p.id === sub.providerId);
       const provDefaultProto = prov?.protocols;
@@ -66,7 +73,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
     prov?.endpointsByMode?.[selectedQuotaMode as "window" | "balance" | "none"] || prov?.endpoint;
 
   const submit = async () => {
-    if (saving) return;
+    if (saving || testing) return;
     setSaving(true);
     try {
       const v = await form.validateFields();
@@ -97,19 +104,68 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
     }
   };
 
+  const testConnection = async () => {
+    if (testing || saving) return;
+    const seq = ++testSeqRef.current;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const v = await form.validateFields(["providerId"]);
+      const values = { ...form.getFieldsValue(), ...v };
+      const res = await api.testSubscriptionConnection({
+        subId: sub?.id ?? "",
+        providerId: values.providerId,
+        endpoint: values.endpoint ?? "",
+        apiKey: values.apiKey ?? "",
+        quotaMode: values.quotaMode ?? "balance",
+        protocol: values.protocol ?? "__default__",
+      });
+      if (seq !== testSeqRef.current) return;
+      setTestResult({ ok: res.ok, message: res.message });
+    } catch (e: any) {
+      if (seq !== testSeqRef.current) return;
+      if (e?.errorFields) return;
+      setTestResult({
+        ok: false,
+        message: `测试失败: ${String(e?.message ?? e)}`,
+      });
+    } finally {
+      if (seq === testSeqRef.current) {
+        setTesting(false);
+      }
+    }
+  };
+
   return (
     <Modal
       open={open}
       title={sub ? "编辑订阅" : "添加模型 Plan Token"}
       onCancel={onClose}
-      onOk={submit}
-      confirmLoading={saving}
-      okText="保存"
-      cancelText="取消"
       width={520}
       centered
+      footer={
+        <Flex justify="space-between" align="center">
+          <Button onClick={() => void testConnection()} loading={testing} disabled={saving}>
+            测试
+          </Button>
+          <Flex gap={8}>
+            <Button onClick={onClose} disabled={saving || testing}>
+              取消
+            </Button>
+            <Button type="primary" onClick={() => void submit()} loading={saving} disabled={testing}>
+              保存
+            </Button>
+          </Flex>
+        </Flex>
+      }
     >
-      <Form form={form} style={{ marginTop: 12 }}>
+      <Form
+        form={form}
+        style={{ marginTop: 12 }}
+        onValuesChange={() => {
+          if (testResult) setTestResult(null);
+        }}
+      >
         <Flex vertical gap={12}>
           <div style={{ ...groupStyle, overflow: "hidden" }}>
             <MacFormRow label="模型 / 平台">
@@ -240,6 +296,15 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
               </Flex>
             </MacFormRow>
           </div>
+
+          {testResult && (
+            <Alert
+              type={testResult.ok ? "success" : "error"}
+              showIcon
+              message={testResult.ok ? "测试通过" : "测试未通过"}
+              description={testResult.message}
+            />
+          )}
         </Flex>
       </Form>
     </Modal>

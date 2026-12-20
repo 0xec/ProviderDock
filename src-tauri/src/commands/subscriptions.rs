@@ -130,6 +130,29 @@ pub(crate) async fn fetch_remote_models_for_sub(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn test_subscription_connection(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    provider_id: String,
+    endpoint: String,
+    api_key: String,
+    quota_mode: String,
+    protocol: String,
+) -> Result<ops::remote_models::ConnectionTestResult, String> {
+    Ok(ops::subscriptions::test_subscription_connection(
+        &app.inner().clone(),
+        &sub_id,
+        &provider_id,
+        &endpoint,
+        &api_key,
+        &quota_mode,
+        &protocol,
+    )
+    .await)
+}
+
+#[tauri::command]
 pub(crate) async fn enrich_model_from_models_dev(
     app: tauri::State<'_, App>,
     sub_id: String,

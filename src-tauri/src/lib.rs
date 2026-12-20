@@ -238,6 +238,7 @@ pub fn run() {
             commands::subscriptions::add_models_to_sub,
             commands::subscriptions::remove_models_from_sub,
             commands::subscriptions::fetch_remote_models_for_sub,
+            commands::subscriptions::test_subscription_connection,
             commands::subscriptions::enrich_model_from_models_dev,
             commands::subscriptions::refresh_models_dev_catalog,
             commands::mcp::save_mcp_server,

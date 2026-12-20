@@ -3,12 +3,29 @@
 
 use crate::model::{ModelSpec, SubscriptionAccount, WireProtocol};
 use crate::providers;
+use serde::Serialize;
 use serde_json::Value;
 
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_REMOTE_MODELS_BYTES: usize = 10 * 1024 * 1024;
+
+/// 订阅连通性探测结果：用于添加/编辑对话框在保存前校验 Token 与 Base URL。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+    pub http_status: Option<u16>,
+}
+
+struct ModelsHttpResponse {
+    status: reqwest::StatusCode,
+    body: String,
+    latency_ms: u64,
+}
 
 fn shared_models_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -55,21 +72,33 @@ async fn read_body_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Res
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelSpec>, String> {
+fn resolve_models_base(sub: &SubscriptionAccount) -> Result<(WireProtocol, String), String> {
     let proto = crate::agents::protocol_for_sub(Some(sub));
     let base = providers::registry()
         .get(&sub.provider_id)
         .map(|p| p.resolve_endpoint(sub, proto))
         .unwrap_or_else(|| sub.endpoint.trim().trim_end_matches('/').to_string());
     if base.is_empty() {
-        return Err("请先配置 Endpoint".into());
+        return Err("请先配置 API Base URL".into());
     }
+    Ok((proto, base))
+}
+
+fn describe_transport_error(err: reqwest::Error) -> String {
+    let err = err.without_url();
+    if err.is_timeout() {
+        "无法到达服务器：连接超时".into()
+    } else {
+        format!("无法到达服务器：{}", err)
+    }
+}
+
+async fn send_models_request(sub: &SubscriptionAccount) -> Result<ModelsHttpResponse, String> {
+    let (proto, base) = resolve_models_base(sub)?;
     let url = build_models_url(&base, proto)?;
     let client = shared_models_client();
     let stripped_key = providers::strip_bearer(&sub.api_key);
-    let mut req = client
-        .get(&url)
-        .header("Accept", "application/json");
+    let mut req = client.get(&url).header("Accept", "application/json");
     if proto == WireProtocol::Anthropic {
         if !stripped_key.is_empty() {
             req = req.header("x-api-key", stripped_key);
@@ -78,14 +107,118 @@ pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelS
     } else if !stripped_key.is_empty() {
         req = req.header("Authorization", format!("Bearer {stripped_key}"));
     }
-    let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+    let started = Instant::now();
+    let resp = req.send().await.map_err(describe_transport_error)?;
     let status = resp.status();
     let body = read_body_bounded(resp, MAX_REMOTE_MODELS_BYTES).await?;
-    if !status.is_success() {
-        let snippet: String = body.chars().take(160).collect();
-        return Err(format!("HTTP {}: {}", status.as_u16(), snippet));
+    Ok(ModelsHttpResponse {
+        status,
+        body,
+        latency_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+fn snippet(body: &str) -> String {
+    body.chars().take(160).collect()
+}
+
+fn json_model_count(body: &str) -> Option<usize> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    if let Some(arr) = root.get("data").and_then(|v| v.as_array()) {
+        return Some(arr.len());
     }
-    let root: Value = serde_json::from_str(&body).map_err(|_| "返回不是有效 JSON".to_string())?;
+    if let Some(arr) = root.as_array() {
+        return Some(arr.len());
+    }
+    None
+}
+
+/// 用当前填写的 Token 与 Base URL 探测上游 `/models`，不写入订阅、不消耗推理额度。
+pub async fn probe_remote_connection(sub: &SubscriptionAccount) -> ConnectionTestResult {
+    let token_missing = providers::strip_bearer(&sub.api_key).is_empty();
+    match send_models_request(sub).await {
+        Err(message) => ConnectionTestResult {
+            ok: false,
+            message,
+            latency_ms: 0,
+            http_status: None,
+        },
+        Ok(resp) => interpret_probe_response(resp, token_missing),
+    }
+}
+
+fn interpret_probe_response(resp: ModelsHttpResponse, token_missing: bool) -> ConnectionTestResult {
+    let status = resp.status.as_u16();
+    let latency = resp.latency_ms;
+    if resp.status.is_success() {
+        if serde_json::from_str::<Value>(&resp.body).is_err() {
+            return ConnectionTestResult {
+                ok: false,
+                message: format!(
+                    "已连接到服务器，但 /models 返回的不是 JSON（HTTP {}），请检查 API Base URL 与接口协议",
+                    status
+                ),
+                latency_ms: latency,
+                http_status: Some(status),
+            };
+        }
+        if token_missing {
+            return ConnectionTestResult {
+                ok: false,
+                message: format!(
+                    "服务器可达（HTTP {}，耗时 {} ms），但未填写 Token / Key，无法确认鉴权是否有效",
+                    status, latency
+                ),
+                latency_ms: latency,
+                http_status: Some(status),
+            };
+        }
+        let extra = json_model_count(&resp.body)
+            .map(|n| format!("，返回 {} 个模型", n))
+            .unwrap_or_default();
+        return ConnectionTestResult {
+            ok: true,
+            message: format!(
+                "连接成功：服务器可达，Token 有效（HTTP {}，耗时 {} ms{}）",
+                status, latency, extra
+            ),
+            latency_ms: latency,
+            http_status: Some(status),
+        };
+    }
+
+    let message = match status {
+        401 | 403 if token_missing => {
+            format!("已连接到服务器，但未填写 Token / Key（HTTP {}）", status)
+        }
+        401 | 403 => format!("已连接到服务器，但 Token 无效或未授权（HTTP {}）", status),
+        404 | 405 => format!(
+            "已连接到服务器，但未找到可用的 /models 接口（HTTP {}），请检查 API Base URL 与接口协议",
+            status
+        ),
+        _ => {
+            let detail = snippet(&resp.body);
+            if detail.trim().is_empty() {
+                format!("已连接到服务器，但返回 HTTP {}", status)
+            } else {
+                format!("已连接到服务器，但返回 HTTP {}：{}", status, detail)
+            }
+        }
+    };
+    ConnectionTestResult {
+        ok: false,
+        message,
+        latency_ms: latency,
+        http_status: Some(status),
+    }
+}
+
+pub async fn fetch_remote_models(sub: &SubscriptionAccount) -> Result<Vec<ModelSpec>, String> {
+    let resp = send_models_request(sub).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}: {}", resp.status.as_u16(), snippet(&resp.body)));
+    }
+    let root: Value = serde_json::from_str(&resp.body).map_err(|_| "返回不是有效 JSON".to_string())?;
     let mut models = vec![];
     if let Some(arr) = root.get("data").and_then(|v| v.as_array()) {
         for item in arr {
@@ -388,5 +521,143 @@ mod tests {
                 non_chat
             );
         }
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        loop {
+            let n = stream.read(&mut tmp).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    async fn spawn_models_server(
+        expected_auth: &'static str,
+        status: u16,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            let authorized = req.lines().any(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower == format!("authorization: bearer {expected_auth}")
+                    || lower == format!("x-api-key: {expected_auth}")
+            });
+            let (code, payload) = if authorized {
+                (status, body)
+            } else {
+                (401, r#"{"error":"unauthorized"}"#)
+            };
+            let reason = if code == 200 { "OK" } else { "ERR" };
+            let resp = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    fn custom_sub(endpoint: &str, api_key: &str, protocol: &str) -> SubscriptionAccount {
+        SubscriptionAccount {
+            provider_id: "custom".into(),
+            endpoint: endpoint.into(),
+            api_key: api_key.into(),
+            protocol: protocol.into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_succeeds_when_token_and_models_endpoint_are_valid() {
+        let (endpoint, server) = spawn_models_server(
+            "good-token",
+            200,
+            r#"{"data":[{"id":"demo-model"}]}"#,
+        )
+        .await;
+        let result = probe_remote_connection(&custom_sub(&endpoint, "good-token", "OpenAI Chat")).await;
+        server.await.unwrap();
+        assert!(result.ok, "msg={}", result.message);
+        assert_eq!(result.http_status, Some(200));
+        assert!(result.message.contains("Token 有效"), "msg={}", result.message);
+        assert!(result.message.contains("1 个模型"), "msg={}", result.message);
+    }
+
+    #[tokio::test]
+    async fn probe_reports_invalid_token_when_server_returns_401() {
+        let (endpoint, server) =
+            spawn_models_server("good-token", 200, r#"{"data":[{"id":"demo-model"}]}"#).await;
+        let result = probe_remote_connection(&custom_sub(&endpoint, "bad-token", "OpenAI Chat")).await;
+        server.await.unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.http_status, Some(401));
+        assert!(
+            result.message.contains("Token 无效"),
+            "msg={}",
+            result.message
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_reports_unreachable_base_url() {
+        let result = probe_remote_connection(&custom_sub(
+            "http://127.0.0.1:1/v1",
+            "good-token",
+            "OpenAI Chat",
+        ))
+        .await;
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("无法到达服务器"),
+            "msg={}",
+            result.message
+        );
+        assert_eq!(result.http_status, None);
+    }
+
+    #[tokio::test]
+    async fn probe_sends_anthropic_auth_headers() {
+        let (endpoint, server) = spawn_models_server(
+            "anth-token",
+            200,
+            r#"{"data":[{"id":"claude-demo"}]}"#,
+        )
+        .await;
+        // Anthropic 解析会把 /v1 剥掉后再请求 /v1/models，因此这里给不带 /v1 的根地址。
+        let root = endpoint.trim_end_matches("/v1").to_string();
+        let result =
+            probe_remote_connection(&custom_sub(&root, "anth-token", "Anthropic")).await;
+        server.await.unwrap();
+        assert!(result.ok, "msg={}", result.message);
+    }
+
+    #[tokio::test]
+    async fn probe_requires_token_even_if_server_is_reachable() {
+        let (endpoint, server) =
+            spawn_models_server("", 200, r#"{"data":[{"id":"demo-model"}]}"#).await;
+        let result = probe_remote_connection(&custom_sub(&endpoint, "", "OpenAI Chat")).await;
+        server.await.unwrap();
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("未填写 Token"),
+            "msg={}",
+            result.message
+        );
     }
 }

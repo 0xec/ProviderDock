@@ -1069,3 +1069,92 @@ fn switching_provider_clears_stale_key_endpoint_and_quota_endpoint() {
     assert!(switched.last_quota_refresh_text.is_empty());
     assert!(!switched.protocol.to_lowercase().contains("openai chat"));
 }
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        let n = stream.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+#[tokio::test]
+async fn connection_test_reuses_stored_key_when_edit_form_leaves_token_blank() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_http_request(&mut sock).await;
+        let authorized = req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer stored-token");
+        let (code, payload) = if authorized {
+            (200, r#"{"data":[{"id":"demo-model"}]}"#)
+        } else {
+            (401, r#"{"error":"unauthorized"}"#)
+        };
+        let resp = format!(
+            "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    });
+
+    let sub = SubscriptionAccount {
+        id: "sub_probe".into(),
+        provider_id: "custom".into(),
+        name: "Probe".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://{addr}/v1"),
+        api_key: "stored-token".into(),
+        quota_mode: QuotaMode::None,
+        ..Default::default()
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![sub], vec![]);
+    let result = crate::ops::subscriptions::test_subscription_connection(
+        &app,
+        "sub_probe",
+        "custom",
+        &format!("http://{addr}/v1"),
+        "",
+        "none",
+        "openai-completions",
+    )
+    .await;
+    server.await.unwrap();
+    assert!(result.ok, "msg={}", result.message);
+    assert!(result.message.contains("Token 有效"), "msg={}", result.message);
+}
+
+#[tokio::test]
+async fn connection_test_rejects_invalid_endpoint_without_network() {
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    let result = crate::ops::subscriptions::test_subscription_connection(
+        &app,
+        "",
+        "custom",
+        "ftp://example.com/v1",
+        "sk-test",
+        "none",
+        "openai-completions",
+    )
+    .await;
+    assert!(!result.ok);
+    assert!(
+        result.message.contains("仅支持 http:// 或 https://"),
+        "msg={}",
+        result.message
+    );
+}
