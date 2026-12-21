@@ -19,12 +19,14 @@ import {
   Skill,
   SkillAgent,
   Subscription,
+  SubscriptionSignal,
   UpdateInfo,
   UsageLog,
 } from "./api";
 import { useToastState } from "./hooks/useToast";
 import { EMPTY_SETTINGS, useSnapshotState } from "./hooks/useSnapshot";
 import { useMcpTestsState, type McpTestState } from "./hooks/useMcpTests";
+import { useSubscriptionSignalsState } from "./hooks/useSubscriptionSignals";
 
 export type { McpTestState };
 
@@ -75,6 +77,8 @@ type McpCtxT = {
 
 const McpCtx = createContext<McpCtxT | null>(null);
 
+const SignalCtx = createContext<Record<string, SubscriptionSignal> | null>(null);
+
 type UpdateCtxT = {
   updateInfo: UpdateInfo | null;
   setUpdateInfo: Dispatch<SetStateAction<UpdateInfo | null>>;
@@ -95,6 +99,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     toast,
     mcpServers: snap.mcpServers,
   });
+  const subscriptionSignals = useSubscriptionSignalsState(snap.subscriptions.length);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   useEffect(() => {
@@ -154,7 +159,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       <SnapshotCtx.Provider value={snapVal}>
         <SelectionCtx.Provider value={selectionVal}>
           <McpCtx.Provider value={mcpVal}>
-            <UpdateCtx.Provider value={updateVal}>{children}</UpdateCtx.Provider>
+            <SignalCtx.Provider value={subscriptionSignals}>
+              <UpdateCtx.Provider value={updateVal}>{children}</UpdateCtx.Provider>
+            </SignalCtx.Provider>
           </McpCtx.Provider>
         </SelectionCtx.Provider>
       </SnapshotCtx.Provider>
@@ -183,6 +190,12 @@ export function useSelection(): SelectionCtxT {
 export function useMcpTests(): McpCtxT {
   const ctx = useContext(McpCtx);
   if (!ctx) throw new Error("useMcpTests must be used inside AppProvider");
+  return ctx;
+}
+
+export function useSubscriptionSignals(): Record<string, SubscriptionSignal> {
+  const ctx = useContext(SignalCtx);
+  if (!ctx) throw new Error("useSubscriptionSignals must be used inside AppProvider");
   return ctx;
 }
 

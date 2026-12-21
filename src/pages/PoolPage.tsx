@@ -9,7 +9,7 @@ import {
   Typography,
 } from "antd";
 import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined } from "@ant-design/icons";
-import { useSelection, useSnapshot, useToast } from "../store";
+import { useSelection, useSnapshot, useSubscriptionSignals, useToast } from "../store";
 import { successPill } from "../theme";
 import { BrandAvatar, CollapsibleSidebar } from "../components/ui";
 import { api, type ModelSpec, type Subscription } from "../api";
@@ -18,12 +18,14 @@ import { QuotaSection, SubSummary } from "../components/pool/QuotaSection";
 import { SubEditor } from "../components/pool/SubEditor";
 import { AddModelModal } from "../components/pool/AddModelModal";
 import { ParamModal } from "../components/pool/ParamModal";
+import { SignalIcon } from "../components/pool/SignalIcon";
 
 const { Text } = Typography;
 
 export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { subscriptions, agents, run, reload } = useSnapshot();
   const { selectedSubId, setSelectedSubId } = useSelection();
+  const signals = useSubscriptionSignals();
   const toast = useToast();
   const { dark, token, borderColor, groupStyle, pillBg, sidebarBg } = useMacSurface();
   const [editorOpen, setEditorOpen] = useState(false);
@@ -182,17 +184,21 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                         size={26}
                       />
                       <Flex vertical style={{ minWidth: 0, flex: 1 }}>
-                        <Text
-                          strong
-                          ellipsis
-                          style={{
-                            fontSize: 13,
-                            lineHeight: "18px",
-                            color: selected ? "#FFFFFF" : undefined,
-                          }}
-                        >
-                          {s.name}
-                        </Text>
+                        <Flex align="center" gap={6} style={{ minWidth: 0 }}>
+                          <Text
+                            strong
+                            ellipsis
+                            style={{
+                              fontSize: 13,
+                              lineHeight: "18px",
+                              color: selected ? "#FFFFFF" : undefined,
+                              minWidth: 0,
+                            }}
+                          >
+                            {s.name}
+                          </Text>
+                          <SignalIcon signal={signals[s.id]} selected={selected} dark={dark} />
+                        </Flex>
                         <div
                           style={{
                             fontSize: 11,
@@ -247,6 +253,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                     <Text strong style={{ fontSize: 16, lineHeight: "22px" }}>
                       {sub.name}
                     </Text>
+                    <SignalIcon signal={signals[sub.id]} dark={dark} />
                     <span
                       style={{
                         fontSize: 11,

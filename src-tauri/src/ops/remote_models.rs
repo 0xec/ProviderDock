@@ -39,6 +39,18 @@ fn shared_models_client() -> &'static reqwest::Client {
     })
 }
 
+fn shared_status_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(4))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 fn build_models_url(base: &str, proto: WireProtocol) -> Result<String, String> {
     crate::net_guard::validate_http_endpoint_url(base, "Endpoint")?;
     let mut parsed = reqwest::Url::parse(base).map_err(|e| format!("Endpoint URL 无效: {e}"))?;
@@ -94,9 +106,16 @@ fn describe_transport_error(err: reqwest::Error) -> String {
 }
 
 async fn send_models_request(sub: &SubscriptionAccount) -> Result<ModelsHttpResponse, String> {
+    send_models_request_with(sub, shared_models_client(), MAX_REMOTE_MODELS_BYTES).await
+}
+
+async fn send_models_request_with(
+    sub: &SubscriptionAccount,
+    client: &reqwest::Client,
+    max_bytes: usize,
+) -> Result<ModelsHttpResponse, String> {
     let (proto, base) = resolve_models_base(sub)?;
     let url = build_models_url(&base, proto)?;
-    let client = shared_models_client();
     let stripped_key = providers::strip_bearer(&sub.api_key);
     let mut req = client.get(&url).header("Accept", "application/json");
     if proto == WireProtocol::Anthropic {
@@ -110,7 +129,7 @@ async fn send_models_request(sub: &SubscriptionAccount) -> Result<ModelsHttpResp
     let started = Instant::now();
     let resp = req.send().await.map_err(describe_transport_error)?;
     let status = resp.status();
-    let body = read_body_bounded(resp, MAX_REMOTE_MODELS_BYTES).await?;
+    let body = read_body_bounded(resp, max_bytes).await?;
     Ok(ModelsHttpResponse {
         status,
         body,
@@ -135,8 +154,21 @@ fn json_model_count(body: &str) -> Option<usize> {
 
 /// 用当前填写的 Token 与 Base URL 探测上游 `/models`，不写入订阅、不消耗推理额度。
 pub async fn probe_remote_connection(sub: &SubscriptionAccount) -> ConnectionTestResult {
+    probe_with_client(sub, shared_models_client(), MAX_REMOTE_MODELS_BYTES).await
+}
+
+/// 订阅池信号图标用的轻量探测：超时更短，避免 5 秒刷新周期被慢请求拖住。
+pub async fn probe_remote_status(sub: &SubscriptionAccount) -> ConnectionTestResult {
+    probe_with_client(sub, shared_status_client(), 256 * 1024).await
+}
+
+async fn probe_with_client(
+    sub: &SubscriptionAccount,
+    client: &reqwest::Client,
+    max_bytes: usize,
+) -> ConnectionTestResult {
     let token_missing = providers::strip_bearer(&sub.api_key).is_empty();
-    match send_models_request(sub).await {
+    match send_models_request_with(sub, client, max_bytes).await {
         Err(message) => ConnectionTestResult {
             ok: false,
             message,
@@ -659,5 +691,15 @@ mod tests {
             "msg={}",
             result.message
         );
+    }
+
+    #[tokio::test]
+    async fn status_probe_succeeds_with_valid_token() {
+        let (endpoint, server) =
+            spawn_models_server("good-token", 200, r#"{"data":[{"id":"demo-model"}]}"#).await;
+        let result = probe_remote_status(&custom_sub(&endpoint, "good-token", "OpenAI Chat")).await;
+        server.await.unwrap();
+        assert!(result.ok, "msg={}", result.message);
+        assert_eq!(result.http_status, Some(200));
     }
 }

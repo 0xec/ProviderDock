@@ -264,6 +264,14 @@ export type ConnectionTestResult = {
   httpStatus?: number | null;
 };
 
+export type SubscriptionSignal = {
+  subId: string;
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  httpStatus?: number | null;
+};
+
 export type CloudSyncProvider = "s3" | "icloud";
 
 export type CloudSyncS3Input = {
@@ -441,6 +449,8 @@ export const api = {
       quotaMode: p.quotaMode,
       protocol: p.protocol,
     }),
+  probeSubscriptionSignals: () =>
+    invoke<SubscriptionSignal[]>("probe_subscription_signals"),
   enrichModel: (subId: string, modelId: string) =>
     invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
   refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),

@@ -1158,3 +1158,61 @@ async fn connection_test_rejects_invalid_endpoint_without_network() {
         result.message
     );
 }
+
+#[tokio::test]
+async fn probe_subscription_signals_reports_each_saved_subscription() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            let authorized = req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer stored-token");
+            let (code, payload) = if authorized {
+                (200, r#"{"data":[{"id":"demo-model"}]}"#)
+            } else {
+                (401, r#"{"error":"unauthorized"}"#)
+            };
+            let resp = format!(
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let ok_sub = SubscriptionAccount {
+        id: "sub_ok".into(),
+        provider_id: "custom".into(),
+        name: "OK".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://{addr}/v1"),
+        api_key: "stored-token".into(),
+        quota_mode: QuotaMode::None,
+        ..Default::default()
+    };
+    let bad_sub = SubscriptionAccount {
+        id: "sub_bad".into(),
+        provider_id: "custom".into(),
+        name: "Bad".into(),
+        protocol: "OpenAI Chat".into(),
+        endpoint: format!("http://{addr}/v1"),
+        api_key: "wrong-token".into(),
+        quota_mode: QuotaMode::None,
+        ..Default::default()
+    };
+    let app = crate::state::AppInner::new_in_memory(vec![ok_sub, bad_sub], vec![]);
+    let mut signals = crate::ops::subscriptions::probe_subscription_signals(&app).await;
+    server.await.unwrap();
+    signals.sort_by(|a, b| a.sub_id.cmp(&b.sub_id));
+    assert_eq!(signals.len(), 2);
+    assert_eq!(signals[0].sub_id, "sub_bad");
+    assert!(!signals[0].ok);
+    assert_eq!(signals[1].sub_id, "sub_ok");
+    assert!(signals[1].ok, "msg={}", signals[1].message);
+}

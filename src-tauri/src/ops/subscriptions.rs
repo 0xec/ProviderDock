@@ -394,6 +394,38 @@ pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String,
     Ok(format!("✓ 已从 /models 获取 {} 个模型", count))
 }
 
+/// 订阅池信号图标使用的单条探测结果。
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionSignal {
+    pub sub_id: String,
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+    pub http_status: Option<u16>,
+}
+
+/// 探测全部已保存订阅的服务器响应状态，供订阅池信号图标展示。
+pub async fn probe_subscription_signals(app: &AppState) -> Vec<SubscriptionSignal> {
+    use futures_util::stream::{self, StreamExt};
+
+    let subs = app.subs();
+    stream::iter(subs)
+        .map(|sub| async move {
+            let result = super::remote_models::probe_remote_status(&sub).await;
+            SubscriptionSignal {
+                sub_id: sub.id,
+                ok: result.ok,
+                message: result.message,
+                latency_ms: result.latency_ms,
+                http_status: result.http_status,
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await
+}
+
 /// 用对话框里尚未保存的填写内容探测上游连通性。
 /// 编辑已有订阅且 Token 留空时，沿用已保存的密钥（切换平台后必须重新填写）。
 #[allow(clippy::too_many_arguments)]

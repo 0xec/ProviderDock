@@ -35,8 +35,8 @@ mod util;
 mod widget_sync;
 mod window;
 
-use std::sync::atomic::Ordering;
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager};
 
 type App = state::AppState;
 
@@ -72,6 +72,31 @@ fn spawn_quota_refresh_loop(state: App) {
                 let _ = ops::quota::fetch_quota_for(&state, &sub).await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+}
+
+/// 主窗口打开且未最小化时，每 5 秒探测一次订阅服务器响应，供信号图标展示。
+fn spawn_signal_refresh_loop(app: tauri::AppHandle, state: App) {
+    tauri::async_runtime::spawn(async move {
+        let inflight = AtomicBool::new(false);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let visible = app
+                .get_webview_window("main")
+                .map(|win| {
+                    win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !visible {
+                continue;
+            }
+            if inflight.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            let signals = ops::subscriptions::probe_subscription_signals(&state).await;
+            inflight.store(false, Ordering::SeqCst);
+            let _ = app.emit("subscription-signals", &signals);
         }
     });
 }
@@ -195,6 +220,9 @@ pub fn run() {
             // Background quota refresh loop.
             spawn_quota_refresh_loop(state.clone());
 
+            // 订阅池信号图标：主窗口可见时每 5 秒刷新一次响应状态。
+            spawn_signal_refresh_loop(app.handle().clone(), state.clone());
+
             // Background cloud sync periodic pull & debounced auto upload loops.
             cloud_sync::spawn_background_loops(state.clone());
 
@@ -239,6 +267,7 @@ pub fn run() {
             commands::subscriptions::remove_models_from_sub,
             commands::subscriptions::fetch_remote_models_for_sub,
             commands::subscriptions::test_subscription_connection,
+            commands::subscriptions::probe_subscription_signals,
             commands::subscriptions::enrich_model_from_models_dev,
             commands::subscriptions::refresh_models_dev_catalog,
             commands::mcp::save_mcp_server,

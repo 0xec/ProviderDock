@@ -130,6 +130,13 @@ pub(crate) async fn fetch_remote_models_for_sub(
 }
 
 #[tauri::command]
+pub(crate) async fn probe_subscription_signals(
+    app: tauri::State<'_, App>,
+) -> Result<Vec<ops::subscriptions::SubscriptionSignal>, String> {
+    Ok(ops::subscriptions::probe_subscription_signals(&app.inner().clone()).await)
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn test_subscription_connection(
     app: tauri::State<'_, App>,
