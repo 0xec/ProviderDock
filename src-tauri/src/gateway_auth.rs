@@ -8,9 +8,20 @@ use rand::RngCore;
 use std::sync::Mutex;
 
 static GATEWAY_TOKEN_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+static ACTIVE_GATEWAY_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Update the active user-configured gateway API key (`None` or blank means unset).
+pub fn set_active_gateway_token(token: Option<String>) {
+    let normalized = token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    if let Ok(mut guard) = ACTIVE_GATEWAY_TOKEN.lock() {
+        *guard = normalized;
+    }
 }
 
 /// Load or atomically create `~/.providerdock/.gateway.token` (`0o600` on Unix).
@@ -73,6 +84,11 @@ pub fn agent_gateway_token() -> String {
     }
     #[cfg(not(test))]
     {
+        if let Ok(guard) = ACTIVE_GATEWAY_TOKEN.lock() {
+            if let Some(ref tok) = *guard {
+                return tok.clone();
+            }
+        }
         ensure_gateway_auth_token().0
     }
 }

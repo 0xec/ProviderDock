@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpStream;
 
-fn is_allowed_host_header(host: &str) -> bool {
+fn is_allowed_host_header(host: &str, allow_lan: bool) -> bool {
     let trimmed = host.trim().to_ascii_lowercase();
     let (host_only, port_part) = if trimmed.starts_with('[') {
         match trimmed.find(']') {
@@ -50,7 +50,30 @@ fn is_allowed_host_header(host: &str) -> bool {
             return false;
         }
     }
-    matches!(host_only, "127.0.0.1" | "localhost" | "[::1]")
+    if matches!(host_only, "127.0.0.1" | "localhost" | "[::1]") {
+        return true;
+    }
+    if !allow_lan {
+        return false;
+    }
+    if host_only.ends_with(".local") {
+        return true;
+    }
+    let ip_str = host_only
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_only);
+    if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                // Loopback (::1), unique local (fc00::/7), or link-local (fe80::/10).
+                v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
 }
 
 fn is_forbidden_simple_content_type(ct: &str) -> bool {
@@ -94,7 +117,12 @@ pub(crate) enum Preflight {
 /// bytes are read, so unauthenticated clients cannot make the gateway buffer
 /// large payloads.
 pub(crate) fn preflight(head: &HttpHead, app: &dyn GatewayHost) -> Preflight {
-    if !head.host.as_deref().is_some_and(is_allowed_host_header) {
+    let allow_lan = app.allow_lan();
+    if !head
+        .host
+        .as_deref()
+        .is_some_and(|h| is_allowed_host_header(h, allow_lan))
+    {
         return Preflight::Respond {
             status: 403,
             body: r#"{"error":"invalid Host header"}"#,
@@ -145,7 +173,12 @@ pub async fn handle_request(
 ) {
     // Host header is mandatory: rejecting its absence keeps HTTP/1.0 or
     // header-dropping clients from bypassing the DNS-rebinding check.
-    if !req.host.as_deref().is_some_and(is_allowed_host_header) {
+    let allow_lan = app.allow_lan();
+    if !req
+        .host
+        .as_deref()
+        .is_some_and(|h| is_allowed_host_header(h, allow_lan))
+    {
         write_simple(
             &mut socket,
             403,

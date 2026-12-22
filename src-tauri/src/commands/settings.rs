@@ -23,6 +23,11 @@ pub(crate) fn set_gateway_port(app: tauri::State<'_, App>, port: u16) -> String 
 }
 
 #[tauri::command]
+pub(crate) fn set_gateway_api_key(app: tauri::State<'_, App>, api_key: String) -> String {
+    ops::settings::set_gateway_api_key(&app.inner().clone(), &api_key)
+}
+
+#[tauri::command]
 pub(crate) fn gateway_toggle(app: tauri::State<'_, App>) -> String {
     ops::settings::gateway_toggle(&app.inner().clone())
 }

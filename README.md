@@ -55,8 +55,6 @@ ProviderDock 基于 Tauri 构建，所有数据保存在 `~/.providerdock` 目�
 
 OpenCode Zen、DeepSeek、阶跃星辰 StepFun、Command Code、Grok (xAI)、智谱 GLM、MiniMax、小米 MiMo、自定义 Provider。
 
-还可以把 Provider 插件 JSON 放入 `~/.providerdock/plugins/providers/` 来扩展自定义服务商。
-
 ### 工作原理
 
 ```
@@ -139,7 +137,6 @@ bun run dev
 | `.master.key` | 本机生成的 32 字节主密钥 |
 | `backups/` | 各 Agent 原配置备份 |
 | `skills/` | 中央 Skills 目录 |
-| `plugins/providers/` | 自定义 Provider 插件 |
 | `logs/app.log` | 运行日志 |
 | `models_dev_cache.json` | models.dev 模型参数缓存 |
 
@@ -224,8 +221,6 @@ ProviderDock is built with Tauri. All data is stored locally in `~/.providerdock
 
 OpenCode Zen, DeepSeek, StepFun, Command Code, Grok (xAI), Zhipu GLM, MiniMax, Xiaomi MiMo, and Custom Provider.
 
-You can also add your own providers by dropping provider plugin JSON files into `~/.providerdock/plugins/providers/`.
-
 ### How it works
 
 ```
@@ -308,7 +303,6 @@ Application data is stored locally under `~/.providerdock/`:
 | `.master.key` | A locally generated 32-byte master key |
 | `backups/` | Backups of each agent's original config |
 | `skills/` | Central skills directory |
-| `plugins/providers/` | Custom provider plugins |
 | `logs/app.log` | Application log |
 | `models_dev_cache.json` | Cached model metadata from models.dev |
 

@@ -1,7 +1,6 @@
 pub mod command;
 pub mod custom;
 pub mod deepseek;
-pub mod external;
 pub mod glm;
 pub mod grok;
 pub mod mimo;
@@ -291,7 +290,7 @@ pub struct ProviderRegistry {
 
 impl ProviderRegistry {
     fn init() -> Self {
-        let mut providers: Vec<Arc<dyn Provider>> = vec![
+        let providers: Vec<Arc<dyn Provider>> = vec![
             Arc::new(opencode::OpenCodeProvider),
             Arc::new(deepseek::DeepSeekProvider),
             Arc::new(stepfun::StepFunProvider),
@@ -302,12 +301,6 @@ impl ProviderRegistry {
             Arc::new(mimo::MimoProvider),
             Arc::new(custom::CustomProvider),
         ];
-
-        for ext in external::load_external_providers() {
-            if !providers.iter().any(|p| p.id() == ext.id()) {
-                providers.push(ext);
-            }
-        }
 
         Self { providers }
     }

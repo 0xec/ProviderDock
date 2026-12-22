@@ -3,7 +3,6 @@
 
 use super::config::{ensure_device_id, SYNCED_SETTING_KEYS};
 use super::payload::{export_local_payload_with_dirs, CloudSyncPayload};
-use super::plugins::apply_provider_plugins_tx;
 use super::skills_archive;
 use crate::model::AgentConfigPlan;
 use crate::state::AppState;
@@ -35,7 +34,6 @@ pub fn apply_remote_payload(
         app,
         payload,
         &crate::paths::central_skills_dir(),
-        &crate::paths::providers_plugin_dir(),
         &crate::paths::cloud_sync_rollback_path(),
         true,
     )
@@ -97,7 +95,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
     app: &AppState,
     payload: &CloudSyncPayload,
     central_skills_dir: &Path,
-    provider_plugins_dir: &Path,
     rollback_path: &Path,
     sync_external_configs: bool,
 ) -> Result<Vec<String>, String> {
@@ -115,8 +112,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
     let _guard = ApplyingRemoteGuard(&app.cloud_sync.applying_remote);
 
     let device_id = ensure_device_id(app);
-    let (local_snapshot, _) =
-        export_local_payload_with_dirs(app, &device_id, central_skills_dir, provider_plugins_dir)?;
+    let (local_snapshot, _) = export_local_payload_with_dirs(app, &device_id, central_skills_dir)?;
     write_rollback_backup(rollback_path, &local_snapshot)?;
 
     let old_port = crate::settings::gateway_port(app);
@@ -147,13 +143,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
         &payload.skills_archive_gzip_base64,
         &payload.skills,
     )?;
-    let plugins_tx = match apply_provider_plugins_tx(provider_plugins_dir, &payload.provider_plugins) {
-        Ok(tx) => tx,
-        Err(e) => {
-            skills_tx.rollback();
-            return Err(e);
-        }
-    };
 
     let db_res: Result<(), String> = (|| {
         let db = app.db.lock().map_err(|_| "内部数据库锁异常".to_string())?;
@@ -169,7 +158,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
     })();
 
     if let Err(e) = db_res {
-        plugins_tx.rollback();
         skills_tx.rollback();
         return Err(e);
     }
@@ -177,7 +165,6 @@ pub(crate) fn apply_remote_payload_with_dirs(
     let mut warnings = env_warnings;
     warnings.extend(mcp_env_warnings);
     warnings.extend(skills_tx.commit(&payload.skills, &expected_skill_ids, sync_external_configs));
-    plugins_tx.commit();
 
     app.reload_from_db();
 

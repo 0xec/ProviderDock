@@ -130,6 +130,18 @@ pub(crate) async fn fetch_remote_models_for_sub(
 }
 
 #[tauri::command]
+pub(crate) fn get_subscription_api_key(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+) -> Result<String, String> {
+    Ok(app
+        .inner()
+        .find_sub(&sub_id)
+        .map(|s| s.api_key)
+        .unwrap_or_default())
+}
+
+#[tauri::command]
 pub(crate) async fn probe_subscription_signals(
     app: tauri::State<'_, App>,
 ) -> Result<Vec<ops::subscriptions::SubscriptionSignal>, String> {

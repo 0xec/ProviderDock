@@ -2,7 +2,6 @@
 //! construction for the backup file.
 
 use super::config::SYNCED_SETTING_KEYS;
-use super::plugins::pack_provider_plugins;
 use super::skills_archive;
 use crate::model::{AgentConfigPlan, SubscriptionAccount};
 use crate::state::AppState;
@@ -52,8 +51,6 @@ pub struct CloudSyncPayload {
     pub settings: BTreeMap<String, String>,
     #[serde(default)]
     pub skills_archive_gzip_base64: String,
-    #[serde(default)]
-    pub provider_plugins: BTreeMap<String, String>,
 }
 
 fn normalize_agent_plan_for_sync(mut plan: AgentConfigPlan) -> AgentConfigPlan {
@@ -93,7 +90,6 @@ pub fn compute_payload_content_sha256(payload: &CloudSyncPayload) -> String {
         "skills": payload.skills,
         "settings": payload.settings,
         "skillsArchiveGzipBase64": payload.skills_archive_gzip_base64,
-        "providerPlugins": payload.provider_plugins,
     });
     let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
     let mut h = Sha256::new();
@@ -105,19 +101,13 @@ pub fn export_local_payload(
     app: &AppState,
     device_id: &str,
 ) -> Result<(CloudSyncPayload, String), String> {
-    export_local_payload_with_dirs(
-        app,
-        device_id,
-        &crate::paths::central_skills_dir(),
-        &crate::paths::providers_plugin_dir(),
-    )
+    export_local_payload_with_dirs(app, device_id, &crate::paths::central_skills_dir())
 }
 
 pub(crate) fn export_local_payload_with_dirs(
     app: &AppState,
     device_id: &str,
     central_skills_dir: &Path,
-    provider_plugins_dir: &Path,
 ) -> Result<(CloudSyncPayload, String), String> {
     let (subs_raw, plans_raw, mut mcp_servers, mut skills_raw, all_settings) = {
         let db = app.db.lock().map_err(|_| "内部数据库锁异常".to_string())?;
@@ -182,7 +172,6 @@ pub(crate) fn export_local_payload_with_dirs(
     }
 
     let skills_archive_gzip_base64 = skills_archive::pack_central_skills(central_skills_dir)?;
-    let provider_plugins = pack_provider_plugins(provider_plugins_dir)?;
 
     let payload = CloudSyncPayload {
         format_version: 1,
@@ -194,7 +183,6 @@ pub(crate) fn export_local_payload_with_dirs(
         skills,
         settings,
         skills_archive_gzip_base64,
-        provider_plugins,
     };
     let content_sha = compute_payload_content_sha256(&payload);
     Ok((payload, content_sha))

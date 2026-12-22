@@ -29,6 +29,13 @@ pub fn open_backup_directory() -> String {
     String::new()
 }
 
+pub fn open_skills_directory() -> String {
+    let dir = crate::paths::central_skills_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    open_path(&dir.to_string_lossy());
+    String::new()
+}
+
 #[cfg(target_os = "macos")]
 pub fn set_dock_icon_visible(app: &tauri::AppHandle, visible: bool) {
     let policy = if visible {

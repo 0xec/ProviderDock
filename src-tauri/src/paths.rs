@@ -63,10 +63,6 @@ pub fn central_skills_dir() -> PathBuf {
     app_dir().join("skills")
 }
 
-pub fn providers_plugin_dir() -> PathBuf {
-    app_dir().join("plugins").join("providers")
-}
-
 pub fn models_dev_cache_path() -> PathBuf {
     app_dir().join("models_dev_cache.json")
 }

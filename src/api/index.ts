@@ -200,7 +200,9 @@ export type Settings = {
   launchAtLogin: boolean;
   silentStart: boolean;
   gatewayAutoStart: boolean;
+  gatewayAllowLan: boolean;
   gatewayPort: number;
+  gatewayApiKey: string;
   settingsCategory: number;
   winWidgetMode: number;
   floatAlwaysOnTop?: string;
@@ -458,6 +460,8 @@ export const api = {
       quotaMode: p.quotaMode,
       protocol: p.protocol,
     }),
+  getSubscriptionApiKey: (subId: string) =>
+    invoke<string>("get_subscription_api_key", { subId }),
   probeSubscriptionSignals: () =>
     invoke<SubscriptionSignal[]>("probe_subscription_signals"),
   searchModelsDevCandidates: (subId: string, modelId: string) =>
@@ -531,6 +535,8 @@ export const api = {
     invoke<string>("set_setting", { key, value }),
   setGatewayPort: (port: number) =>
     invoke<string>("set_gateway_port", { port }),
+  setGatewayApiKey: (apiKey: string) =>
+    invoke<string>("set_gateway_api_key", { apiKey }),
   gatewayToggle: () => invoke<string>("gateway_toggle"),
   gatewayStart: () => invoke<string>("gateway_start"),
   gatewayStop: () => invoke<string>("gateway_stop"),
@@ -542,6 +548,7 @@ export const api = {
   setFloatingOpacity: (opacity: number) =>
     invoke<number>("set_floating_opacity", { opacity }),
   openBackupDir: () => invoke<string>("open_backup_directory"),
+  openSkillsDir: () => invoke<string>("open_skills_directory"),
 
   getCloudSyncState: () => invoke<CloudSyncState>("get_cloud_sync_state"),
   saveCloudSyncConfig: (input: CloudSyncConfigInput) =>

@@ -10,7 +10,6 @@ pub mod config;
 pub mod crypto;
 pub mod icloud;
 pub mod payload;
-pub mod plugins;
 pub mod s3;
 pub mod skills_archive;
 pub mod sync;

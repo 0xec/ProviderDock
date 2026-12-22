@@ -36,3 +36,8 @@ pub(crate) fn open_log_directory() -> String {
 pub(crate) fn open_backup_directory() -> String {
     window::open_backup_directory()
 }
+
+#[tauri::command]
+pub(crate) fn open_skills_directory() -> String {
+    window::open_skills_directory()
+}

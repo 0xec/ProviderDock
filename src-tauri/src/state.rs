@@ -101,9 +101,22 @@ impl AppInner {
             }
         }
 
+        let configured_api_key = {
+            let raw = db.get_setting("gatewayApiKey", "");
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        };
+        let configured_allow_lan = db.get_setting("gatewayAllowLan", "false") == "true";
         let db = Mutex::new(db);
         let models_dev = Arc::new(ModelsDev::new());
         let gateway = Gateway::new();
+        gateway.set_expected_auth_token(configured_api_key.clone());
+        gateway.set_allow_lan(configured_allow_lan);
+        crate::gateway_auth::set_active_gateway_token(configured_api_key);
         Arc::new(Self {
             db,
             gateway,
@@ -331,5 +344,9 @@ impl crate::gateway::GatewayHost for AppInner {
 
     fn expected_auth_token(&self) -> Option<String> {
         self.gateway.expected_auth_token()
+    }
+
+    fn allow_lan(&self) -> bool {
+        self.gateway.allow_lan()
     }
 }

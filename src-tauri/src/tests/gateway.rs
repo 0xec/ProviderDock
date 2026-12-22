@@ -2276,3 +2276,89 @@ async fn gateway_enforces_auth_origin_host_content_type_and_path_traversal() {
     .await;
     assert!(r_health.starts_with("HTTP/1.1 200"), "got: {r_health}");
 }
+
+#[tokio::test]
+async fn gateway_api_key_setting_toggles_auth_verification() {
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+
+    // Configure an API key -> missing token must return 401, matching token returns 200.
+    let msg_set = crate::ops::settings::set_gateway_api_key(&app, "  sk-pd-test-key  ");
+    assert!(msg_set.starts_with('✓'), "unexpected toast: {msg_set}");
+    assert_eq!(
+        crate::ops::settings::get_settings(&app)["gatewayApiKey"],
+        serde_json::json!("sk-pd-test-key")
+    );
+
+    let r_unauth = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_unauth.starts_with("HTTP/1.1 401"), "got: {r_unauth}");
+
+    let r_auth = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\nAuthorization: Bearer sk-pd-test-key\r\n\r\n",
+    )
+    .await;
+    assert!(r_auth.starts_with("HTTP/1.1 200"), "got: {r_auth}");
+
+    // Leave blank -> API key verification disabled.
+    let msg_clear = crate::ops::settings::set_gateway_api_key(&app, "   ");
+    assert!(msg_clear.starts_with('✓'), "unexpected toast: {msg_clear}");
+    assert_eq!(
+        crate::ops::settings::get_settings(&app)["gatewayApiKey"],
+        serde_json::json!("")
+    );
+
+    let r_open = send_to_gateway_pipeline(
+        app,
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 127.0.0.1:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_open.starts_with("HTTP/1.1 200"), "got: {r_open}");
+}
+
+#[tokio::test]
+async fn gateway_allow_lan_controls_bind_addr_and_private_host_headers() {
+    let app = crate::state::AppInner::new_in_memory(vec![], vec![]);
+    assert!(!app.gateway.allow_lan());
+    assert_eq!(app.gateway.bind_addr(), "127.0.0.1");
+
+    // Disabled by default: LAN Host header is rejected with 403.
+    let r_blocked = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 192.168.1.25:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_blocked.starts_with("HTTP/1.1 403"), "got: {r_blocked}");
+
+    // Enable LAN access via setting.
+    let msg = crate::ops::settings::set_setting_value(&app, "gatewayAllowLan", "true");
+    assert!(msg.is_empty(), "unexpected error: {msg}");
+    assert!(app.gateway.allow_lan());
+    assert_eq!(app.gateway.bind_addr(), "0.0.0.0");
+
+    // Private IPv4 and .local mDNS Host headers are allowed.
+    let r_lan_ip = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: 192.168.1.25:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_lan_ip.starts_with("HTTP/1.1 200"), "got: {r_lan_ip}");
+
+    let r_mdns = send_to_gateway_pipeline(
+        app.clone(),
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: mac-studio.local:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_mdns.starts_with("HTTP/1.1 200"), "got: {r_mdns}");
+
+    // External DNS rebinding domain remains blocked even when LAN is enabled.
+    let r_rebind = send_to_gateway_pipeline(
+        app,
+        b"GET /route/claude/v1/models HTTP/1.1\r\nHost: rebind.attacker.example:18080\r\n\r\n",
+    )
+    .await;
+    assert!(r_rebind.starts_with("HTTP/1.1 403"), "got: {r_rebind}");
+}

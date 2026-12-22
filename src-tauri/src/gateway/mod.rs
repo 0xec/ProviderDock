@@ -22,6 +22,9 @@ pub trait GatewayHost: Send + Sync + 'static {
     );
     fn record_usage(&self, entry: serde_json::Value);
     fn expected_auth_token(&self) -> Option<String>;
+    fn allow_lan(&self) -> bool {
+        false
+    }
 }
 
 struct RunningServer {
@@ -32,6 +35,7 @@ struct RunningServer {
 pub struct Gateway {
     pub running: AtomicBool,
     pub port: AtomicU16,
+    pub allow_lan: AtomicBool,
     pub http_client: reqwest::Client,
     expected_auth_token: Mutex<Option<String>>,
     lifecycle: Mutex<()>,
@@ -59,6 +63,7 @@ impl Gateway {
         Arc::new(Self {
             running: AtomicBool::new(false),
             port: AtomicU16::new(0),
+            allow_lan: AtomicBool::new(false),
             http_client,
             expected_auth_token: Mutex::new(initial_token),
             lifecycle: Mutex::new(()),
@@ -70,7 +75,6 @@ impl Gateway {
         self.expected_auth_token.lock().ok().and_then(|g| g.clone())
     }
 
-    #[cfg(test)]
     pub fn set_expected_auth_token(&self, token: Option<String>) {
         if let Ok(mut g) = self.expected_auth_token.lock() {
             *g = token;
@@ -79,6 +83,22 @@ impl Gateway {
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn allow_lan(&self) -> bool {
+        self.allow_lan.load(Ordering::SeqCst)
+    }
+
+    pub fn set_allow_lan(&self, allow: bool) {
+        self.allow_lan.store(allow, Ordering::SeqCst);
+    }
+
+    pub fn bind_addr(&self) -> &'static str {
+        if self.allow_lan() {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
     }
 
     pub fn start(
@@ -112,9 +132,10 @@ impl Gateway {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let (bind_tx, bind_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         self.port.store(port, Ordering::SeqCst);
+        let bind_addr = self.bind_addr();
         crate::logger::info(
             "providerdock.gateway",
-            &format!("Gateway starting on 127.0.0.1:{}", port),
+            &format!("Gateway starting on {}:{}", bind_addr, port),
         );
         let gw = self.clone();
         let spawn_res = std::thread::Builder::new()
@@ -197,13 +218,17 @@ async fn run_server(
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     bind_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+    let bind_addr = gw.bind_addr();
+    let listener = match tokio::net::TcpListener::bind((bind_addr, port)).await {
         Ok(l) => {
             let _ = bind_tx.send(Ok(()));
             l
         }
         Err(e) => {
-            let _ = bind_tx.send(Err(format!("Gateway failed to listen on {}: {}", port, e)));
+            let _ = bind_tx.send(Err(format!(
+                "Gateway failed to listen on {}:{}: {}",
+                bind_addr, port, e
+            )));
             gw.running.store(false, Ordering::SeqCst);
             return;
         }

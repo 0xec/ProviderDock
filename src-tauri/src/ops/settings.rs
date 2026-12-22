@@ -19,6 +19,7 @@ const ALLOWED_SETTING_KEYS: &[&str] = &[
     "launchAtLogin",
     "silentStart",
     "gatewayAutoStart",
+    "gatewayAllowLan",
     "settingsCategory",
     "winWidgetMode",
     "floatAlwaysOnTop",
@@ -58,7 +59,9 @@ pub fn get_settings(app: &AppState) -> Value {
         "launchAtLogin": get_setting_or(app, "launchAtLogin", "false") == "true",
         "silentStart": get_setting_or(app, "silentStart", "false") == "true",
         "gatewayAutoStart": get_setting_or(app, "gatewayAutoStart", "false") == "true",
+        "gatewayAllowLan": get_setting_or(app, "gatewayAllowLan", "false") == "true",
         "gatewayPort": get_setting_or(app, "gatewayPort", "18080").parse::<u16>().unwrap_or(18080),
+        "gatewayApiKey": get_setting_or(app, "gatewayApiKey", ""),
         "settingsCategory": get_setting_or(app, "settingsCategory", "1").parse::<i32>().unwrap_or(1),
         "winWidgetMode": get_setting_or(app, "winWidgetMode", "0").parse::<i32>().unwrap_or(0),
         "floatAlwaysOnTop": get_setting_or(app, "floatAlwaysOnTop", "1"),
@@ -109,7 +112,41 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             stopped_for_autostart = true;
         }
     }
+    let mut restarted_for_lan = false;
+    let previous_allow_lan = app.gateway.allow_lan();
+    if key == "gatewayAllowLan" {
+        let new_allow_lan = value == "true";
+        app.gateway.set_allow_lan(new_allow_lan);
+        if app.gateway.is_running() && new_allow_lan != previous_allow_lan {
+            let port = gateway_port(app);
+            app.gateway.stop();
+            if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                app.gateway.set_allow_lan(previous_allow_lan);
+                if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                    crate::logger::warn(
+                        "providerdock.gateway",
+                        &format!("恢复本地路由网关监听失败（端口 {}）", port),
+                    );
+                }
+                return format!("⚠ 切换局域网监听失败（端口 {} 可能被占用）", port);
+            }
+            restarted_for_lan = true;
+        }
+    }
     if let Err(e) = set_setting(app, key, value) {
+        if restarted_for_lan {
+            let port = gateway_port(app);
+            app.gateway.stop();
+            app.gateway.set_allow_lan(previous_allow_lan);
+            if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
+                crate::logger::warn(
+                    "providerdock.gateway",
+                    &format!("回滚本地路由网关监听失败（端口 {}）", port),
+                );
+            }
+        } else if key == "gatewayAllowLan" {
+            app.gateway.set_allow_lan(previous_allow_lan);
+        }
         if started_for_autostart {
             app.gateway.stop();
         }
@@ -212,6 +249,26 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
     }
     app.notify_sync_dirty();
     with_refreshed_agents(app, format!("✓ 路由端口已设为 {}", port))
+}
+
+pub fn set_gateway_api_key(app: &AppState, api_key: &str) -> String {
+    let trimmed = api_key.trim();
+    if let Err(e) = set_setting(app, "gatewayApiKey", trimmed) {
+        return format!("⚠ 保存网关 API Key 失败: {}", e);
+    }
+    let token = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    };
+    app.gateway.set_expected_auth_token(token.clone());
+    crate::gateway_auth::set_active_gateway_token(token);
+    let msg = if trimmed.is_empty() {
+        "✓ 已关闭网关 API Key 验证".to_string()
+    } else {
+        "✓ 网关 API Key 已保存".to_string()
+    };
+    with_refreshed_agents(app, msg)
 }
 
 pub fn gateway_toggle(app: &AppState) -> String {

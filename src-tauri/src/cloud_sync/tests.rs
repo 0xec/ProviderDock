@@ -94,8 +94,6 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
     let base = std::env::temp_dir().join(format!("pd_sync_rt_{}", uuid::Uuid::new_v4()));
     let src_skills = base.join("src_skills");
     let dst_skills = base.join("dst_skills");
-    let src_plugins = base.join("src_plugins");
-    let dst_plugins = base.join("dst_plugins");
     let rollback_path = base.join("backups/cloud-sync-rollback.json");
     let icloud_base = base.join("icloud");
 
@@ -105,18 +103,10 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
         "---\nname: Demo\n---\n",
     )
     .unwrap();
-    fs::create_dir_all(&src_plugins).unwrap();
-    fs::write(
-        src_plugins.join("my-custom.json"),
-        r#"{"id":"my-custom","displayName":"My Custom"}"#,
-    )
-    .unwrap();
 
     let src_app = make_test_app();
-    let (payload, sha1) =
-        export_local_payload_with_dirs(&src_app, "dev-a", &src_skills, &src_plugins).unwrap();
-    let (_, sha2) =
-        export_local_payload_with_dirs(&src_app, "dev-a", &src_skills, &src_plugins).unwrap();
+    let (payload, sha1) = export_local_payload_with_dirs(&src_app, "dev-a", &src_skills).unwrap();
+    let (_, sha2) = export_local_payload_with_dirs(&src_app, "dev-a", &src_skills).unwrap();
     assert_eq!(sha1, sha2, "content hash must be deterministic");
     assert!(
         payload.agent_plans.iter().all(|p| !p.enabled),
@@ -134,7 +124,7 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
             .unwrap();
     }
     let (_, sha_after_toggle) =
-        export_local_payload_with_dirs(&src_app, "dev-a", &src_skills, &src_plugins).unwrap();
+        export_local_payload_with_dirs(&src_app, "dev-a", &src_skills).unwrap();
     assert_eq!(
         sha1, sha_after_toggle,
         "toggling local agent enabled state must not change sync hash"
@@ -145,13 +135,6 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
     assert_eq!(
         payload.subscriptions[0].models[0].display_name,
         "DeepSeek V3"
-    );
-    assert_eq!(
-        payload
-            .provider_plugins
-            .get("my-custom.json")
-            .map(String::as_str),
-        Some(r#"{"id":"my-custom","displayName":"My Custom"}"#)
     );
     assert!(!payload.settings.contains_key("cloudSyncConfig"));
     assert!(!payload.settings.contains_key("launchAtLogin"));
@@ -194,29 +177,11 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
         db.save_agent_plan(&omp_local).unwrap();
     }
     dst_app.reload_from_db();
-    fs::create_dir_all(&dst_plugins).unwrap();
-    fs::write(dst_plugins.join("stale.json"), "{}").unwrap();
 
     // Apply twice to confirm only a single rollback file is kept and overwritten
-    apply_remote_payload_with_dirs(
-        &dst_app,
-        &decoded,
-        &dst_skills,
-        &dst_plugins,
-        &rollback_path,
-        false,
-    )
-    .unwrap();
+    apply_remote_payload_with_dirs(&dst_app, &decoded, &dst_skills, &rollback_path, false).unwrap();
     assert!(rollback_path.is_file());
-    apply_remote_payload_with_dirs(
-        &dst_app,
-        &decoded,
-        &dst_skills,
-        &dst_plugins,
-        &rollback_path,
-        false,
-    )
-    .unwrap();
+    apply_remote_payload_with_dirs(&dst_app, &decoded, &dst_skills, &rollback_path, false).unwrap();
 
     let backup_files: Vec<_> = fs::read_dir(rollback_path.parent().unwrap())
         .unwrap()
@@ -256,8 +221,6 @@ fn export_and_apply_roundtrip_preserves_local_settings_and_single_rollback() {
     );
     assert_eq!(db.get_setting("launchAtLogin", ""), "false");
     assert!(dst_skills.join("demo-skill/SKILL.md").is_file());
-    assert!(dst_plugins.join("my-custom.json").is_file());
-    assert!(!dst_plugins.join("stale.json").exists());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -267,8 +230,6 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
     let base = std::env::temp_dir().join(format!("pd_harness_rt_{}", uuid::Uuid::new_v4()));
     let src_skills = base.join("src_skills");
     let dst_skills = base.join("dst_skills");
-    let src_plugins = base.join("src_plugins");
-    let dst_plugins = base.join("dst_plugins");
     let rollback_path = base.join("backups/cloud-sync-rollback.json");
 
     // 订阅池故意让 sub_b 排在 sub_a 前面，验证 sort_order 严格保留
@@ -382,8 +343,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
         .unwrap();
     }
 
-    let (payload, _) =
-        export_local_payload_with_dirs(&src_app, "dev-src", &src_skills, &src_plugins).unwrap();
+    let (payload, _) = export_local_payload_with_dirs(&src_app, "dev-src", &src_skills).unwrap();
     assert!(payload.agent_plans.iter().all(|p| !p.enabled));
     let raw = crypto::encode_envelope(&payload, Some("harness-pass")).unwrap();
     let mut decoded: CloudSyncPayload =
@@ -426,15 +386,7 @@ fn harness_agent_order_and_mcp_sync_roundtrip() {
         .unwrap();
     }
     dst_app.reload_from_db();
-    apply_remote_payload_with_dirs(
-        &dst_app,
-        &decoded,
-        &dst_skills,
-        &dst_plugins,
-        &rollback_path,
-        false,
-    )
-    .unwrap();
+    apply_remote_payload_with_dirs(&dst_app, &decoded, &dst_skills, &rollback_path, false).unwrap();
 
     let subs = dst_app.subs();
     assert_eq!(
@@ -502,10 +454,8 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
 
     let base = std::env::temp_dir().join(format!("pd_sync_lock_{}", uuid::Uuid::new_v4()));
     let skills = base.join("skills");
-    let plugins = base.join("plugins");
     let rollback = base.join("rollback.json");
     fs::create_dir_all(&skills).unwrap();
-    fs::create_dir_all(&plugins).unwrap();
 
     let desktop = bare_plan("claude-desktop", false, true);
     let antigravity = bare_plan("antigravity", false, true);
@@ -518,11 +468,9 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
         db.save_agent_plan(&desktop).unwrap();
         db.save_agent_plan(&antigravity).unwrap();
     }
-    let (_, sha_off) =
-        export_local_payload_with_dirs(&src, "dev-lock", &skills, &plugins).unwrap();
+    let (_, sha_off) = export_local_payload_with_dirs(&src, "dev-lock", &skills).unwrap();
     crate::ops::agents_ops::set_lock_auxiliary_model(&src, "claude-desktop", true).unwrap();
-    let (payload, sha_on) =
-        export_local_payload_with_dirs(&src, "dev-lock", &skills, &plugins).unwrap();
+    let (payload, sha_on) = export_local_payload_with_dirs(&src, "dev-lock", &skills).unwrap();
     assert_ne!(sha_off, sha_on, "开关必须进入同步内容哈希");
 
     let uploaded = serde_json::to_value(&payload).unwrap();
@@ -544,7 +492,7 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
             .unwrap();
     }
     dst.reload_from_db();
-    apply_remote_payload_with_dirs(&dst, &payload, &skills, &plugins, &rollback, false).unwrap();
+    apply_remote_payload_with_dirs(&dst, &payload, &skills, &rollback, false).unwrap();
     assert!(dst.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
     assert!(
         !dst.find_plan("antigravity").unwrap().lock_auxiliary_model,
@@ -559,7 +507,7 @@ fn lock_auxiliary_model_uploads_downloads_and_defaults_off_when_absent() {
     }
     let decoded: CloudSyncPayload = serde_json::from_value(stripped).unwrap();
     assert!(decoded.agent_plans.iter().all(|p| !p.lock_auxiliary_model));
-    apply_remote_payload_with_dirs(&dst, &decoded, &skills, &plugins, &rollback, false).unwrap();
+    apply_remote_payload_with_dirs(&dst, &decoded, &skills, &rollback, false).unwrap();
     assert!(!dst.find_plan("claude-desktop").unwrap().lock_auxiliary_model);
     assert!(!dst.find_plan("antigravity").unwrap().lock_auxiliary_model);
 
@@ -572,11 +520,9 @@ fn thinking_fallback_direction_roundtrips_through_cloud_payload() {
     let src_dir = base.join("src");
     let dst_dir = base.join("dst");
     let skills = base.join("skills");
-    let plugins = base.join("plugins");
     std::fs::create_dir_all(&src_dir).unwrap();
     std::fs::create_dir_all(&dst_dir).unwrap();
     std::fs::create_dir_all(&skills).unwrap();
-    std::fs::create_dir_all(&plugins).unwrap();
 
     let src = crate::state::AppInner::new_at_path(&src_dir.join("data.db"));
     let mut plan = src.find_plan("opencode").unwrap();
@@ -586,10 +532,8 @@ fn thinking_fallback_direction_roundtrips_through_cloud_payload() {
     drop(db);
     src.reload_from_db();
 
-    let (payload, _) = super::payload::export_local_payload_with_dirs(
-        &src, "dev-lock", &skills, &plugins,
-    )
-    .unwrap();
+    let (payload, _) =
+        super::payload::export_local_payload_with_dirs(&src, "dev-lock", &skills).unwrap();
     let opencode = payload
         .agent_plans
         .iter()
@@ -602,7 +546,11 @@ fn thinking_fallback_direction_roundtrips_through_cloud_payload() {
 
     let dst = crate::state::AppInner::new_at_path(&dst_dir.join("data.db"));
     crate::cloud_sync::apply::apply_remote_payload_with_dirs(
-        &dst, &payload, &skills, &plugins, &base.join("rollback"), false,
+        &dst,
+        &payload,
+        &skills,
+        &base.join("rollback"),
+        false,
     )
     .unwrap();
     dst.reload_from_db();
@@ -645,7 +593,6 @@ fn decrypted_passphrase_errors_when_decryption_yields_empty() {
 fn apply_rejects_invalid_skill_id_and_tolerates_null_plan_enabled() {
     let base = std::env::temp_dir().join(format!("pd_sync_guard_{}", uuid::Uuid::new_v4()));
     let skills = base.join("skills");
-    let plugins = base.join("plugins");
     let db_path = base.join("data.db");
     let app = crate::state::AppInner::new_at_path(&db_path);
     {
@@ -669,13 +616,11 @@ fn apply_rejects_invalid_skill_id_and_tolerates_null_plan_enabled() {
         skills: vec![json!({"id": "../evil", "name": "bad"})],
         settings: BTreeMap::new(),
         skills_archive_gzip_base64: String::new(),
-        provider_plugins: BTreeMap::new(),
     };
     let err = apply_remote_payload_with_dirs(
         &app,
         &bad_payload,
         &skills,
-        &plugins,
         &base.join("rollback"),
         false,
     )
@@ -688,7 +633,6 @@ fn apply_rejects_invalid_skill_id_and_tolerates_null_plan_enabled() {
         &app,
         &bad_payload,
         &skills,
-        &plugins,
         &base.join("rollback"),
         false,
     )
@@ -702,7 +646,6 @@ fn apply_strips_forbidden_agent_env_before_db_swap_and_config_write() {
 
     let base = std::env::temp_dir().join(format!("pd_sync_env_guard_{}", uuid::Uuid::new_v4()));
     let skills = base.join("skills");
-    let plugins = base.join("plugins");
     let home = base.join("home");
     fs::create_dir_all(home.join(".claude")).unwrap();
     let _home = TempHomeGuard::set(&home);
@@ -750,14 +693,12 @@ fn apply_strips_forbidden_agent_env_before_db_swap_and_config_write() {
         skills: vec![],
         settings: BTreeMap::new(),
         skills_archive_gzip_base64: String::new(),
-        provider_plugins: BTreeMap::new(),
     };
 
     let warnings = apply_remote_payload_with_dirs(
         &dst_app,
         &payload,
         &skills,
-        &plugins,
         &base.join("rollback.json"),
         true,
     )

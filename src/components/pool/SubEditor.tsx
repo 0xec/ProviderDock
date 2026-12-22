@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Col, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Switch } from "antd";
+import { Alert, Button, Col, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Switch, Tooltip } from "antd";
+import { CopyOutlined } from "@ant-design/icons";
 import { useSnapshot, useToast } from "../../store";
 import { api, type Subscription } from "../../api";
 
@@ -31,6 +32,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
     setSaving(false);
     setTesting(false);
     setTestResult(null);
+    let cancelled = false;
     if (sub) {
       const prov = providers.find((p) => p.id === sub.providerId);
       const provDefaultProto = prov?.protocols;
@@ -47,6 +49,16 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
         protocol: protocolLabelToOption(sub.protocol, provDefaultProto),
         showInFloating: sub.showInFloating,
       });
+      if (sub.hasApiKey) {
+        void api
+          .getSubscriptionApiKey(sub.id)
+          .then((key) => {
+            if (!cancelled && key) {
+              form.setFieldValue("apiKey", key);
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       form.resetFields();
       const prov = providers[0];
@@ -59,14 +71,29 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
         showInFloating: true,
       });
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, subIdKey]);
 
   const selectedProvider = Form.useWatch("providerId", form) ?? providers[0]?.id;
   const selectedQuotaMode = Form.useWatch("quotaMode", form) ?? "balance";
+  const currentApiKey = String(Form.useWatch("apiKey", form) ?? "");
   const prov = providers.find((p) => p.id === selectedProvider);
   const modeEndpointPlaceholder =
     prov?.endpointsByMode?.[selectedQuotaMode as "window" | "balance" | "none"] || prov?.endpoint;
+
+  const copyApiKey = async () => {
+    const val = currentApiKey.trim();
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      toast("已复制 API Key");
+    } catch {
+      toast("⚠ 复制失败");
+    }
+  };
 
   const submit = async () => {
     if (saving || testing) return;
@@ -137,7 +164,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
       open={open}
       title={sub ? "编辑订阅" : "添加模型 Plan Token"}
       onCancel={onClose}
-      width={580}
+      width={600}
       centered
       footer={
         <Flex justify="space-between" align="center">
@@ -199,21 +226,34 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
           </Col>
         </Row>
 
-        <Form.Item name="apiKey" label="Token / Key" style={{ marginBottom: 14 }}>
-          <Input.Password
-            placeholder={
-              sub && selectedProvider === sub.providerId && sub.hasApiKey
-                ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
-                : sub && sub.hasApiKey
-                  ? "切换平台后需要重新填写 Token"
-                  : "sk-..."
-            }
-            autoComplete="off"
-          />
+        <Form.Item label="Token / Key" style={{ marginBottom: 14 }}>
+          <Space.Compact style={{ width: "100%" }}>
+            <Form.Item name="apiKey" noStyle>
+              <Input.Password
+                placeholder={
+                  sub && selectedProvider === sub.providerId && sub.hasApiKey
+                    ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
+                    : sub && sub.hasApiKey
+                      ? "切换平台后需要重新填写 Token"
+                      : "sk-..."
+                }
+                autoComplete="off"
+                style={{ flex: 1 }}
+              />
+            </Form.Item>
+            <Tooltip title="复制 API Key">
+              <Button
+                icon={<CopyOutlined />}
+                aria-label="复制 API Key"
+                disabled={!currentApiKey.trim()}
+                onClick={() => void copyApiKey()}
+              />
+            </Tooltip>
+          </Space.Compact>
         </Form.Item>
 
         <Row gutter={12}>
-          <Col span={9}>
+          <Col span={8}>
             <Form.Item name="quotaMode" label="额度模式" style={{ marginBottom: 14 }}>
               <Segmented
                 block
@@ -242,7 +282,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
               />
             </Form.Item>
           </Col>
-          <Col span={15}>
+          <Col span={16}>
             <Form.Item name="protocol" label="接口协议" style={{ marginBottom: 14 }}>
               <Segmented
                 block

@@ -239,6 +239,7 @@ pub fn run() {
             commands::subscriptions::remove_models_from_sub,
             commands::subscriptions::fetch_remote_models_for_sub,
             commands::subscriptions::test_subscription_connection,
+            commands::subscriptions::get_subscription_api_key,
             commands::subscriptions::probe_subscription_signals,
             commands::subscriptions::search_models_dev_candidates,
             commands::subscriptions::apply_models_dev_candidate,
@@ -268,6 +269,7 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::set_setting,
             commands::settings::set_gateway_port,
+            commands::settings::set_gateway_api_key,
             commands::settings::gateway_toggle,
             commands::settings::gateway_start,
             commands::settings::gateway_stop,
@@ -284,6 +286,7 @@ pub fn run() {
             commands::window::set_floating_opacity,
             commands::window::open_log_directory,
             commands::window::open_backup_directory,
+            commands::window::open_skills_directory,
             commands::app::check_for_updates,
         ])
         .build(tauri::generate_context!())

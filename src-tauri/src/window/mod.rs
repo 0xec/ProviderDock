@@ -22,7 +22,7 @@ pub use float::{
 pub use geometry::{
     restore_main_position, save_float_position, save_float_position_after_move, save_main_position,
 };
-pub use misc::{open_backup_directory, open_log_directory};
+pub use misc::{open_backup_directory, open_log_directory, open_skills_directory};
 #[cfg(target_os = "macos")]
 pub use misc::set_dock_icon_visible;
 pub use tray::{apply_silent_start, setup_tray};
