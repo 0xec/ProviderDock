@@ -2,6 +2,7 @@ import { Modal, Typography } from "antd";
 import type { HookAPI } from "antd/es/modal/useModal";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UpdateInfo } from "../api";
+import i18n from "../i18n";
 
 const ALLOWED_RELEASE_ORIGIN = "https://github.com";
 const ALLOWED_RELEASE_PATH = "/0xec/ProviderDock/releases/";
@@ -30,8 +31,8 @@ export async function openReleasePage(
   if (!isAllowedReleaseUrl(info.downloadUrl)) {
     const notify = modal?.error ?? Modal.error;
     notify({
-      title: "无效的下载链接",
-      content: "下载链接不在受信任的 GitHub Releases 地址范围内。",
+      title: i18n.t("release.invalidLinkTitle"),
+      content: i18n.t("release.invalidLinkContent"),
     });
     return;
   }
@@ -40,11 +41,11 @@ export async function openReleasePage(
   } catch {
     const notify = modal?.error ?? Modal.error;
     notify({
-      title: "无法打开浏览器",
+      title: i18n.t("release.cannotOpenBrowserTitle"),
       width: 560,
       content: (
         <span>
-          请手动复制以下地址，在浏览器中访问以下载新版本：
+          {i18n.t("release.manualCopyHint")}
           <br />
           <Typography.Text
             code

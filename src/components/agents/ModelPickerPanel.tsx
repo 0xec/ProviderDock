@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
 import { Button, Empty, Flex, Input, Tooltip, Typography, theme as antdTheme } from "antd";
 import { CheckOutlined, ControlOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import type { BindingKey, ModelSpec, Subscription } from "../../api";
@@ -26,6 +27,7 @@ export function ModelPickerPanel({
   onToggleAllForSub,
   onOpenPool,
 }: ModelPickerPanelProps) {
+  const { t } = useTranslation();
   const { settings } = useSnapshot();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
@@ -86,7 +88,7 @@ export function ModelPickerPanel({
     const selected = orderIdx !== undefined;
     const displayLabel = model.displayName || model.id;
     const ctxText = formatContextLimit(model.contextLimitK);
-    const capTags = getModelCapabilityTags(model);
+    const capTags = getModelCapabilityTags(model, t);
     const hasCustomName = Boolean(model.displayName && model.displayName !== model.id);
 
     return (
@@ -105,7 +107,7 @@ export function ModelPickerPanel({
         <Flex align="center" justify="space-between" gap={12} style={{ width: "100%", minWidth: 0 }}>
           <Flex vertical gap={4} style={{ flex: 1, minWidth: 0 }}>
             <Flex align="baseline" gap={6} style={{ minWidth: 0 }}>
-              <Tooltip title={hasCustomName ? `模型 ID：${model.id}` : undefined}>
+              <Tooltip title={hasCustomName ? t("agents.modelIdTooltip", { id: model.id }) : undefined}>
                 <Text
                   strong
                   ellipsis
@@ -171,17 +173,21 @@ export function ModelPickerPanel({
               borderColor: selected ? token.colorPrimary : token.colorBorder,
               color: selected ? "#FFFFFF" : token.colorTextSecondary,
             }}
-            aria-label={selected ? `移除 ${displayLabel}` : `加入 ${displayLabel}`}
+            aria-label={
+              selected
+                ? t("agents.picker.removeAria", { name: displayLabel })
+                : t("agents.picker.addAria", { name: displayLabel })
+            }
           >
             {selected ? (
               <>
                 <CheckOutlined style={{ fontSize: 10 }} />
-                <span>序列 #{orderIdx + 1}</span>
+                <span>{t("agents.picker.orderBadge", { order: orderIdx + 1 })}</span>
               </>
             ) : (
               <>
                 <PlusOutlined style={{ fontSize: 10 }} />
-                <span>加入</span>
+                <span>{t("agents.picker.add")}</span>
               </>
             )}
           </button>
@@ -211,10 +217,10 @@ export function ModelPickerPanel({
         <Flex align="flex-start" justify="space-between" gap={12}>
           <Flex vertical gap={2} style={{ minWidth: 0 }}>
             <Text strong style={{ fontSize: 14, lineHeight: "20px" }}>
-              从订阅池挑选模型
+              {t("agents.picker.title")}
             </Text>
             <Text type="secondary" style={{ fontSize: 12, lineHeight: "17px" }}>
-              勾选即可加入右侧调用序列，无需弹窗切换
+              {t("agents.picker.subtitle")}
             </Text>
           </Flex>
           <Button
@@ -229,7 +235,7 @@ export function ModelPickerPanel({
               paddingInline: 6,
             }}
           >
-            管理订阅池
+            {t("agents.picker.managePool")}
           </Button>
         </Flex>
 
@@ -238,7 +244,7 @@ export function ModelPickerPanel({
             <Input
               allowClear
               prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-              placeholder="搜索模型名称或订阅来源..."
+              placeholder={t("agents.picker.searchPlaceholder")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ borderRadius: 8 }}
@@ -254,7 +260,7 @@ export function ModelPickerPanel({
                   color: subFilter === "__all__" ? "#FFFFFF" : token.colorTextSecondary,
                 }}
               >
-                全部订阅
+                {t("agents.picker.allSubs")}
               </button>
               {subscriptions.map((s) => {
                 const active = subFilter === s.id;
@@ -285,15 +291,15 @@ export function ModelPickerPanel({
           <Flex vertical align="center" justify="center" gap={12} style={{ height: "100%", padding: 24 }}>
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="订阅池暂无可用订阅，请先前往「订阅池」添加账号与模型"
+              description={t("agents.picker.emptySubs")}
             />
             <Button type="primary" onClick={onOpenPool}>
-              前往订阅池
+              {t("agents.picker.goToPool")}
             </Button>
           </Flex>
         ) : groups.length === 0 ? (
           <Flex align="center" justify="center" style={{ height: "100%", padding: 24 }}>
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("agents.picker.noMatches")} />
           </Flex>
         ) : (
           groups.map(({ sub, visibleModels, boundCount, totalCount }, groupIdx) => {
@@ -344,7 +350,7 @@ export function ModelPickerPanel({
                         color: allSelected ? token.colorTextSecondary : token.colorPrimary,
                       }}
                     >
-                      {allSelected ? "全部移出" : "全选加入"}
+                      {allSelected ? t("agents.picker.removeAll") : t("agents.picker.addAll")}
                     </Button>
                   )}
                 </Flex>
@@ -352,7 +358,7 @@ export function ModelPickerPanel({
                 {visibleModels.length === 0 ? (
                   <div style={{ padding: "10px 16px" }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      暂无模型
+                      {t("agents.picker.noModels")}
                     </Text>
                   </div>
                 ) : (

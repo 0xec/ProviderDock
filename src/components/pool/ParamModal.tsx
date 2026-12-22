@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { InputRef } from "antd";
 import { App as AntApp, Button, Col, Divider, Dropdown, Flex, Form, Input, InputNumber, Modal, Row, Tag, Tooltip, Typography, theme } from "antd";
 import type { MenuProps } from "antd";
@@ -13,6 +14,7 @@ function candidateKey(c: ModelsDevCandidate): string {
 }
 
 export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { sub: Subscription; model: ModelSpec; onClose: () => void; onDone: (msg: string) => void; onPartialError: () => void }) {
+  const { t } = useTranslation();
   const { message } = AntApp.useApp();
   const { token } = theme.useToken();
   const [ctx, setCtx] = useState<number | null>(model.contextLimitK);
@@ -61,13 +63,15 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
     try {
       const list = await api.searchModelsDevCandidates(sub.id, model.id);
       if (!list || list.length === 0) {
-        message.warning(`未在 models.dev 中找到 ${model.id} 的匹配项`);
+        message.warning(t("pool.paramModal.matchNotFound", { modelId: model.id }));
         return;
       }
       setCandidates(list);
       setDropdownOpen(true);
     } catch (e) {
-      message.error(`匹配 models.dev 失败: ${e instanceof Error ? e.message : String(e)}`);
+      message.error(
+        t("pool.paramModal.matchFailed", { error: e instanceof Error ? e.message : String(e) })
+      );
     } finally {
       setEnriching(false);
     }
@@ -86,7 +90,9 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
       );
       if (msg) await onDone(msg);
     } catch (e) {
-      message.error(`应用匹配失败: ${e instanceof Error ? e.message : String(e)}`);
+      message.error(
+        t("pool.paramModal.applyFailed", { error: e instanceof Error ? e.message : String(e) })
+      );
     } finally {
       setApplyingCandidate(false);
     }
@@ -103,7 +109,11 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
             {label}
           </Text>
           <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
-            上下文 {c.contextLimitK}K · 输出 {c.maxOutputTokensK}K · 输入 {mods}
+            {t("pool.paramModal.candidateMeta", {
+              ctx: c.contextLimitK,
+              out: c.maxOutputTokensK,
+              mods,
+            })}
           </Text>
         </Flex>
       ),
@@ -114,7 +124,7 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
   const save = async () => {
     if (saving || enriching) return;
     if (modalities.length === 0) {
-      message.warning("至少保留一个输入模态");
+      message.warning(t("pool.paramModal.minOneModality"));
       return;
     }
     const finalCtx = ctx && ctx >= 1 ? Math.round(ctx) : model.contextLimitK || 200;
@@ -150,10 +160,12 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
           else base.reasoning.delete(lv);
         }
       }
-      onDone(msg || "已保存参数");
+      onDone(msg || t("pool.paramModal.savedFallback"));
       onClose();
     } catch (e) {
-      message.error(`保存参数失败: ${e instanceof Error ? e.message : String(e)}`);
+      message.error(
+        t("pool.paramModal.saveFailed", { error: e instanceof Error ? e.message : String(e) })
+      );
       onPartialError();
     } finally {
       setSaving(false);
@@ -177,7 +189,7 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
       centered
       title={
         <Flex align="center" gap={8} wrap>
-          <span>编辑模型</span>
+          <span>{t("pool.paramModal.title")}</span>
           <Tag style={{ margin: 0, fontWeight: 400 }}>{model.id}</Tag>
         </Flex>
       }
@@ -201,20 +213,20 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
               },
             }}
           >
-            <Tooltip title={dropdownOpen ? "" : "从 models.dev 重新匹配该模型的上下文与价格"}>
+            <Tooltip title={dropdownOpen ? "" : t("pool.paramModal.matchTooltip")}>
               <Button
                 icon={<ThunderboltOutlined />}
                 loading={enriching || applyingCandidate}
                 disabled={saving}
                 onClick={() => void enrichFromModelsDev()}
               >
-                从 models.dev 匹配
+                {t("pool.paramModal.matchButton")}
               </Button>
             </Tooltip>
           </Dropdown>
           <Flex gap={8}>
             <Button onClick={onClose} disabled={saving || enriching || applyingCandidate}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               type="primary"
@@ -222,7 +234,7 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
               loading={saving}
               disabled={enriching || applyingCandidate}
             >
-              保存
+              {t("common.save")}
             </Button>
           </Flex>
         </Flex>
@@ -239,8 +251,8 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
         }}
       >
         <Form.Item
-          label="显示名称"
-          tooltip="仅用于界面展示，留空则默认使用模型 ID"
+          label={t("pool.paramModal.displayName")}
+          tooltip={t("pool.paramModal.displayNameTooltip")}
           style={{ marginBottom: 16 }}
         >
           <Input
@@ -253,7 +265,7 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
         </Form.Item>
         <Row gutter={12}>
           <Col span={12}>
-            <Form.Item label="上下文长度" style={{ marginBottom: 16 }}>
+            <Form.Item label={t("pool.paramModal.contextLength")} style={{ marginBottom: 16 }}>
               <InputNumber
                 min={1}
                 max={100000}
@@ -266,7 +278,7 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
             </Form.Item>
           </Col>
           <Col span={12}>
-            <Form.Item label="最大输出" style={{ marginBottom: 16 }}>
+            <Form.Item label={t("pool.paramModal.maxOutput")} style={{ marginBottom: 16 }}>
               <InputNumber
                 min={1}
                 max={100000}
@@ -281,8 +293,8 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
         </Row>
         <Divider style={{ margin: "0 0 16px" }} />
         <Form.Item
-          label="输入模态"
-          tooltip="至少保留一项"
+          label={t("pool.paramModal.inputModalities")}
+          tooltip={t("pool.paramModal.inputModalitiesTooltip")}
           style={{ marginBottom: 16 }}
         >
           <Flex wrap gap={8}>
@@ -308,8 +320,8 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
           </Flex>
         </Form.Item>
         <Form.Item
-          label="思考强度"
-          tooltip="留空表示不向该模型传递思考强度参数"
+          label={t("pool.paramModal.reasoningLevels")}
+          tooltip={t("pool.paramModal.reasoningLevelsTooltip")}
           style={{ marginBottom: 0 }}
         >
           <Flex wrap gap={8}>

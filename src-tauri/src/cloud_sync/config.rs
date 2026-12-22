@@ -33,6 +33,7 @@ pub const SYNCED_SETTING_KEYS: &[&str] = &[
     "floatAlwaysOnTop",
     "floatEffect",
     "winWidgetMode",
+    "language",
 ];
 
 pub fn is_synced_setting_key(key: &str) -> bool {

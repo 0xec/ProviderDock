@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Button,
   Empty,
@@ -23,6 +24,7 @@ import { SignalIcon } from "../components/pool/SignalIcon";
 const { Text } = Typography;
 
 export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
+  const { t } = useTranslation();
   const { subscriptions, agents, run, reload } = useSnapshot();
   const { selectedSubId, setSelectedSubId } = useSelection();
   const signals = useSubscriptionSignals();
@@ -61,9 +63,9 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
           >
             <Flex align="center" justify="space-between" style={{ padding: "8px 10px 6px" }}>
               <Text strong style={{ fontSize: 13 }}>
-                已添加的 Plan（{subscriptions.length}）
+                {t("pool.addedPlans", { count: subscriptions.length })}
               </Text>
-              <Tooltip title="添加订阅">
+              <Tooltip title={t("pool.addSubscription")}>
                 <Button
                   size="small"
                   type="primary"
@@ -76,7 +78,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
               </Tooltip>
             </Flex>
             {subscriptions.length === 0 ? (
-              <Empty description="尚未添加任何模型订阅或 API Key" style={{ marginTop: 32, marginBottom: 32 }} />
+              <Empty description={t("pool.emptySubs")} style={{ marginTop: 32, marginBottom: 32 }} />
             ) : (
               <Flex vertical gap={2}>
                 {subscriptions.map((s, index) => {
@@ -230,7 +232,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
         >
         {!sub ? (
           <div style={{ ...groupStyle, padding: "40px 24px" }}>
-            <Empty description="尚未添加任何模型订阅或 API Key">
+            <Empty description={t("pool.emptySubs")}>
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
@@ -239,7 +241,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                   setEditorOpen(true);
                 }}
               >
-                添加模型 Plan Token
+                {t("pool.addPlanToken")}
               </Button>
             </Empty>
           </div>
@@ -268,8 +270,11 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                     </span>
                   </Flex>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    最后刷新 {sub.lastQuotaRefreshText || "—"} · 每 {sub.refreshIntervalMinutes} 分钟
-                    {signals[sub.id]?.ok ? ` · 服务器正常响应：${signals[sub.id].latencyMs} ms` : ""}
+                    {t("pool.lastRefreshMeta", {
+                      time: sub.lastQuotaRefreshText || t("common.emptyValue"),
+                      minutes: sub.refreshIntervalMinutes,
+                    })}
+                    {signals[sub.id]?.ok ? t("pool.signalLatency", { ms: signals[sub.id].latencyMs }) : ""}
                   </Text>
                 </Flex>
                 <Space size={8}>
@@ -282,7 +287,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       setEditorOpen(true);
                     }}
                   >
-                    编辑
+                    {t("common.edit")}
                   </Button>
                   <Button
                     variant="filled"
@@ -296,17 +301,17 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                       })
                     }
                   >
-                    刷新
+                    {t("common.refresh")}
                   </Button>
                   <Popconfirm
-                    title={`删除订阅「${sub.name}」？`}
-                    okText="删除"
-                    cancelText="取消"
+                    title={t("pool.deleteConfirmTitle", { name: sub.name })}
+                    okText={t("common.delete")}
+                    cancelText={t("common.cancel")}
                     okButtonProps={{ danger: true }}
                     onConfirm={() => run(() => api.deleteSubscription(sub.id))}
                   >
                     <Button variant="filled" color="danger" icon={<DeleteOutlined />}>
-                      删除
+                      {t("common.delete")}
                     </Button>
                   </Popconfirm>
                 </Space>
@@ -315,11 +320,11 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
 
             <QuotaSection sub={sub} />
 
-            <MacSection title={`正在使用此订阅的 Agent (${sub.usedByAgents.length})`}>
+            <MacSection title={t("pool.usedByAgents", { count: sub.usedByAgents.length })}>
               <div style={{ ...groupStyle, padding: "12px 16px" }}>
                 {sub.usedByAgents.length === 0 ? (
                   <Text type="secondary" style={{ fontSize: 13 }}>
-                    可在「Agent」页选择此订阅的模型
+                    {t("pool.usedByHint")}
                   </Text>
                 ) : (
                   <Flex gap={10} wrap align="center">
@@ -339,7 +344,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
             </MacSection>
 
             <MacSection
-              title="模型能力与参数配置"
+              title={t("pool.modelsConfig")}
               extra={
                 <Button
                   size="small"
@@ -348,7 +353,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                   icon={<PlusOutlined />}
                   onClick={() => setAddModelOpen(true)}
                 >
-                  添加模型
+                  {t("pool.addModel")}
                 </Button>
               }
             >
@@ -360,13 +365,13 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                   }}
                 >
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    支持自定义上下文长度、最大输出 Token、多模态输入（图片/PDF/视频）与思考强度，一次配置所有 Agent 继承。
+                    {t("pool.modelsConfigHint")}
                   </Text>
                 </div>
 
                 {sub.models.length === 0 ? (
                   <div style={{ padding: "20px 16px" }}>
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无模型" />
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("pool.noModels")} />
                   </div>
                 ) : (
                   <div>
@@ -394,16 +399,25 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                               background: pillBg,
                               width: "fit-content",
                             }}
-                            title={m.displayName && m.displayName !== m.id ? `模型 ID：${m.id}` : undefined}
+                            title={
+                              m.displayName && m.displayName !== m.id
+                                ? t("agents.modelIdTooltip", { id: m.id })
+                                : undefined
+                            }
                           >
                             {m.displayName || m.id}
                           </span>
                           <Flex align="center" gap={8} wrap>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              上下文 {m.contextLimitK >= 1000 ? `${+(m.contextLimitK / 1000).toFixed(1)}M` : `${m.contextLimitK}K`}
+                              {t("pool.contextLabel", {
+                                value:
+                                  m.contextLimitK >= 1000
+                                    ? `${+(m.contextLimitK / 1000).toFixed(1)}M`
+                                    : `${m.contextLimitK}K`,
+                              })}
                             </Text>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              输出 {m.maxOutputTokensK}K
+                              {t("pool.outputLabel", { value: `${m.maxOutputTokensK}K` })}
                             </Text>
                             <span
                               style={{
@@ -414,7 +428,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                                 ...successPill(dark),
                               }}
                             >
-                              输入 {m.inputModalities.join(", ")}
+                              {t("pool.inputLabel", { value: m.inputModalities.join(", ") })}
                             </span>
                             <span
                               style={{
@@ -426,7 +440,11 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                                 color: dark ? "#60A5FA" : "#1D4ED8",
                               }}
                             >
-                              思考 {m.reasoningLevels.length ? m.reasoningLevels.join(", ") : "不支持"}
+                              {t("pool.thinkingLabel", {
+                                value: m.reasoningLevels.length
+                                  ? m.reasoningLevels.join(", ")
+                                  : t("pool.thinkingUnsupported"),
+                              })}
                             </span>
                           </Flex>
                         </Flex>
@@ -437,17 +455,17 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                             color="default"
                             onClick={() => sub && setParamTarget({ subId: sub.id, model: m })}
                           >
-                            编辑
+                            {t("common.edit")}
                           </Button>
                           <Popconfirm
-                            title={`删除模型 ${m.displayName || m.id}？`}
-                            okText="删除"
-                            cancelText="取消"
+                            title={t("pool.deleteModelTitle", { name: m.displayName || m.id })}
+                            okText={t("common.delete")}
+                            cancelText={t("common.cancel")}
                             okButtonProps={{ danger: true }}
                             onConfirm={() => run(() => api.removeModels(sub.id, [m.id]))}
                           >
                             <Button size="small" variant="filled" color="danger">
-                              删除
+                              {t("common.delete")}
                             </Button>
                           </Popconfirm>
                         </Space>

@@ -58,7 +58,7 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
         .map(|(x, y, on_screen)| if on_screen { (x, y) } else { (40.0, 60.0) });
     let mut builder =
         WebviewWindowBuilder::new(app, "float", WebviewUrl::App("index.html?float=1".into()))
-            .title("AI 额度总览")
+            .title(crate::i18n::app_t(state, "float.title"))
             .inner_size(w, h)
             .decorations(false)
             .transparent(true)
@@ -78,6 +78,12 @@ pub fn create_float_window(app: &tauri::AppHandle, state: &AppState) -> Result<(
     let _ = win.show();
     refresh_float_backdrop(app, state);
     Ok(())
+}
+
+pub fn refresh_float_title(app: &tauri::AppHandle, state: &AppState) {
+    if let Some(win) = app.get_webview_window("float") {
+        let _ = win.set_title(&crate::i18n::app_t(state, "float.title"));
+    }
 }
 
 /// Drive the float widget visibility from the persisted "floatVisible" switch

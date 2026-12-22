@@ -32,6 +32,7 @@ const ALLOWED_SETTING_KEYS: &[&str] = &[
     "highContrast",
     "uiAnimations",
     "customAccent",
+    "language",
 ];
 
 fn parse_string_vec_setting(app: &AppState, key: &str) -> Vec<String> {
@@ -74,6 +75,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "highContrast": get_setting_or(app, "highContrast", "false") == "true",
         "uiAnimations": get_setting_or(app, "uiAnimations", "true") == "true",
         "customAccent": get_setting_or(app, "customAccent", ""),
+        "language": get_setting_or(app, "language", "system"),
         "logDir": crate::paths::display_path(&crate::paths::logs_dir()),
         "logFile": crate::paths::display_path(&crate::paths::log_file_path()),
         "backupDir": crate::paths::display_path(&crate::paths::backups_dir()),
@@ -85,15 +87,22 @@ pub fn get_settings(app: &AppState) -> Value {
 
 pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
     if !ALLOWED_SETTING_KEYS.contains(&key) {
-        return format!("⚠ 不允许修改内部设置项: {}", key);
+        return crate::i18n::app_tf(app, "settings.disallowKey", &[("key", key)]);
+    }
+    if key == "language" && !crate::i18n::ALLOWED_LANGUAGE_VALUES.contains(&value) {
+        return crate::i18n::app_tf(app, "settings.invalidLanguage", &[("value", value)]);
     }
     if key == "floatOpacity" && !value.parse::<f64>().is_ok_and(|v| v.is_finite()) {
-        return "⚠ 无效的透明度数值".into();
+        return crate::i18n::app_t(app, "settings.invalidOpacity");
     }
     let previous_value = get_setting_or(app, key, "");
     if key == "launchAtLogin" {
         if let Err(e) = crate::autostart::set_launch_at_login(value == "true") {
-            return format!("⚠ 无法设置开机启动: {}", e);
+            return crate::i18n::app_tf(
+                app,
+                "settings.launchAtLoginFailed",
+                &[("error", &e.to_string())],
+            );
         }
     }
     let mut started_for_autostart = false;
@@ -103,7 +112,11 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             if !app.gateway.is_running() {
                 let port = gateway_port(app);
                 if !app.gateway.start(port, app.clone(), app.models_dev.clone()) {
-                    return format!("⚠ 无法启动本地路由网关（端口 {} 可能被占用）", port);
+                    return crate::i18n::app_tf(
+                        app,
+                        "settings.gatewayStartFailedPort",
+                        &[("port", &port.to_string())],
+                    );
                 }
                 started_for_autostart = true;
             }
@@ -128,7 +141,11 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
                         &format!("恢复本地路由网关监听失败（端口 {}）", port),
                     );
                 }
-                return format!("⚠ 切换局域网监听失败（端口 {} 可能被占用）", port);
+                return crate::i18n::app_tf(
+                    app,
+                    "settings.gatewayLanFailed",
+                    &[("port", &port.to_string())],
+                );
             }
             restarted_for_lan = true;
         }
@@ -162,7 +179,7 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
         if key == "launchAtLogin" {
             let _ = crate::autostart::set_launch_at_login(previous_value == "true");
         }
-        return format!("⚠ 保存设置失败: {}", e);
+        return crate::i18n::app_tf(app, "settings.saveFailed", &[("error", &e.to_string())]);
     }
     // Widget-layout keys notify the desktop companion listeners immediately.
     if key == "quotaDisplayMode"
@@ -207,7 +224,28 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             crate::window::refresh_float_backdrop(handle, app);
         }
     }
+    if key == "language" {
+        app.emit_language_changed();
+        if let Some(handle) = app.app_handle.get() {
+            crate::window::refresh_tray_menu(handle, app);
+            crate::window::refresh_float_title(handle, app);
+        }
+    }
     String::new()
+}
+
+pub fn set_runtime_locale(app: &AppState, locale_tag: &str) {
+    let Some(loc) = crate::i18n::Locale::from_tag(locale_tag) else {
+        return;
+    };
+    app.set_runtime_system_locale(loc);
+    let pref = get_setting_or(app, "language", "system");
+    if pref == "system" {
+        if let Some(handle) = app.app_handle.get() {
+            crate::window::refresh_tray_menu(handle, app);
+            crate::window::refresh_float_title(handle, app);
+        }
+    }
 }
 
 pub fn set_gateway_port(app: &AppState, port: u16) -> String {
@@ -227,7 +265,11 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
                     &format!("恢复原端口 {} 失败", previous_port),
                 );
             }
-            return format!("⚠ 无法在端口 {} 启动本地路由网关（端口可能被占用）", port);
+            return crate::i18n::app_tf(
+                app,
+                "settings.gatewayPortStartFailed",
+                &[("port", &port.to_string())],
+            );
         }
     }
     app.gateway.port.store(port, Ordering::SeqCst);
@@ -245,16 +287,23 @@ pub fn set_gateway_port(app: &AppState, port: u16) -> String {
                 );
             }
         }
-        return format!("⚠ 保存路由端口失败: {}", e);
+        return crate::i18n::app_tf(app, "settings.savePortFailed", &[("error", &e.to_string())]);
     }
     app.notify_sync_dirty();
-    with_refreshed_agents(app, format!("✓ 路由端口已设为 {}", port))
+    with_refreshed_agents(
+        app,
+        crate::i18n::app_tf(app, "settings.portSaved", &[("port", &port.to_string())]),
+    )
 }
 
 pub fn set_gateway_api_key(app: &AppState, api_key: &str) -> String {
     let trimmed = api_key.trim();
     if let Err(e) = set_setting(app, "gatewayApiKey", trimmed) {
-        return format!("⚠ 保存网关 API Key 失败: {}", e);
+        return crate::i18n::app_tf(
+            app,
+            "settings.saveApiKeyFailed",
+            &[("error", &e.to_string())],
+        );
     }
     let token = if trimmed.is_empty() {
         None
@@ -264,9 +313,9 @@ pub fn set_gateway_api_key(app: &AppState, api_key: &str) -> String {
     app.gateway.set_expected_auth_token(token.clone());
     crate::gateway_auth::set_active_gateway_token(token);
     let msg = if trimmed.is_empty() {
-        "✓ 已关闭网关 API Key 验证".to_string()
+        crate::i18n::app_t(app, "settings.apiKeyDisabled")
     } else {
-        "✓ 网关 API Key 已保存".to_string()
+        crate::i18n::app_t(app, "settings.apiKeySaved")
     };
     with_refreshed_agents(app, msg)
 }
@@ -274,13 +323,21 @@ pub fn set_gateway_api_key(app: &AppState, api_key: &str) -> String {
 pub fn gateway_toggle(app: &AppState) -> String {
     if app.gateway.is_running() {
         app.gateway.stop();
-        "路由已停止".into()
+        crate::i18n::app_t(app, "settings.gatewayStopped")
     } else {
         let port = gateway_port(app);
         if app.gateway.start(port, app.clone(), app.models_dev.clone()) {
-            format!("✓ 路由已开启（127.0.0.1:{}）", port)
+            crate::i18n::app_tf(
+                app,
+                "settings.gatewayStarted",
+                &[("port", &port.to_string())],
+            )
         } else {
-            format!("⚠ 路由开启失败（端口 {} 可能被占用）", port)
+            crate::i18n::app_tf(
+                app,
+                "settings.gatewayToggleFailed",
+                &[("port", &port.to_string())],
+            )
         }
     }
 }
@@ -291,9 +348,17 @@ pub fn gateway_start(app: &AppState) -> String {
     }
     let port = gateway_port(app);
     if app.gateway.start(port, app.clone(), app.models_dev.clone()) {
-        format!("✓ 路由已开启（127.0.0.1:{}）", port)
+        crate::i18n::app_tf(
+            app,
+            "settings.gatewayStarted",
+            &[("port", &port.to_string())],
+        )
     } else {
-        format!("⚠ 路由开启失败（端口 {} 可能被占用）", port)
+        crate::i18n::app_tf(
+            app,
+            "settings.gatewayToggleFailed",
+            &[("port", &port.to_string())],
+        )
     }
 }
 
@@ -302,7 +367,7 @@ pub fn gateway_stop(app: &AppState) -> String {
         return String::new();
     }
     app.gateway.stop();
-    "路由已停止".into()
+    crate::i18n::app_t(app, "settings.gatewayStopped")
 }
 
 pub fn icon_data_uri(app: &AppState, name: &str, color_hex: &str) -> String {

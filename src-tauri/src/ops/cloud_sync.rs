@@ -44,19 +44,27 @@ pub struct CloudSyncConfigInput {
 }
 
 fn resolve_candidate_config(
+    app: &AppState,
     existing: &CloudSyncConfig,
     input: &CloudSyncConfigInput,
 ) -> Result<CloudSyncConfig, String> {
     if input.sync_interval_seconds < MIN_SYNC_INTERVAL_SECONDS as i64 {
-        return Err(format!(
-            "定时同步间隔不能小于 {} 秒",
-            MIN_SYNC_INTERVAL_SECONDS
+        return Err(crate::i18n::app_tf(
+            app,
+            "cloudSync.intervalTooSmall",
+            &[("min", &MIN_SYNC_INTERVAL_SECONDS.to_string())],
         ));
     }
     let provider = match input.provider.trim() {
         "icloud" => "icloud".to_string(),
         "s3" => "s3".to_string(),
-        other => return Err(format!("不支持的同步方式: {}", other)),
+        other => {
+            return Err(crate::i18n::app_tf(
+                app,
+                "cloudSync.unsupportedProvider",
+                &[("provider", other)],
+            ))
+        }
     };
     let profile = cloud_sync::icloud::validate_profile_name(&input.profile)?;
 
@@ -149,7 +157,7 @@ pub fn get_cloud_sync_state(app: &AppState) -> Value {
 
 pub fn save_cloud_sync_config(app: &AppState, input: CloudSyncConfigInput) -> Result<String, String> {
     let existing = cloud_sync::load_config(app);
-    let candidate = resolve_candidate_config(&existing, &input)?;
+    let candidate = resolve_candidate_config(app, &existing, &input)?;
 
     if candidate.enabled {
         // 启用时强制校验后端凭据或本地 iCloud 目录可初始化
@@ -193,7 +201,7 @@ pub fn save_cloud_sync_config(app: &AppState, input: CloudSyncConfigInput) -> Re
         app.notify_sync_dirty();
     }
 
-    Ok("✓ 云同步配置已保存".into())
+    Ok(crate::i18n::app_t(app, "cloudSync.savedOk"))
 }
 
 pub fn clear_cloud_sync_config(app: &AppState) -> Result<String, String> {
@@ -201,14 +209,14 @@ pub fn clear_cloud_sync_config(app: &AppState) -> Result<String, String> {
         let db = app
             .db
             .lock()
-            .map_err(|_| "内部数据库锁异常".to_string())?;
+            .map_err(|_| crate::i18n::app_t(app, "common.dbLockError"))?;
         let _ = db.delete_setting(SETTINGS_KEY_CONFIG);
         let _ = db.delete_setting(SETTINGS_KEY_STATUS);
     }
     cloud_sync::save_status(app, &CloudSyncStatus::default());
     app.cloud_sync.notify_config_changed();
     app.emit_cloud_sync_updated();
-    Ok("已清除云同步配置".into())
+    Ok(crate::i18n::app_t(app, "cloudSync.clearedOk"))
 }
 
 pub async fn test_cloud_sync_connection(
@@ -216,19 +224,20 @@ pub async fn test_cloud_sync_connection(
     input: CloudSyncConfigInput,
 ) -> Result<String, String> {
     let existing = cloud_sync::load_config(app);
-    let candidate = resolve_candidate_config(&existing, &input)?;
+    let candidate = resolve_candidate_config(app, &existing, &input)?;
     let backend = StorageBackend::from_config(&candidate)?;
     backend.test_connection().await?;
     Ok(match &backend {
-        StorageBackend::Icloud(s) => {
-            format!(
-                "✓ iCloud 服务目录已就绪：{}",
-                crate::paths::display_path(s.profile_dir())
-            )
-        }
-        StorageBackend::S3(_) => {
-            format!("✓ S3 兼容存储连接成功（存储桶：{}）", candidate.s3.bucket)
-        }
+        StorageBackend::Icloud(s) => crate::i18n::app_tf(
+            app,
+            "cloudSync.icloudReady",
+            &[("path", &crate::paths::display_path(s.profile_dir()))],
+        ),
+        StorageBackend::S3(_) => crate::i18n::app_tf(
+            app,
+            "cloudSync.s3Connected",
+            &[("bucket", &candidate.s3.bucket)],
+        ),
     })
 }
 
@@ -243,16 +252,18 @@ pub async fn download_cloud_sync(app: &AppState) -> Result<String, String> {
     match outcome {
         DownloadOutcome::Applied { warnings } => {
             if warnings.is_empty() {
-                Ok("✓ 已从云端下载并应用最新备份（已保留最近一次本地回滚备份）".into())
+                Ok(crate::i18n::app_t(app, "cloudSync.downloadedOk"))
             } else {
-                Ok(format!(
-                    "✓ 已从云端下载并应用最新备份（部分联动提示：{}）",
-                    warnings.join("；")
+                let joined = warnings.join("；");
+                Ok(crate::i18n::app_tf(
+                    app,
+                    "cloudSync.downloadedWarnings",
+                    &[("warnings", &joined)],
                 ))
             }
         }
-        DownloadOutcome::UpToDate => Ok("✓ 当前已是最新备份".into()),
-        DownloadOutcome::NoRemoteBackup => Err("云端暂无可用备份".into()),
+        DownloadOutcome::UpToDate => Ok(crate::i18n::app_t(app, "cloudSync.upToDate")),
+        DownloadOutcome::NoRemoteBackup => Err(crate::i18n::app_t(app, "cloudSync.noRemoteBackup")),
     }
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, type McpServer, type McpTestResult } from "../api";
+import i18n from "../i18n";
 
 export type McpTestState = {
   status: "testing" | "ok" | "error";
@@ -90,9 +91,9 @@ export function useMcpTestsState({
         }
       }
       if (failCount === 0) {
-        toast(`✓ MCP 验证完成：全部 ${okCount} 个可用`);
+        toast(i18n.t("mcp.testAllOk", { ok: okCount }));
       } else {
-        toast(`⚠ MCP 验证完成：${okCount} 个可用，${failCount} 个不可用`);
+        toast(i18n.t("mcp.testAllMixed", { ok: okCount, fail: failCount }));
       }
     } finally {
       if (mcpBatchSeqRef.current === batchSeq) {

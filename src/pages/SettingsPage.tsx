@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   App as AntApp,
@@ -31,6 +32,12 @@ import { useSnapshot, useToast, useUpdater } from "../store";
 import { api, FLOAT_EFFECTS } from "../api";
 import { openReleasePage } from "../utils/openRelease";
 import { accentPalette, notifyThemeChanged, notifyWidgetModeChanged } from "../theme";
+import {
+  NATIVE_LANGUAGE_LABELS,
+  SUPPORTED_LOCALES,
+  applyLanguagePreference,
+  notifyLanguageChanged,
+} from "../i18n";
 import { CollapsibleSidebar, SurfaceCard } from "../components/ui";
 import CloudSyncSection from "../components/CloudSyncSection";
 import {
@@ -41,15 +48,6 @@ import {
 
 const { Sider, Content } = Layout;
 const { Text, Title, Paragraph } = Typography;
-
-const CATEGORIES = [
-  { key: "0", label: "常规" },
-  { key: "1", label: "外观与颜色" },
-  { key: "2", label: "本地路由网关" },
-  { key: "3", label: "安全与备份" },
-  { key: "4", label: "桌面伴侣" },
-  { key: "5", label: "插件与关于" },
-];
 
 const IS_WINDOWS =
   typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
@@ -98,7 +96,29 @@ function SettingRow({
 
 export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) {
   const { modal } = AntApp.useApp();
+  const { t } = useTranslation();
   const { settings, agents, subscriptions, run, reload } = useSnapshot();
+  const categories = useMemo(
+    () => [
+      { key: "0", label: t("settings.categories.general") },
+      { key: "1", label: t("settings.categories.appearance") },
+      { key: "2", label: t("settings.categories.gateway") },
+      { key: "3", label: t("settings.categories.security") },
+      { key: "4", label: t("settings.categories.companion") },
+      { key: "5", label: t("settings.categories.about") },
+    ],
+    [t]
+  );
+  const languageOptions = useMemo(
+    () => [
+      { value: "system", label: t("settings.general.languageSystem") },
+      ...SUPPORTED_LOCALES.map((loc) => ({
+        value: loc,
+        label: NATIVE_LANGUAGE_LABELS[loc],
+      })),
+    ],
+    [t]
+  );
   const toast = useToast();
   const { updateInfo, setUpdateInfo } = useUpdater();
   const { token } = theme.useToken();
@@ -246,7 +266,11 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const saveSetting = async (key: string, value: string, successMsg?: string): Promise<boolean> => {
     try {
       const msg = await api.setSetting(key, value);
-      toast(msg || successMsg || "✓ 设置已保存");
+      if (key === "language" && (!msg || !msg.startsWith("⚠"))) {
+        applyLanguagePreference(value);
+        notifyLanguageChanged();
+      }
+      toast(msg || successMsg || t("settings.saved"));
       await reload();
       if (
         key.startsWith("theme") ||
@@ -262,7 +286,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
       }
       return !msg || !msg.startsWith("⚠");
     } catch (e) {
-      toast(`⚠ 保存设置失败: ${String(e)}`);
+      toast(t("settings.saveFailed", { error: String(e) }));
       return false;
     }
   };
@@ -270,9 +294,9 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
   const copyToClipboard = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      toast(`✓ 已复制${label}`);
+      toast(t("common.copyLabelSuccess", { label }));
     } catch {
-      toast(`⚠ 复制${label}失败`);
+      toast(t("common.copyLabelFailed", { label }));
     }
   };
 
@@ -282,19 +306,19 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         return (
           <Flex vertical gap={14}>
             <div>
-              <Title level={4} style={{ margin: 0 }}>常规</Title>
+              <Title level={4} style={{ margin: 0 }}>{t("settings.general.title")}</Title>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                配置应用启动行为与默认交互。
+                {t("settings.general.desc")}
               </Paragraph>
             </div>
             <SurfaceCard
-              title="启动行为"
+              title={t("settings.general.startupCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="开机自动启动"
-                description="登录系统后自动在后台运行额度刷新与本地路由"
+                label={t("settings.general.launchAtLogin")}
+                description={t("settings.general.launchAtLoginDesc")}
               >
                 <Switch
                   checked={settings.launchAtLogin}
@@ -302,8 +326,8 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 />
               </SettingRow>
               <SettingRow
-                label="静默启动"
-                description="启动时不显示主窗口，仅在菜单栏保留图标"
+                label={t("settings.general.silentStart")}
+                description={t("settings.general.silentStartDesc")}
                 last
               >
                 <Switch
@@ -313,21 +337,32 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               </SettingRow>
             </SurfaceCard>
             <SurfaceCard
-              title="显示偏好"
+              title={t("settings.general.displayCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="额度显示口径"
-                description="进度条与百分比展示使用量或残余量"
+                label={t("settings.general.language")}
+                description={t("settings.general.languageDesc")}
+              >
+                <Select
+                  value={settings.language || "system"}
+                  style={{ width: 168 }}
+                  options={languageOptions}
+                  onChange={(v) => saveSetting("language", v)}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("settings.general.quotaDisplayMode")}
+                description={t("settings.general.quotaDisplayModeDesc")}
                 last
               >
                 <Segmented
                   value={settings.quotaDisplayMode}
                   onChange={(v) => saveSetting("quotaDisplayMode", String(v))}
                   options={[
-                    { label: "已用", value: "used" },
-                    { label: "剩余", value: "remaining" },
+                    { label: t("settings.general.quotaUsed"), value: "used" },
+                    { label: t("settings.general.quotaRemaining"), value: "remaining" },
                   ]}
                 />
               </SettingRow>
@@ -338,47 +373,47 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         return (
           <Flex vertical gap={14}>
             <div>
-              <Title level={4} style={{ margin: 0 }}>外观与颜色</Title>
+              <Title level={4} style={{ margin: 0 }}>{t("settings.appearance.title")}</Title>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                配置应用的视觉主题模式、对比度与浅色/深色配色方案。
+                {t("settings.appearance.desc")}
               </Paragraph>
             </div>
             <SurfaceCard
-              title="基础外观"
+              title={t("settings.appearance.baseCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="界面动画"
-                description="侧栏折叠、模型列表展开与页面切换时使用过渡动效；关闭后立即切换"
+                label={t("settings.appearance.uiAnimations")}
+                description={t("settings.appearance.uiAnimationsDesc")}
               >
                 <Switch
                   checked={settings.uiAnimations !== false}
                   onChange={(v) => saveSetting("uiAnimations", String(v))}
                 />
               </SettingRow>
-              <SettingRow label="主题模式">
+              <SettingRow label={t("settings.appearance.themeMode")}>
                 <Segmented
                   value={settings.themeMode}
                   onChange={(v) => saveSetting("themeMode", String(v))}
                   options={[
-                    { label: "跟随系统", value: "system" },
-                    { label: "浅色", value: "light" },
-                    { label: "深色", value: "dark" },
+                    { label: t("settings.appearance.themeSystem"), value: "system" },
+                    { label: t("settings.appearance.themeLight"), value: "light" },
+                    { label: t("settings.appearance.themeDark"), value: "dark" },
                   ]}
                 />
               </SettingRow>
-              <SettingRow label="对比度">
+              <SettingRow label={t("settings.appearance.contrast")}>
                 <Segmented
                   value={settings.highContrast ? "hc" : "normal"}
                   onChange={(v) => saveSetting("highContrast", String(v === "hc"))}
                   options={[
-                    { label: "默认", value: "normal" },
-                    { label: "高对比", value: "hc" },
+                    { label: t("settings.appearance.contrastNormal"), value: "normal" },
+                    { label: t("settings.appearance.contrastHigh"), value: "hc" },
                   ]}
                 />
               </SettingRow>
-              <SettingRow label="全局强调色" last>
+              <SettingRow label={t("settings.appearance.accentColor")} last>
                 <Space>
                   {accentPalette().map((c) => {
                     const active = (settings.customAccent || "").toLowerCase() === c.toLowerCase();
@@ -386,7 +421,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                       <button
                         key={c}
                         type="button"
-                        aria-label={`强调色 ${c}`}
+                        aria-label={t("settings.appearance.accentAria", { color: c })}
                         onClick={() => saveSetting("customAccent", c)}
                         style={{
                           width: 22,
@@ -409,29 +444,29 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               </SettingRow>
             </SurfaceCard>
             <SurfaceCard
-              title="配色预设"
+              title={t("settings.appearance.presetsCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
-              <SettingRow label="浅色主题预设">
+              <SettingRow label={t("settings.appearance.lightPreset")}>
                 <Segmented
                   value={settings.lightPreset}
                   onChange={(v) => saveSetting("lightPreset", String(v))}
                   options={[
-                    { label: "默认浅色", value: "default" },
-                    { label: "柔和米白", value: "warm" },
-                    { label: "极简纯白", value: "pure" },
+                    { label: t("settings.appearance.lightDefault"), value: "default" },
+                    { label: t("settings.appearance.lightWarm"), value: "warm" },
+                    { label: t("settings.appearance.lightPure"), value: "pure" },
                   ]}
                 />
               </SettingRow>
-              <SettingRow label="深色主题预设" last>
+              <SettingRow label={t("settings.appearance.darkPreset")} last>
                 <Segmented
                   value={settings.darkPreset}
                   onChange={(v) => saveSetting("darkPreset", String(v))}
                   options={[
-                    { label: "默认深色", value: "default" },
-                    { label: "纯粹黑", value: "oled" },
-                    { label: "午夜蓝", value: "midnight" },
+                    { label: t("settings.appearance.darkDefault"), value: "default" },
+                    { label: t("settings.appearance.darkOled"), value: "oled" },
+                    { label: t("settings.appearance.darkMidnight"), value: "midnight" },
                   ]}
                 />
               </SettingRow>
@@ -451,27 +486,29 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
           <Flex vertical gap={14}>
             <div>
               <Flex align="center" gap={10} wrap="wrap">
-                <Title level={4} style={{ margin: 0 }}>本地路由网关</Title>
+                <Title level={4} style={{ margin: 0 }}>{t("settings.gateway.title")}</Title>
                 <Tag
                   color={gatewayRunning ? "success" : "default"}
                   style={{ marginInlineEnd: 0, borderRadius: 999, paddingInline: 10 }}
                 >
-                  {gatewayRunning ? `运行中 · ${bindHost}:${activePort}` : "未启动"}
+                  {gatewayRunning
+                    ? t("settings.gateway.statusRunning", { host: bindHost, port: activePort })
+                    : t("settings.gateway.statusStopped")}
                 </Tag>
               </Flex>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                配置本地 HTTP/SSE 路由监听策略，并将自定义 Agent 接入 OpenAI 兼容接口。
+                {t("settings.gateway.desc")}
               </Paragraph>
             </div>
 
             <SurfaceCard
-              title="服务与网络"
+              title={t("settings.gateway.serviceCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="开启本地路由网关"
-                description="启用后在后台持续提供本地代理与协议转换服务"
+                label={t("settings.gateway.enableGateway")}
+                description={t("settings.gateway.enableGatewayDesc")}
               >
                 <Switch
                   checked={settings.gatewayAutoStart}
@@ -479,8 +516,8 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 />
               </SettingRow>
               <SettingRow
-                label="监听端口"
-                description={`用于「本地路由」模式的转发入口 (${bindHost}:Port)`}
+                label={t("settings.gateway.listenPort")}
+                description={t("settings.gateway.listenPortDesc", { host: bindHost })}
               >
                 <Space size={8}>
                   <InputNumber
@@ -494,19 +531,19 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   <Button
                     onClick={() => {
                       if (port === null || !Number.isInteger(port) || port < 1024 || port > 65535) {
-                        toast("⚠ 端口需为 1024–65535 之间的整数");
+                        toast(t("settings.gateway.portInvalid"));
                         return;
                       }
                       run(() => api.setGatewayPort(port));
                     }}
                   >
-                    保存端口
+                    {t("settings.gateway.savePort")}
                   </Button>
                 </Space>
               </SettingRow>
               <SettingRow
-                label="允许局域网连接"
-                description="开启后监听 0.0.0.0，允许同一局域网设备访问；建议同时设置 API Key"
+                label={t("settings.gateway.allowLan")}
+                description={t("settings.gateway.allowLanDesc")}
                 last
               >
                 <Switch
@@ -517,14 +554,14 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             </SurfaceCard>
 
             <SurfaceCard
-              title="自定义 Agent 接入"
+              title={t("settings.gateway.customAgentCard")}
               size="small"
               extra={
                 <Tag
                   color={hasSavedApiKey ? "success" : "default"}
                   style={{ marginInlineEnd: 0 }}
                 >
-                  {hasSavedApiKey ? "已启用 Key 验证" : "未启用 Key 验证"}
+                  {hasSavedApiKey ? t("settings.gateway.keyEnabled") : t("settings.gateway.keyDisabled")}
                 </Tag>
               }
               styles={{ body: { padding: "14px 16px" } }}
@@ -532,7 +569,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               <Flex vertical gap={16}>
                 <Flex vertical gap={6}>
                   <Flex justify="space-between" align="center" gap={12} wrap="wrap">
-                    <Text strong style={{ fontSize: 13 }}>OpenAI Chat 接口 URL</Text>
+                    <Text strong style={{ fontSize: 13 }}>{t("settings.gateway.openaiUrlTitle")}</Text>
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       Base URL: <Text code style={{ fontSize: 12 }}>{baseUrl}</Text>
                     </Text>
@@ -545,14 +582,14 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                     />
                     <Button
                       icon={<CopyOutlined />}
-                      onClick={() => void copyToClipboard(chatUrl, "接口地址")}
+                      onClick={() => void copyToClipboard(chatUrl, t("settings.gateway.copyUrlLabel"))}
                     >
-                      复制 URL
+                      {t("settings.gateway.copyUrl")}
                     </Button>
                     <Button
-                      onClick={() => void copyToClipboard(baseUrl, " Base URL")}
+                      onClick={() => void copyToClipboard(baseUrl, t("settings.gateway.copyBaseLabel"))}
                     >
-                      复制 Base
+                      {t("settings.gateway.copyBase")}
                     </Button>
                   </Flex>
                 </Flex>
@@ -569,7 +606,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   <Flex gap={8} align="center">
                     <Input.Password
                       value={gatewayApiKey}
-                      placeholder="留空不验证 API Key"
+                      placeholder={t("settings.gateway.apiKeyPlaceholder")}
                       onChange={(e) => setGatewayApiKey(e.target.value)}
                       style={{ flex: 1, fontFamily: "monospace" }}
                     />
@@ -579,25 +616,25 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                         setGatewayApiKey(generateGatewayApiKey());
                       }}
                     >
-                      生成
+                      {t("settings.gateway.generateKey")}
                     </Button>
                     <Button
                       icon={<CopyOutlined />}
                       disabled={!gatewayApiKey.trim()}
-                      onClick={() => void copyToClipboard(gatewayApiKey.trim(), " API Key")}
+                      onClick={() => void copyToClipboard(gatewayApiKey.trim(), "API Key")}
                     >
-                      复制
+                      {t("common.copy")}
                     </Button>
                     <Button
                       type={hasUnsavedApiKey ? "primary" : "default"}
                       icon={<SaveOutlined />}
                       onClick={() => run(() => api.setGatewayApiKey(gatewayApiKey))}
                     >
-                      保存
+                      {t("common.save")}
                     </Button>
                   </Flex>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    支持手动输入或随机生成；清空并保存后，网关将不再验证 API Key。
+                    {t("settings.gateway.apiKeyHint")}
                   </Text>
                 </Flex>
               </Flex>
@@ -609,52 +646,56 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         return (
           <Flex vertical gap={14}>
             <div>
-              <Title level={4} style={{ margin: 0 }}>安全与备份</Title>
+              <Title level={4} style={{ margin: 0 }}>{t("settings.security.title")}</Title>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                本地凭证加密与 Agent 原始配置文件备份。
+                {t("settings.security.desc")}
               </Paragraph>
             </div>
             <SurfaceCard
-              title="安全状态与本地目录"
+              title={t("settings.security.cardTitle")}
               size="small"
               extra={
                 <Tag color="success" style={{ marginInlineEnd: 0 }}>
-                  本地密钥已加密
+                  {t("settings.security.encryptedBadge")}
                 </Tag>
               }
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="本地密钥加密"
-                description="API Key 使用本地主密钥加密存储"
+                label={t("settings.security.localEncryption")}
+                description={t("settings.security.localEncryptionDesc")}
               >
-                <Text type="success">已保护</Text>
+                <Text type="success">{t("settings.security.protected")}</Text>
               </SettingRow>
               <SettingRow
-                label="备份目录"
+                label={t("settings.security.backupDir")}
                 description={<Text code>{settings.backupDir}</Text>}
               >
                 <Button
                   size="small"
                   onClick={() => {
-                    api.openBackupDir().catch((e) => toast(`⚠ 打开备份目录失败: ${String(e)}`));
+                    api.openBackupDir().catch((e) =>
+                      toast(t("settings.security.openBackupDirFailed", { error: String(e) }))
+                    );
                   }}
                 >
-                  打开备份目录
+                  {t("settings.security.openBackupDir")}
                 </Button>
               </SettingRow>
               <SettingRow
-                label="运行日志"
+                label={t("settings.security.logFile")}
                 description={<Text code>{settings.logFile}</Text>}
                 last
               >
                 <Button
                   size="small"
                   onClick={() => {
-                    api.openLogDir().catch((e) => toast(`⚠ 打开日志目录失败: ${String(e)}`));
+                    api.openLogDir().catch((e) =>
+                      toast(t("settings.security.openLogDirFailed", { error: String(e) }))
+                    );
                   }}
                 >
-                  打开日志目录
+                  {t("settings.security.openLogDir")}
                 </Button>
               </SettingRow>
             </SurfaceCard>
@@ -665,19 +706,19 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
         return (
           <Flex vertical gap={14}>
             <div>
-              <Title level={4} style={{ margin: 0 }}>桌面伴侣</Title>
+              <Title level={4} style={{ margin: 0 }}>{t("settings.companion.title")}</Title>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                配置 macOS 小组件与桌面悬浮窗的展示顺序及样式。
+                {t("settings.companion.desc")}
               </Paragraph>
             </div>
             <SurfaceCard
-              title="悬浮窗"
+              title={t("settings.companion.floatCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="显示悬浮窗"
-                description="显示或隐藏「AI 额度总览」悬浮窗（与顶部悬浮窗总览按钮等效）"
+                label={t("settings.companion.showFloat")}
+                description={t("settings.companion.showFloatDesc")}
               >
                 <Switch
                   checked={settings.floatVisible}
@@ -685,8 +726,8 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 />
               </SettingRow>
               <SettingRow
-                label="悬浮窗透明度"
-                description="调整「AI 额度总览」悬浮窗的整体不透明度"
+                label={t("settings.companion.floatOpacity")}
+                description={t("settings.companion.floatOpacityDesc")}
                 last={!IS_WINDOWS}
               >
                 <Flex align="center" gap={8} style={{ width: 220 }}>
@@ -709,10 +750,12 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                       void api
                         .setFloatingOpacity(v / 100)
                         .then(() => {
-                          toast(`✓ 悬浮窗透明度已设为 ${v}%`);
+                          toast(t("settings.companion.floatOpacitySaved", { value: v }));
                           return reload();
                         })
-                        .catch((e) => toast(`⚠ 设置悬浮窗透明度失败: ${String(e)}`));
+                        .catch((e) =>
+                          toast(t("settings.companion.floatOpacityFailed", { error: String(e) }))
+                        );
                     }}
                     style={{ flex: 1 }}
                   />
@@ -723,32 +766,34 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               </SettingRow>
               {IS_WINDOWS && (
                 <SettingRow
-                  label="悬浮窗背景材质"
-                  description="Windows 11 原生 DWM 材质：Acrylic 为半透明模糊，Mica 为偏不透明的壁纸质感"
+                  label={t("settings.companion.floatEffect")}
+                  description={t("settings.companion.floatEffectDesc")}
                   last
                 >
                   <Select
                     value={settings.floatEffect}
                     style={{ width: 220 }}
                     options={[
-                      { value: FLOAT_EFFECTS.ACRYLIC, label: "Acrylic（亚克力 · 半透明模糊）" },
-                      { value: FLOAT_EFFECTS.MICA, label: "Mica（壁纸质感）" },
-                      { value: FLOAT_EFFECTS.MICA_ALT, label: "Mica Alt（壁纸质感 · 更强）" },
-                      { value: FLOAT_EFFECTS.NONE, label: "关闭（普通半透明）" },
+                      { value: FLOAT_EFFECTS.ACRYLIC, label: t("settings.companion.effectAcrylic") },
+                      { value: FLOAT_EFFECTS.MICA, label: t("settings.companion.effectMica") },
+                      { value: FLOAT_EFFECTS.MICA_ALT, label: t("settings.companion.effectMicaAlt") },
+                      { value: FLOAT_EFFECTS.NONE, label: t("settings.companion.effectNone") },
                     ]}
-                    onChange={(v) => saveSetting("floatEffect", v, "✓ 已切换悬浮窗背景材质")}
+                    onChange={(v) =>
+                      saveSetting("floatEffect", v, t("settings.companion.floatEffectSaved"))
+                    }
                   />
                 </SettingRow>
               )}
             </SurfaceCard>
             <SurfaceCard
-              title="小组件样式"
+              title={t("settings.companion.widgetStyleCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="macOS 小组件单条进度条"
-                description="StepFun 等仅有一个进度条的账号在桌面小组件中的宽度"
+                label={t("settings.companion.singleBarLabel")}
+                description={t("settings.companion.singleBarDesc")}
                 last
               >
                 <Segmented
@@ -758,29 +803,29 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                       "widgetBarWidthStyle",
                       String(v),
                       v === "halfWidth"
-                        ? "✓ 小组件单条进度条已设为固定半宽"
-                        : "✓ 小组件单条进度条已设为横向拉满"
+                        ? t("settings.companion.barHalfWidthSaved")
+                        : t("settings.companion.barFullWidthSaved")
                     )
                   }
                   options={[
-                    { label: "横向拉满", value: "fullWidth" },
-                    { label: "固定半宽", value: "halfWidth" },
+                    { label: t("settings.companion.barFullWidth"), value: "fullWidth" },
+                    { label: t("settings.companion.barHalfWidth"), value: "halfWidth" },
                   ]}
                 />
               </SettingRow>
             </SurfaceCard>
             <SurfaceCard
-              title="小组件订阅顺序"
+              title={t("settings.companion.widgetOrderCard")}
               size="small"
               extra={
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  按住拖拽调整顺序
+                  {t("settings.companion.dragHint")}
                 </Text>
               }
               styles={orderedWidgetSubs.length > 0 ? { body: { padding: "4px 16px" } } : undefined}
             >
               {orderedWidgetSubs.length === 0 ? (
-                <Text type="secondary">暂无开启桌面小组件展示的订阅，可在「订阅池」中开启。</Text>
+                <Text type="secondary">{t("settings.companion.emptyWidgetSubs")}</Text>
               ) : (
                 <List
                   size="small"
@@ -886,7 +931,11 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                             <Text>{s.name}</Text>
                             <Tag style={{ marginInlineEnd: 0 }}>{s.providerId}</Tag>
                             <Tag color="default" style={{ marginInlineEnd: 0 }}>
-                              {s.quotaMode === "balance" ? "余额" : s.quotaMode === "none" ? "无额度" : "窗口"}
+                              {s.quotaMode === "balance"
+                                ? t("settings.companion.modeBalance")
+                                : s.quotaMode === "none"
+                                ? t("settings.companion.modeNone")
+                                : t("settings.companion.modeWindow")}
                             </Tag>
                           </Space>
                         </List.Item>
@@ -896,7 +945,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 />
               )}
               <Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 8 }}>
-                提示：取消勾选的供应商不会出现在 AI 额度总览与小组件中；配置为「不查询额度」的供应商不会在此列表中显示。
+                {t("settings.companion.widgetSubsHint")}
               </Text>
             </SurfaceCard>
           </Flex>
@@ -906,7 +955,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
           <Flex vertical gap={14}>
             <div>
               <Flex align="center" gap={10} wrap="wrap">
-                <Title level={4} style={{ margin: 0 }}>插件与关于</Title>
+                <Title level={4} style={{ margin: 0 }}>{t("settings.about.title")}</Title>
                 {(appVersion || showBuildTime) && (
                   <Tag
                     color={updateInfo?.hasUpdate ? "warning" : "default"}
@@ -924,20 +973,23 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 )}
               </Flex>
               <Paragraph type="secondary" style={{ marginTop: 6, marginBottom: 0 }}>
-                查看已加载的 Agent 适配器、Provider 插件与扩展目录。
+                {t("settings.about.desc")}
               </Paragraph>
             </div>
             <SurfaceCard
-              title="版本与更新"
+              title={t("settings.about.updateCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="当前版本"
+                label={t("settings.about.currentVersion")}
                 description={
                   updateInfo?.hasUpdate
-                    ? `发现新版本 ${updateInfo.latestVersion}（当前 ${updateInfo.currentVersion}）`
-                    : "检查是否有可用的新版本"
+                    ? t("settings.about.newVersionFound", {
+                        latest: updateInfo.latestVersion,
+                        current: updateInfo.currentVersion,
+                      })
+                    : t("settings.about.checkUpdateDesc")
                 }
                 last
               >
@@ -964,38 +1016,46 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                           const info = await api.checkForUpdates();
                           if (info.hasUpdate) {
                             setUpdateInfo(info);
-                            toast(`发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}）`);
+                            toast(
+                              t("settings.about.newVersionFound", {
+                                latest: info.latestVersion,
+                                current: info.currentVersion,
+                              })
+                            );
                             modal.confirm({
-                              title: "发现新版本",
-                              content: `发现新版本 ${info.latestVersion}（当前 ${info.currentVersion}），是否前往下载？`,
-                              okText: "前往下载",
-                              cancelText: "取消",
+                              title: t("settings.about.newVersionModalTitle"),
+                              content: t("settings.about.newVersionModalContent", {
+                                latest: info.latestVersion,
+                                current: info.currentVersion,
+                              }),
+                              okText: t("settings.about.goDownload"),
+                              cancelText: t("common.cancel"),
                               onOk: () => openReleasePage(info, modal),
                             });
                           } else {
                             setUpdateInfo(null);
-                            toast("当前已是最新版本");
+                            toast(t("settings.about.upToDate"));
                           }
                         } catch {
-                          toast("⚠ 检查更新失败");
+                          toast(t("settings.about.checkUpdateFailed"));
                         } finally {
                           setCheckingUpdate(false);
                         }
                       })();
                     }}
                   >
-                    {updateInfo?.hasUpdate ? "下载更新" : "检查更新"}
+                    {updateInfo?.hasUpdate ? t("settings.about.downloadUpdate") : t("settings.about.checkUpdate")}
                   </Button>
                 </Space>
               </SettingRow>
             </SurfaceCard>
             <SurfaceCard
-              title="扩展与目录"
+              title={t("settings.about.extCard")}
               size="small"
               styles={{ body: { padding: "4px 16px" } }}
             >
               <SettingRow
-                label="Skills 目录"
+                label={t("settings.about.skillsDir")}
                 description={<Text code>{settings.centralSkillsDir}</Text>}
               >
                 <Button
@@ -1004,15 +1064,20 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   onClick={() => {
                     api
                       .openSkillsDir()
-                      .catch((e) => toast(`⚠ 打开 Skills 目录失败: ${String(e)}`));
+                      .catch((e) =>
+                        toast(t("settings.about.openSkillsDirFailed", { error: String(e) }))
+                      );
                   }}
                 >
-                  {IS_WINDOWS ? "在资源管理器中打开" : "在访达中打开"}
+                  {IS_WINDOWS ? t("settings.about.openInExplorer") : t("settings.about.openInFinder")}
                 </Button>
               </SettingRow>
-              <SettingRow label="加载统计" last>
+              <SettingRow label={t("settings.about.loadStats")} last>
                 <Text type="secondary">
-                  已加载 Agent 适配器 {agents.length} 个 · 已加载订阅 {subscriptions.length} 个
+                  {t("settings.about.loadStatsValue", {
+                    agents: agents.length,
+                    subs: subscriptions.length,
+                  })}
                 </Text>
               </SettingRow>
             </SurfaceCard>
@@ -1026,7 +1091,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
       <CollapsibleSidebar open={sidebarOpen} width={210}>
         <Sider width={210} style={{ height: "100%", background: "transparent", borderRight: "1px solid rgba(128,128,128,0.18)" }}>
           <div style={{ padding: "14px 16px 6px" }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>全局设置</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>{t("settings.sidebarTitle")}</Text>
           </div>
           <Menu
             mode="inline"
@@ -1034,7 +1099,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
             onClick={({ key }) => {
               setCategory(key);
             }}
-            items={CATEGORIES}
+            items={categories}
             style={{ borderInlineEnd: "none", background: "transparent" }}
           />
         </Sider>

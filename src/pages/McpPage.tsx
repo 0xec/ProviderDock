@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   Alert,
   Button,
@@ -30,6 +32,7 @@ import { api, type McpServer } from "../api";
 import { Icon } from "../components/Icon";
 import { Collapsible, Pill, staggerDelay, toHex } from "../components/ui";
 import { cardSurface, isDarkMode } from "../theme";
+import { localizeMcpDesc } from "../i18n/backendLabels";
 
 const { Text, Title } = Typography;
 
@@ -42,9 +45,9 @@ function isSourceDesc(desc: string) {
   return desc.trim().startsWith("扫描自 ");
 }
 
-function formatTestTooltip(state: McpTestState): string {
+function formatTestTooltip(state: McpTestState, t: TFunction): string {
   if (state.status === "testing") {
-    return "正在验证 MCP 服务…";
+    return t("mcp.testingTooltip");
   }
   const serverInfo = [
     state.serverName?.trim() || "",
@@ -53,14 +56,15 @@ function formatTestTooltip(state: McpTestState): string {
     .filter(Boolean)
     .join(" ");
   if (state.status === "ok") {
-    const ms = state.latencyMs != null ? `（${state.latencyMs}ms）` : "";
-    return `验证成功${ms}${serverInfo ? ` · ${serverInfo}` : ""}`;
+    const ms = state.latencyMs != null ? ` (${state.latencyMs}ms)` : "";
+    return t("mcp.testOk", { ms, info: serverInfo ? ` · ${serverInfo}` : "" });
   }
-  const ms = state.latencyMs != null ? `（${state.latencyMs}ms）` : "";
-  return `验证失败${ms}：${state.message || "无法连接"}`;
+  const ms = state.latencyMs != null ? ` (${state.latencyMs}ms)` : "";
+  return t("mcp.testFail", { ms, reason: state.message || t("mcp.cannotConnect") });
 }
 
 export default function McpPage() {
+  const { t } = useTranslation();
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
   const { settings, mcpServers, agents, run, reload } = useSnapshot();
@@ -101,7 +105,7 @@ export default function McpPage() {
         copyTimerRef.current = null;
       }, 1500);
     } catch {
-      toast("⚠ 复制失败，请手动选中复制");
+      toast(t("mcp.copyFailed"));
     }
   };
 
@@ -155,26 +159,26 @@ export default function McpPage() {
       const name = (v.name ?? "").trim();
       const transport = (v.transport ?? "").trim();
       if (!name) {
-        setError("请输入 MCP 名称");
+        setError(t("mcp.errNameRequired"));
         return;
       }
       if (!transport) {
-        setError(isRemote ? "请输入远程服务器 URL" : "请输入本地启动命令");
+        setError(isRemote ? t("mcp.errUrlRequired") : t("mcp.errCommandRequired"));
         return;
       }
       if (isRemote && !isRemoteTransport(transport)) {
-        setError("远程服务器地址需以 http:// 或 https:// 开头");
+        setError(t("mcp.errRemoteScheme"));
         return;
       }
       if (!isRemote && isRemoteTransport(transport)) {
-        setError("本地命令不能填写 http:// 或 https:// 地址，请切换为远程模式");
+        setError(t("mcp.errLocalScheme"));
         return;
       }
       let headers: Record<string, string> | undefined;
       if (isRemote && headerRows.some((r) => r.key.trim() || r.value.trim())) {
         const parsed = rowsToRecord(headerRows, true, true);
         if (!parsed) {
-          setError("请求头格式错误：每行需为合法的 KEY: VALUE，且 KEY 不能为空或重复");
+          setError(t("mcp.errHeadersFormat"));
           return;
         }
         headers = parsed;
@@ -183,14 +187,14 @@ export default function McpPage() {
       if (!isRemote && envRows.some((r) => r.key.trim() || r.value.trim())) {
         const parsed = rowsToRecord(envRows, false, false);
         if (!parsed) {
-          setError("环境变量格式错误：每行需为合法的 KEY: VALUE，且 KEY 不能为空或重复");
+          setError(t("mcp.errEnvFormat"));
           return;
         }
         env = parsed;
       }
       const msg = await api.saveMcp(editing?.id ?? "", name, transport, v.desc ?? "", headers, env);
       if (!msg || msg.trim().startsWith("⚠") || msg.includes("失败")) {
-        setError(msg || "保存 MCP 失败");
+        setError(msg || t("mcp.errSaveFailed"));
         return;
       }
       if (editing?.id) clearMcpTest(editing.id);
@@ -199,7 +203,7 @@ export default function McpPage() {
       await reload();
     } catch (e: any) {
       if (e?.errorFields) return;
-      setError(`保存失败: ${String(e?.message ?? e)}`);
+      setError(t("mcp.errSaveException", { error: String(e?.message ?? e) }));
     } finally {
       setSaving(false);
     }
@@ -212,9 +216,9 @@ export default function McpPage() {
       <Flex vertical gap={16}>
       <Flex align="center" gap={12}>
         <Flex vertical flex={1} gap={2}>
-          <Title level={4} style={{ margin: 0, fontWeight: 600 }}>统一 MCP 服务器池</Title>
+          <Title level={4} style={{ margin: 0, fontWeight: 600 }}>{t("mcp.title")}</Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            集中维护本地命令或远程 MCP 服务器，可编辑、删除并同步至对应 Agent
+            {t("mcp.subtitle")}
           </Text>
         </Flex>
         {mcpServers.length >= 2 && (
@@ -223,11 +227,11 @@ export default function McpPage() {
             loading={testingAllMcp}
             onClick={() => void testAllMcp()}
           >
-            验证所有MCP是否可用
+            {t("mcp.testAll")}
           </Button>
         )}
-        <Button onClick={() => run(() => api.scanMcp())}>扫描本地</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openNew}>添加 MCP</Button>
+        <Button onClick={() => run(() => api.scanMcp())}>{t("mcp.scanLocal")}</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openNew}>{t("mcp.addMcp")}</Button>
       </Flex>
 
       {mcpServers.length === 0 ? (
@@ -238,12 +242,12 @@ export default function McpPage() {
           }}
         >
           <Flex vertical align="center" gap={10}>
-            <Text strong>暂无 MCP 服务器</Text>
+            <Text strong>{t("mcp.emptyTitle")}</Text>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              点击「添加 MCP」配置本地命令（stdio）或远程服务器（HTTP / SSE）
+              {t("mcp.emptyDesc")}
             </Text>
             <Button type="primary" icon={<PlusOutlined />} onClick={openNew} style={{ marginTop: 4 }}>
-              添加 MCP
+              {t("mcp.addMcp")}
             </Button>
           </Flex>
         </div>
@@ -257,7 +261,7 @@ export default function McpPage() {
           {mcpServers.map((m, idx) => {
             const remote = isRemoteTransport(m.transport);
             const trimmedDesc = (m.desc ?? "").trim();
-            const sourceLabel = isSourceDesc(trimmedDesc) ? trimmedDesc : "";
+            const sourceLabel = isSourceDesc(trimmedDesc) ? localizeMcpDesc(trimmedDesc, t) : "";
             const customDesc = sourceLabel ? "" : trimmedDesc;
             const testState = mcpTestStates[m.id];
             return (
@@ -274,9 +278,9 @@ export default function McpPage() {
                   <Flex align="center" justify="space-between" gap={12}>
                     <Flex align="center" gap={8} wrap style={{ minWidth: 0, flex: 1 }}>
                       {testState && (
-                        <Tooltip title={formatTestTooltip(testState)} mouseEnterDelay={0.15}>
+                        <Tooltip title={formatTestTooltip(testState, t)} mouseEnterDelay={0.15}>
                           <span
-                            aria-label={formatTestTooltip(testState)}
+                            aria-label={formatTestTooltip(testState, t)}
                             style={{
                               display: "inline-flex",
                               alignItems: "center",
@@ -328,12 +332,12 @@ export default function McpPage() {
                           color: remote ? "#AF52DE" : token.colorTextSecondary,
                         }}
                       >
-                        {remote ? "远程服务器" : "本地命令"}
+                        {remote ? t("mcp.remoteBadge") : t("mcp.localBadge")}
                         {remote && m.headers && Object.keys(m.headers).length > 0
-                          ? ` · ${Object.keys(m.headers).length} 个请求头`
+                          ? t("mcp.headersCount", { count: Object.keys(m.headers).length })
                           : ""}
                         {!remote && m.env && Object.keys(m.env).length > 0
-                          ? ` · ${Object.keys(m.env).length} 个环境变量`
+                          ? t("mcp.envCount", { count: Object.keys(m.env).length })
                           : ""}
                       </span>
                       {sourceLabel && <Pill tone="accent">{sourceLabel}</Pill>}
@@ -347,15 +351,15 @@ export default function McpPage() {
                         loading={testState?.status === "testing"}
                         onClick={() => void testMcp(m.id)}
                       >
-                        测试
+                        {t("common.test")}
                       </Button>
                       <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(m)}>
-                        编辑
+                        {t("common.edit")}
                       </Button>
                       <Popconfirm
-                        title={`删除 MCP「${m.name}」？`}
-                        okText="删除"
-                        cancelText="取消"
+                        title={t("mcp.deleteConfirmTitle", { name: m.name })}
+                        okText={t("common.delete")}
+                        cancelText={t("common.cancel")}
                         okButtonProps={{ danger: true }}
                         onConfirm={() => {
                           clearMcpTest(m.id);
@@ -363,7 +367,7 @@ export default function McpPage() {
                         }}
                       >
                         <Button type="text" size="small" danger icon={<DeleteOutlined />}>
-                          删除
+                          {t("common.delete")}
                         </Button>
                       </Popconfirm>
                     </Space>
@@ -391,7 +395,7 @@ export default function McpPage() {
                       readOnly
                       size="small"
                       value={m.transport}
-                      aria-label={remote ? "远程服务器 URL" : "本地启动命令"}
+                      aria-label={remote ? t("mcp.remoteAria") : t("mcp.localAria")}
                       prefix={
                         remote ? (
                           <LinkOutlined style={{ color: token.colorTextTertiary, fontSize: 12 }} />
@@ -400,11 +404,11 @@ export default function McpPage() {
                         )
                       }
                       suffix={
-                        <Tooltip title={copiedId === m.id ? "已复制" : "复制"}>
+                        <Tooltip title={copiedId === m.id ? t("common.copied") : t("common.copy")}>
                           <Button
                             type="text"
                             size="small"
-                            aria-label={copiedId === m.id ? "已复制" : "复制"}
+                            aria-label={copiedId === m.id ? t("common.copied") : t("common.copy")}
                             icon={
                               copiedId === m.id ? (
                                 <CheckOutlined style={{ fontSize: 12, color: token.colorSuccess }} />
@@ -443,7 +447,7 @@ export default function McpPage() {
                         return (
                           <Tooltip
                             key={a.id}
-                            title={`${a.name}${on ? "（已同步）" : "（未同步）"}`}
+                            title={on ? t("mcp.syncedTooltip", { name: a.name }) : t("mcp.unsyncedTooltip", { name: a.name })}
                             mouseEnterDelay={0.15}
                           >
                             <button
@@ -484,38 +488,38 @@ export default function McpPage() {
         </div>
       )}
 
-      <Modal open={open} title={editing ? "编辑 MCP" : "添加 MCP"} onCancel={() => setOpen(false)} onOk={save} confirmLoading={saving} okText="保存" cancelText="取消" width={520}>
+      <Modal open={open} title={editing ? t("mcp.modalEditTitle") : t("mcp.modalAddTitle")} onCancel={() => setOpen(false)} onOk={save} confirmLoading={saving} okText={t("common.save")} cancelText={t("common.cancel")} width={520}>
         <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
-          <Form.Item label="服务类型">
+          <Form.Item label={t("mcp.serviceType")}>
             <Segmented
               value={isRemote ? "remote" : "local"}
               onChange={(v) => {
                 setIsRemote(v === "remote");
                 setError("");
               }}
-              options={[{ label: "本地命令", value: "local" }, { label: "远程服务器", value: "remote" }]}
+              options={[{ label: t("mcp.localBadge"), value: "local" }, { label: t("mcp.remoteBadge"), value: "remote" }]}
             />
           </Form.Item>
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: "请填写名称" }]}>
-            <Input placeholder="例如: filesystem / context7" onChange={() => setError("")} />
+          <Form.Item name="name" label={t("mcp.nameLabel")} rules={[{ required: true, message: t("mcp.nameRequired") }]}>
+            <Input placeholder={t("mcp.namePlaceholder")} onChange={() => setError("")} />
           </Form.Item>
           <Form.Item
             name="transport"
-            label={isRemote ? "服务器 URL" : "启动命令"}
-            rules={[{ required: true, message: isRemote ? "请填写服务器 URL" : "请填写启动命令" }]}
+            label={isRemote ? t("mcp.urlLabel") : t("mcp.commandLabel")}
+            rules={[{ required: true, message: isRemote ? t("mcp.urlRequired") : t("mcp.commandRequired") }]}
           >
             <Input
               placeholder={isRemote ? "https://mcp.example.com/mcp" : "npx -y @modelcontextprotocol/server-filesystem /path"}
               onChange={() => setError("")}
             />
           </Form.Item>
-          <Form.Item name="desc" label="描述">
-            <Input placeholder="可选：简短说明该 MCP 的用途" />
+          <Form.Item name="desc" label={t("mcp.descLabel")}>
+            <Input placeholder={t("mcp.descPlaceholder")} />
           </Form.Item>
           <Collapsible open={!isRemote}>
             <Form.Item
-              label="环境变量（可选）"
-              extra="以 KEY: VALUE 方式填写，仅本地命令生效，写入各 Agent 的 MCP env 配置"
+              label={t("mcp.envLabel")}
+              extra={t("mcp.envExtra")}
               style={{ marginBottom: 12 }}
             >
               <Flex vertical gap={8}>
@@ -548,7 +552,7 @@ export default function McpPage() {
                       type="text"
                       danger
                       icon={<MinusCircleOutlined />}
-                      aria-label="删除环境变量"
+                      aria-label={t("mcp.deleteEnvAria")}
                       onClick={() => setEnvRows((prev) => prev.filter((_, i) => i !== index))}
                     />
                   </Flex>
@@ -559,15 +563,15 @@ export default function McpPage() {
                   icon={<PlusOutlined />}
                   onClick={() => setEnvRows((prev) => [...prev, makeKvRow()])}
                 >
-                  添加环境变量
+                  {t("mcp.addEnv")}
                 </Button>
               </Flex>
             </Form.Item>
           </Collapsible>
           <Collapsible open={isRemote}>
             <Form.Item
-              label="请求头（可选）"
-              extra="以 KEY: VALUE 方式填写，调用该远程 MCP 时会附带这些请求头（如 Authorization: Bearer xxx）"
+              label={t("mcp.headersLabel")}
+              extra={t("mcp.headersExtra")}
               style={{ marginBottom: 12 }}
             >
               <Flex vertical gap={8}>
@@ -600,7 +604,7 @@ export default function McpPage() {
                       type="text"
                       danger
                       icon={<MinusCircleOutlined />}
-                      aria-label="删除请求头"
+                      aria-label={t("mcp.deleteHeaderAria")}
                       onClick={() => setHeaderRows((prev) => prev.filter((_, i) => i !== index))}
                     />
                   </Flex>
@@ -611,7 +615,7 @@ export default function McpPage() {
                   icon={<PlusOutlined />}
                   onClick={() => setHeaderRows((prev) => [...prev, makeKvRow()])}
                 >
-                  添加请求头
+                  {t("mcp.addHeader")}
                 </Button>
               </Flex>
             </Form.Item>

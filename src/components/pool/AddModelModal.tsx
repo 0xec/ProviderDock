@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Alert, App as AntApp, Button, Checkbox, Empty, Flex, Input, Modal, Tag, Typography } from "antd";
 import { PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { api, type Subscription } from "../../api";
@@ -6,6 +7,7 @@ import { api, type Subscription } from "../../api";
 const { Text } = Typography;
 
 export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; sub: Subscription; onClose: () => void; onDone: (msg: string) => void }) {
+  const { t } = useTranslation();
   const [remote, setRemote] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
@@ -50,17 +52,17 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
       setRemote(list);
       const clean = (r.toast || "").replace(/^[✓⟳★↺⚠]\s*/u, "").trim();
       if (r.ok) {
-        if (!silent) message.success(clean || `已拉取 ${list.length} 个远端模型`);
+        if (!silent) message.success(clean || t("pool.addModelModal.fetchedToast", { count: list.length }));
       } else {
-        const reason = r.error ?? "拉取失败";
+        const reason = r.error ?? t("pool.addModelModal.fetchFailedFallback");
         setErr(reason);
-        message.error(`拉取 /models 失败: ${reason}`);
+        message.error(t("pool.addModelModal.fetchFailed", { error: reason }));
       }
     } catch (e) {
       if (reqId !== fetchSeqRef.current) return;
       const reason = e instanceof Error ? e.message : String(e);
       setErr(reason);
-      message.error(`拉取 /models 失败: ${reason}`);
+      message.error(t("pool.addModelModal.fetchFailed", { error: reason }));
     } finally {
       if (reqId === fetchSeqRef.current) {
         setLoading(false);
@@ -90,9 +92,9 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
     if (validSelected.length === 0) return onClose();
     setSubmitting(true);
     try {
-      onDone((await api.addModels(sub.id, validSelected)) || "已添加模型");
+      onDone((await api.addModels(sub.id, validSelected)) || t("pool.addModelModal.addedFallback"));
     } catch (e) {
-      message.error(`添加模型失败: ${e instanceof Error ? e.message : String(e)}`);
+      message.error(t("pool.addModelModal.addFailed", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setSubmitting(false);
     }
@@ -102,9 +104,9 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
     if (submitting || !trimmedQuery) return;
     setSubmitting(true);
     try {
-      onDone((await api.addModels(sub.id, [trimmedQuery])) || "已添加模型");
+      onDone((await api.addModels(sub.id, [trimmedQuery])) || t("pool.addModelModal.addedFallback"));
     } catch (e) {
-      message.error(`添加模型失败: ${e instanceof Error ? e.message : String(e)}`);
+      message.error(t("pool.addModelModal.addFailed", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setSubmitting(false);
     }
@@ -133,31 +135,31 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
   return (
     <Modal
       open={open}
-      title={`向「${sub.name}」添加模型`}
+      title={t("pool.addModelModal.title", { name: sub.name })}
       onCancel={onClose}
       onOk={add}
       confirmLoading={submitting}
-      okText={validSelected.length > 0 ? `添加 (${validSelected.length})` : "添加"}
+      okText={validSelected.length > 0 ? t("pool.addModelModal.okAddCount", { count: validSelected.length }) : t("pool.addModelModal.okAdd")}
       okButtonProps={{ disabled: validSelected.length === 0 }}
-      cancelText="取消"
+      cancelText={t("common.cancel")}
       width={600}
     >
       <Flex justify="space-between" align="center" style={{ marginBottom: 10 }}>
         <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void fetchRemote(false)}>
-          拉取远端模型 (/models)
+          {t("pool.addModelModal.fetchButton")}
         </Button>
         <Text type="secondary" style={{ fontSize: 12 }}>
           {remote.length > 0
-            ? `共 ${remote.length} 个远端模型${validSelected.length > 0 ? ` · 已选 ${validSelected.length}` : ""}`
+            ? `${t("pool.addModelModal.fetchedCount", { count: remote.length })}${validSelected.length > 0 ? t("pool.addModelModal.selectedCount", { count: validSelected.length }) : ""}`
             : loading
-              ? "正在拉取 /models…"
-              : "点击左侧按钮拉取远端模型"}
+              ? t("pool.addModelModal.fetching")
+              : t("pool.addModelModal.clickToFetch")}
         </Text>
       </Flex>
       <Input
         allowClear
         prefix={<SearchOutlined />}
-        placeholder="输入关键词实时过滤模型 ID..."
+        placeholder={t("pool.addModelModal.searchPlaceholder")}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         style={{ marginBottom: 12 }}
@@ -171,16 +173,16 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
             disabled={filteredAvailable.length === 0}
             onChange={toggleAll}
           >
-            全选当前可添加项（{filteredAvailable.length}）
+            {t("pool.addModelModal.selectAllAvailable", { count: filteredAvailable.length })}
           </Checkbox>
-          <Text type="secondary" style={{ fontSize: 12 }}>已添加的模型会显示为「已存在」</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{t("pool.addModelModal.alreadyExistsHint")}</Text>
         </Flex>
       )}
       <div style={{ maxHeight: 360, overflow: "auto" }}>
         {remote.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无远端模型列表，请点击上方按钮拉取" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("pool.addModelModal.emptyRemote")} />
         ) : filteredRemote.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`未找到匹配「${trimmedQuery}」的模型`} />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("pool.addModelModal.emptyFiltered", { query: trimmedQuery })} />
         ) : (
           <Flex vertical gap={6}>
             {filteredRemote.map((id) => (
@@ -191,7 +193,7 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
                 onChange={(e) => toggleOne(id, e.target.checked)}
               >
                 <Text code>{id}</Text>
-                {existing.has(id) && <Tag style={{ marginLeft: 8 }}>已存在</Tag>}
+                {existing.has(id) && <Tag style={{ marginLeft: 8 }}>{t("pool.addModelModal.existsTag")}</Tag>}
               </Checkbox>
             ))}
           </Flex>
@@ -200,10 +202,10 @@ export function AddModelModal({ open, sub, onClose, onDone }: { open: boolean; s
       {canAddCustom && (
         <Flex justify="space-between" align="center" style={{ marginTop: 10 }}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            列表外模型？可直接添加自定义 ID
+            {t("pool.addModelModal.customHint")}
           </Text>
           <Button size="small" icon={<PlusOutlined />} onClick={addCustom}>
-            添加自定义模型「{trimmedQuery}」
+            {t("pool.addModelModal.addCustomButton", { id: trimmedQuery })}
           </Button>
         </Flex>
       )}

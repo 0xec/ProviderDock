@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   createContext,
   useContext,
@@ -207,10 +208,11 @@ export function useUpdater(): UpdateCtxT {
 
 export function useQuotaView() {
   const { settings } = useSnapshot();
+  const { t } = useTranslation();
   const remaining = settings.quotaDisplayMode === "remaining";
   /** Turn a stored "remaining %" into the number shown, honouring the display mode. */
   const display = (remainingPercent: number) =>
     remaining ? remainingPercent : 100 - remainingPercent;
-  const label = remaining ? "余" : "已用";
+  const label = remaining ? t("quota.remainingShort") : t("quota.usedShort");
   return { remaining, display, label };
 }

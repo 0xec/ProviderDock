@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./global.css";
+import "./i18n";
 import { startScrollbarAutoHide } from "./utils/scrollbarAutoHide";
 
 // The floating desktop widget is a separate frameless window loaded from

@@ -67,6 +67,7 @@ pub struct AppInner {
     pub cloud_sync: Arc<CloudSyncRuntime>,
     available_update: Mutex<Option<UpdateInfo>>,
     on_subscriptions_updated: OnceLock<SubscriptionsUpdatedHook>,
+    runtime_system_locale: RwLock<Option<crate::i18n::Locale>>,
 }
 
 pub type AppState = Arc<AppInner>;
@@ -127,6 +128,7 @@ impl AppInner {
             cloud_sync: Arc::new(CloudSyncRuntime::new()),
             available_update: Mutex::new(None),
             on_subscriptions_updated: OnceLock::new(),
+            runtime_system_locale: RwLock::new(None),
         })
     }
 
@@ -156,6 +158,7 @@ impl AppInner {
             cloud_sync: Arc::new(CloudSyncRuntime::new()),
             available_update: Mutex::new(None),
             on_subscriptions_updated: OnceLock::new(),
+            runtime_system_locale: RwLock::new(None),
         })
     }
 
@@ -256,9 +259,25 @@ impl AppInner {
         }
     }
 
+    pub fn set_runtime_system_locale(&self, locale: crate::i18n::Locale) {
+        if let Ok(mut g) = self.runtime_system_locale.write() {
+            *g = Some(locale);
+        }
+    }
+
+    pub fn runtime_system_locale(&self) -> Option<crate::i18n::Locale> {
+        self.runtime_system_locale.read().ok().and_then(|g| *g)
+    }
+
     pub fn emit_theme_changed(&self) {
         if let Some(handle) = self.app_handle.get() {
             let _ = handle.emit("theme-changed", &json!({}));
+        }
+    }
+
+    pub fn emit_language_changed(&self) {
+        if let Some(handle) = self.app_handle.get() {
+            let _ = handle.emit("language-changed", &json!({}));
         }
     }
 

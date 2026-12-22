@@ -35,21 +35,44 @@ pub fn apply_silent_start(app: &tauri::AppHandle, state: &AppState) {
     }
 }
 
-pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::image::Image;
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    locale: crate::i18n::Locale,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
-    use tauri::tray::TrayIconBuilder;
 
-    let open = MenuItemBuilder::with_id("tray_open", "打开窗口").build(app)?;
-    let float_toggle =
-        MenuItemBuilder::with_id("tray_float_toggle", "显示/隐藏悬浮窗总览").build(app)?;
-    let quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
-    let menu = MenuBuilder::new(app)
+    let open = MenuItemBuilder::with_id("tray_open", crate::i18n::t(locale, "tray.open"))
+        .build(app)?;
+    let float_toggle = MenuItemBuilder::with_id(
+        "tray_float_toggle",
+        crate::i18n::t(locale, "tray.floatToggle"),
+    )
+    .build(app)?;
+    let quit = MenuItemBuilder::with_id("tray_quit", crate::i18n::t(locale, "tray.quit"))
+        .build(app)?;
+    MenuBuilder::new(app)
         .item(&open)
         .item(&float_toggle)
         .separator()
         .item(&quit)
-        .build()?;
+        .build()
+}
+
+pub fn refresh_tray_menu(app: &tauri::AppHandle, state: &AppState) {
+    let Some(tray) = app.tray_by_id("providerdock-tray") else {
+        return;
+    };
+    let locale = crate::i18n::resolve_locale(state);
+    if let Ok(menu) = build_tray_menu(app, locale) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+pub fn setup_tray(app: &tauri::AppHandle, state: &AppState) -> tauri::Result<()> {
+    use tauri::image::Image;
+    use tauri::tray::TrayIconBuilder;
+
+    let menu = build_tray_menu(app, crate::i18n::resolve_locale(state))?;
 
     #[cfg(target_os = "macos")]
     let builder = {

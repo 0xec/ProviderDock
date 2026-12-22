@@ -10,24 +10,22 @@ import {
 } from "@ant-design/icons";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import zhCN from "antd/locale/zh_CN";
+import { useTranslation } from "react-i18next";
 import { api, FLOAT_EFFECTS, type Settings, type Subscription } from "./api";
 import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings, WIDGET_MODE_EVENT } from "./theme";
 import { BrandAvatar, staggerDelay } from "./components/ui";
 import { formatResetCountdown } from "./utils/format";
+import { useAppLanguage } from "./i18n";
+import {
+  localizeQuotaMetric,
+  localizeQuotaShortTag,
+  localizeQuotaWindowLabel,
+} from "./i18n/backendLabels";
 
 const { Text } = Typography;
 
 const CARD_SIZE = { width: 380, height: 330 };
 const PILL_SIZE = { width: 210, height: 46 };
-
-function shortWindowTag(label: string): string {
-  const s = label.trim().toLowerCase();
-  if (s === "5h" || s.includes("5小时") || s.includes("5 hour")) return "5h";
-  if (s === "week" || s === "weekly" || s === "7d" || s.includes("周")) return "W";
-  if (s === "month" || s === "monthly" || s === "30d" || s.includes("月")) return "M";
-  return label;
-}
 
 function useWidgetSnapshot() {
   const [snap, setSnap] = useState<{ subscriptions: Subscription[]; settings: Settings } | null>(null);
@@ -69,6 +67,7 @@ function useWidgetSnapshot() {
 }
 
 function WidgetBody({ dark }: { dark: boolean }) {
+  const { t } = useTranslation();
   const { snap, reload } = useWidgetSnapshot();
   const [mini, setMini] = useState(false);
   const [ready, setReady] = useState(false);
@@ -196,8 +195,8 @@ function WidgetBody({ dark }: { dark: boolean }) {
         bestText = text;
       }
     }
-    return bestText || "尚未刷新";
-  }, [subs]);
+    return bestText || t("widget.notRefreshedYet");
+  }, [subs, t]);
 
   const refreshAll = async () => {
     if (refreshingRef.current) return;
@@ -286,9 +285,9 @@ function WidgetBody({ dark }: { dark: boolean }) {
         }}
       >
         <Text type="success">●</Text>
-        <Text strong style={{ color: textPrimary }}>AI 额度</Text>
+        <Text strong style={{ color: textPrimary }}>{t("widget.pillTitle")}</Text>
         <div style={{ flex: 1 }} />
-        <Tooltip title="展开">
+        <Tooltip title={t("widget.expand")}>
           <Button type="text" size="small" icon={<ExpandOutlined />} onClick={() => setMiniMode(false)} />
         </Tooltip>
       </div>
@@ -324,9 +323,9 @@ function WidgetBody({ dark }: { dark: boolean }) {
         justify="space-between"
         style={{ marginBottom: 4, flexShrink: 0 }}
       >
-        <Text style={{ fontSize: 12, fontWeight: 500, color: textMuted }}>AI 额度总览</Text>
+        <Text style={{ fontSize: 12, fontWeight: 500, color: textMuted }}>{t("widget.title")}</Text>
         <Space size={2}>
-          <Tooltip title={alwaysOnTop ? "已置顶（点击取消总在最前）" : "未置顶（点击设为总在最前）"}>
+          <Tooltip title={alwaysOnTop ? t("widget.pinnedTooltip") : t("widget.unpinnedTooltip")}>
             <Button
               type="text"
               size="small"
@@ -346,7 +345,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
               onClick={toggleAlwaysOnTop}
             />
           </Tooltip>
-          <Tooltip title="刷新全部">
+          <Tooltip title={t("widget.refreshAll")}>
             <Button
               type="text"
               size="small"
@@ -354,7 +353,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
               onClick={refreshAll}
             />
           </Tooltip>
-          <Tooltip title="收起">
+          <Tooltip title={t("widget.collapse")}>
             <Button
               type="text"
               size="small"
@@ -362,7 +361,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
               onClick={() => setMiniMode(true)}
             />
           </Tooltip>
-          <Tooltip title="关闭">
+          <Tooltip title={t("widget.close")}>
             <Button
               type="text"
               size="small"
@@ -386,7 +385,7 @@ function WidgetBody({ dark }: { dark: boolean }) {
         {subs.length === 0 && (
           <Flex align="center" justify="center" style={{ flex: 1 }}>
             <Text style={{ color: textMuted, fontSize: 12 }}>
-              {allSubs.length > 0 ? "暂无悬浮窗显示的订阅" : "暂无订阅"}
+              {allSubs.length > 0 ? t("widget.emptyVisible") : t("widget.emptyAll")}
             </Text>
           </Flex>
         )}
@@ -409,8 +408,8 @@ function WidgetBody({ dark }: { dark: boolean }) {
 
       {/* Footer */}
       <Flex justify="space-between" align="center" style={{ marginTop: 6, flexShrink: 0 }}>
-        <Text style={{ fontSize: 10.5, color: textMuted }}>更新于 {latestRefresh}</Text>
-        <Text style={{ fontSize: 10.5, color: textMuted }}>共 {allSubs.length} 个订阅</Text>
+        <Text style={{ fontSize: 10.5, color: textMuted }}>{t("widget.updatedAt", { time: latestRefresh })}</Text>
+        <Text style={{ fontSize: 10.5, color: textMuted }}>{t("widget.totalSubs", { count: allSubs.length })}</Text>
       </Flex>
     </div>
   );
@@ -439,14 +438,16 @@ function SubRow({
   fillBg: string;
   rowDivider: string;
 }) {
+  const { t } = useTranslation();
   const windows = sub.windows ?? [];
   const metrics = sub.cardMetrics ?? [];
 
   const refreshMins = sub.refreshIntervalMinutes ?? 15;
+  const everyText = t("widget.everyMinutes", { count: refreshMins });
   const subtitle =
     windows.length > 0
-      ? `${windows.map((w) => shortWindowTag(w.label)).join("·")} · 每${refreshMins}m`
-      : `余额 · 每${refreshMins}m`;
+      ? `${windows.map((w) => localizeQuotaShortTag(w, t)).join("·")} · ${everyText}`
+      : `${t("quota.metric.balance")} · ${everyText}`;
 
   return (
     <Flex
@@ -478,10 +479,12 @@ function SubRow({
           {windows.map((w, i) => {
             const has = w.remainingPercent >= 0;
             const p = has ? Math.max(0, Math.min(100, show(w.remainingPercent))) : 0;
+            const wLabel = localizeQuotaWindowLabel(w, t);
+            const resetDisplay = w.resetText ? formatResetCountdown(w.resetText, t, w.resetAtMs) : "";
             return (
               <Tooltip
                 key={i}
-                title={`${w.label}: ${has ? `${remaining ? "剩余" : "已用"} ${p}%` : "未知"}${w.resetText ? ` (${w.resetText})` : ""}`}
+                title={`${wLabel}: ${has ? `${remaining ? t("quota.remaining") : t("quota.used")} ${p}%` : t("common.unknown")}${resetDisplay ? ` (${resetDisplay})` : ""}`}
               >
                 <Flex
                   vertical
@@ -493,7 +496,7 @@ function SubRow({
                 >
                   <Flex align="baseline" gap={3} style={{ minWidth: 0 }}>
                     <Text ellipsis style={{ fontSize: 10, color: textMuted }}>
-                      {w.label}
+                      {wLabel}
                     </Text>
                     <Text strong style={{ fontSize: 11, color: textPrimary, flexShrink: 0 }}>
                       {has ? `${p}%` : "--"}
@@ -520,7 +523,7 @@ function SubRow({
                   </div>
                   {w.resetText ? (
                     <Text ellipsis style={{ fontSize: 9.5, lineHeight: "12px", color: textMuted }}>
-                      {formatResetCountdown(w.resetText)}
+                      {resetDisplay}
                     </Text>
                   ) : null}
                 </Flex>
@@ -531,18 +534,21 @@ function SubRow({
       ) : (
         <Flex align="center" justify="flex-end" gap={12} style={{ flex: 1, minWidth: 0 }}>
           {metrics.length > 0 ? (
-            metrics.map((m, i) => (
-              <Flex key={i} vertical align="flex-end" style={{ minWidth: 0 }}>
-                <Text strong ellipsis style={{ fontSize: 13.5, lineHeight: "17px", color: textPrimary }}>
-                  {m.value}
-                </Text>
-                <Text ellipsis style={{ fontSize: 10, lineHeight: "13px", color: textMuted }}>
-                  {m.label}
-                </Text>
-              </Flex>
-            ))
+            metrics.map((rawMetric, i) => {
+              const m = localizeQuotaMetric(rawMetric, t);
+              return (
+                <Flex key={i} vertical align="flex-end" style={{ minWidth: 0 }}>
+                  <Text strong ellipsis style={{ fontSize: 13.5, lineHeight: "17px", color: textPrimary }}>
+                    {m.value}
+                  </Text>
+                  <Text ellipsis style={{ fontSize: 10, lineHeight: "13px", color: textMuted }}>
+                    {m.label}
+                  </Text>
+                </Flex>
+              );
+            })
           ) : (
-            <Text style={{ fontSize: 11, color: textMuted }}>{sub.balanceText || "待查询"}</Text>
+            <Text style={{ fontSize: 11, color: textMuted }}>{sub.balanceText || t("quota.value.pending")}</Text>
           )}
         </Flex>
       )}
@@ -552,10 +558,11 @@ function SubRow({
 
 export default function FloatingWidget() {
   const { config, settings } = useThemeSettings();
+  const { antdLocale } = useAppLanguage(settings?.language);
   const dark = isDarkMode(settings);
 
   return (
-    <ConfigProvider locale={zhCN} theme={config}>
+    <ConfigProvider locale={antdLocale} theme={config}>
       <AntApp style={{ height: "100%" }}>
         <WidgetBody dark={dark} />
       </AntApp>

@@ -31,6 +31,7 @@ export const EMPTY_SETTINGS: Settings = {
   highContrast: false,
   uiAnimations: true,
   customAccent: "",
+  language: "system",
   logDir: "",
   logFile: "",
   backupDir: "",

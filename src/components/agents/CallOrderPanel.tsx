@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Button, Empty, Flex, Tooltip, Typography, theme as antdTheme } from "antd";
 import {
   ArrowDownOutlined,
@@ -33,6 +34,7 @@ export function CallOrderPanel({
   onSetDefault,
   onRemove,
 }: CallOrderPanelProps) {
+  const { t } = useTranslation();
   const { settings } = useSnapshot();
   const { token } = antdTheme.useToken();
   const dark = isDarkMode(settings);
@@ -55,10 +57,10 @@ export function CallOrderPanel({
 
   const defaultBinding = bindings.find((b) => b.isDefault) ?? null;
   const subtitle = !enabled
-    ? "启用 Agent 后按 #1 → 末尾顺序写入配置"
+    ? t("agents.order.subtitleDisabled")
     : routeMode === "proxy"
-    ? "按 #1 → 末尾顺序作为主用与容灾回退链，修改实时写入网关"
-    : "按 #1 → 末尾顺序排序，修改实时写入配置";
+    ? t("agents.order.subtitleProxy")
+    : t("agents.order.subtitleDirect");
 
   const defaultBadgeStyle = dark
     ? { background: "rgba(250, 173, 20, 0.16)", color: "#FBBF24" }
@@ -85,7 +87,7 @@ export function CallOrderPanel({
         <Flex align="center" justify="space-between" gap={8}>
           <Flex align="center" gap={8} style={{ minWidth: 0 }}>
             <Text strong style={{ fontSize: 14, lineHeight: "20px" }}>
-              调用顺序
+              {t("agents.order.title")}
             </Text>
             <span
               style={{
@@ -103,7 +105,7 @@ export function CallOrderPanel({
             </span>
           </Flex>
           <Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap", flexShrink: 0 }}>
-            ★ 默认 · ↑↓ 调序
+            {t("agents.order.legend")}
           </Text>
         </Flex>
         <Text type="secondary" style={{ fontSize: 12, lineHeight: "17px" }}>
@@ -117,7 +119,7 @@ export function CallOrderPanel({
           <Flex align="center" justify="center" style={{ height: "100%", padding: 24 }}>
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="尚未启用任何模型，从左侧挑选加入"
+              description={t("agents.order.empty")}
             />
           </Flex>
         ) : (
@@ -230,7 +232,7 @@ export function CallOrderPanel({
                   </Text>
                   <Flex vertical style={{ flex: 1, minWidth: 0 }}>
                     <Flex align="center" gap={6} style={{ minWidth: 0 }}>
-                      <Tooltip title={hasCustomName ? `模型 ID：${b.modelId}` : undefined}>
+                      <Tooltip title={hasCustomName ? t("agents.modelIdTooltip", { id: b.modelId }) : undefined}>
                         <Text
                           ellipsis
                           style={{
@@ -256,7 +258,7 @@ export function CallOrderPanel({
                             ...defaultBadgeStyle,
                           }}
                         >
-                          默认
+                          {t("agents.order.defaultBadge")}
                         </span>
                       )}
                     </Flex>
@@ -270,7 +272,7 @@ export function CallOrderPanel({
                   </Flex>
 
                   <Flex align="center" gap={1} style={{ flexShrink: 0 }}>
-                    <Tooltip title={b.isDefault ? "默认模型" : "设为默认"}>
+                    <Tooltip title={b.isDefault ? t("agents.order.defaultModel") : t("agents.order.setDefault")}>
                       <Button
                         type="text"
                         size="small"
@@ -285,7 +287,7 @@ export function CallOrderPanel({
                         onClick={() => onSetDefault(b.subId, b.modelId)}
                       />
                     </Tooltip>
-                    <Tooltip title="上移">
+                    <Tooltip title={t("common.moveUp")}>
                       <Button
                         type="text"
                         size="small"
@@ -295,7 +297,7 @@ export function CallOrderPanel({
                         onClick={() => onMove(index, index - 1)}
                       />
                     </Tooltip>
-                    <Tooltip title="下移">
+                    <Tooltip title={t("common.moveDown")}>
                       <Button
                         type="text"
                         size="small"
@@ -305,7 +307,7 @@ export function CallOrderPanel({
                         onClick={() => onMove(index, index + 1)}
                       />
                     </Tooltip>
-                    <Tooltip title="移除">
+                    <Tooltip title={t("common.remove")}>
                       <Button
                         type="text"
                         size="small"
@@ -336,7 +338,7 @@ export function CallOrderPanel({
         }}
       >
         <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>
-          默认入口模型
+          {t("agents.order.defaultEntry")}
         </Text>
         {defaultBinding ? (
           <Tooltip
@@ -355,7 +357,7 @@ export function CallOrderPanel({
           </Tooltip>
         ) : (
           <Text type="secondary" style={{ fontSize: 11.5 }}>
-            未设置
+            {t("agents.order.unset")}
           </Text>
         )}
       </Flex>

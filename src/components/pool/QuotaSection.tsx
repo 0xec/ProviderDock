@@ -1,6 +1,8 @@
 import { Flex, Progress, Typography } from "antd";
+import { useTranslation } from "react-i18next";
 import { useQuotaView } from "../../store";
 import { formatResetCountdown } from "../../utils/format";
+import { localizeQuotaMetric, localizeQuotaWindowLabel } from "../../i18n/backendLabels";
 import type { Subscription } from "../../api";
 import { useMacSurface } from "./surface";
 
@@ -13,6 +15,7 @@ export function quotaColor(percent: number, remaining: boolean) {
 }
 
 export function SubSummary({ sub, selected }: { sub: Subscription; selected: boolean }) {
+  const { t } = useTranslation();
   const { display, label, remaining } = useQuotaView();
   const validWindows = sub.windows.filter((w) => w.remainingPercent >= 0);
   const isFiveHour = (w: (typeof validWindows)[number]) =>
@@ -32,7 +35,11 @@ export function SubSummary({ sub, selected }: { sub: Subscription; selected: boo
 
   if (percent !== undefined) {
     const shownPercent = display(percent);
-    const metricLabel = primaryWindow?.label ?? percentMetric?.label ?? "额度";
+    const metricLabel = primaryWindow
+      ? localizeQuotaWindowLabel(primaryWindow, t)
+      : percentMetric
+      ? localizeQuotaMetric(percentMetric, t).label
+      : t("quota.window.quota");
     const percentColor = selected ? "#FFFFFF" : quotaColor(shownPercent, remaining);
     return (
       <Flex align="center" gap={6} style={{ minWidth: 0 }}>
@@ -52,11 +59,12 @@ export function SubSummary({ sub, selected }: { sub: Subscription; selected: boo
     );
   }
 
-  if (sub.cardMetrics?.[0]?.value) return <>{sub.cardMetrics[0].value}</>;
-  return <>{sub.balanceText || "待查询"}</>;
+  if (sub.cardMetrics?.[0]?.value) return <>{localizeQuotaMetric(sub.cardMetrics[0], t).value}</>;
+  return <>{sub.balanceText || t("quota.value.pending")}</>;
 }
 
 export function QuotaSection({ sub }: { sub: Subscription }) {
+  const { t } = useTranslation();
   const { display, label, remaining } = useQuotaView();
   const { token, borderColor, groupStyle, pillBg } = useMacSurface();
 
@@ -64,8 +72,8 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
     return (
       <div style={{ ...groupStyle, padding: "12px 16px" }}>
         <Flex align="center" justify="space-between">
-          <Text type="secondary" style={{ fontSize: 13 }}>计费模式</Text>
-          <Text style={{ fontSize: 13 }}>自定义接口（不查询额度）</Text>
+          <Text type="secondary" style={{ fontSize: 13 }}>{t("pool.billingMode")}</Text>
+          <Text style={{ fontSize: 13 }}>{t("pool.noQuotaDesc")}</Text>
         </Flex>
       </div>
     );
@@ -76,8 +84,8 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
     ? sub.windows
     : sub.isWindowMode && !hasBalanceData
     ? [
-        { label: "5小时窗口", remainingPercent: -1, resetText: "配置 API Key 后点击「刷新」获取" },
-        { label: "本周 / 月窗口", remainingPercent: -1, resetText: "配置 API Key 后点击「刷新」获取" },
+        { label: "5小时窗口", remainingPercent: -1, resetText: t("pool.configureKeyHint"), period: "5h" },
+        { label: "本周 / 月窗口", remainingPercent: -1, resetText: t("pool.configureKeyHint") },
       ]
     : [];
 
@@ -95,7 +103,7 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
             }}
           >
             <Flex vertical gap={2}>
-              <Text type="secondary" style={{ fontSize: 12 }}>当前可用余额</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>{t("pool.availableBalance")}</Text>
               <Text strong style={{ fontSize: 20, lineHeight: "28px" }}>
                 {sub.balanceText}
               </Text>
@@ -104,12 +112,15 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
           {sub.statusMetrics.length > 0 && (
             <div style={{ padding: "12px 16px" }}>
               <Flex gap={28} wrap>
-                {sub.statusMetrics.map((m, i) => (
-                  <Flex key={i} vertical gap={2}>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
-                    <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
-                  </Flex>
-                ))}
+                {sub.statusMetrics.map((raw, i) => {
+                  const m = localizeQuotaMetric(raw, t);
+                  return (
+                    <Flex key={i} vertical gap={2}>
+                      <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
+                      <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
+                    </Flex>
+                  );
+                })}
               </Flex>
             </div>
           )}
@@ -127,12 +138,13 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
               {windows.map((w, i) => {
                 const has = w.remainingPercent >= 0;
                 const p = has ? Math.max(0, Math.min(100, display(w.remainingPercent))) : 0;
+                const wLabel = localizeQuotaWindowLabel(w, t);
                 return (
                   <div key={i} style={{ ...groupStyle, padding: "12px 16px" }}>
                     <Flex justify="space-between" align="center">
-                      <Text type="secondary" style={{ fontSize: 12 }}>{w.label}</Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>{wLabel}</Text>
                       <Text strong style={{ fontSize: 13, color: has ? quotaColor(p, remaining) : token.colorTextTertiary }}>
-                        {has ? `${label} ${p}%` : "待刷新"}
+                        {has ? `${label} ${p}%` : t("pool.pendingRefresh")}
                       </Text>
                     </Flex>
                     <Progress
@@ -144,14 +156,16 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
                       status={has ? "normal" : "exception"}
                       style={{ margin: "8px 0 6px" }}
                     />
-                    <Text type="secondary" style={{ fontSize: 11 }}>{w.resetText ? formatResetCountdown(w.resetText) : "—"}</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {w.resetText ? formatResetCountdown(w.resetText, t, w.resetAtMs) : "—"}
+                    </Text>
                   </div>
                 );
               })}
               {showBalance && (
                 <div style={{ ...groupStyle, padding: "12px 16px" }}>
                   <Flex vertical justify="space-between" style={{ height: "100%" }}>
-                    <Text type="secondary" style={{ fontSize: 12 }}>当前可用余额</Text>
+                    <Text type="secondary" style={{ fontSize: 12 }}>{t("pool.availableBalance")}</Text>
                     <Text strong style={{ fontSize: 20, lineHeight: "28px", marginTop: 4 }}>
                       {sub.balanceText}
                     </Text>
@@ -164,12 +178,15 @@ export function QuotaSection({ sub }: { sub: Subscription }) {
           {sub.statusMetrics.length > 0 && (
             <div style={{ ...groupStyle, padding: "12px 16px" }}>
               <Flex gap={28} wrap>
-                {sub.statusMetrics.map((m, i) => (
-                  <Flex key={i} vertical gap={2}>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
-                    <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
-                  </Flex>
-                ))}
+                {sub.statusMetrics.map((raw, i) => {
+                  const m = localizeQuotaMetric(raw, t);
+                  return (
+                    <Flex key={i} vertical gap={2}>
+                      <Text type="secondary" style={{ fontSize: 11 }}>{m.label}</Text>
+                      <Text strong style={{ fontSize: 13 }}>{m.value}</Text>
+                    </Flex>
+                  );
+                })}
               </Flex>
             </div>
           )}

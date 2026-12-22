@@ -9,7 +9,7 @@ import {
   Tooltip,
   theme as antdTheme,
 } from "antd";
-import zhCN from "antd/locale/zh_CN";
+import { useTranslation } from "react-i18next";
 import {
   MinusOutlined,
   BorderOutlined,
@@ -25,6 +25,7 @@ import { AppProvider, useSnapshot, useToast, useUpdater } from "./store";
 import { applyUiMotion, isDarkMode, uiMotionEnabled, useThemeSettings } from "./theme";
 import { api } from "./api";
 import { openReleasePage } from "./utils/openRelease";
+import { useAppLanguage } from "./i18n";
 import AgentsPage from "./pages/AgentsPage";
 import PoolPage from "./pages/PoolPage";
 import McpPage from "./pages/McpPage";
@@ -33,14 +34,6 @@ import AnalyticsPage from "./pages/AnalyticsPage";
 import SettingsPage from "./pages/SettingsPage";
 
 const { Header, Content } = Layout;
-
-const NAV_OPTIONS = [
-  { value: "0", label: "Agent" },
-  { value: "1", label: "订阅池" },
-  { value: "2", label: "MCP" },
-  { value: "3", label: "Skills" },
-  { value: "4", label: "用量" },
-];
 
 function TitleBar({
   tab,
@@ -58,6 +51,7 @@ function TitleBar({
   onToggleSettings: () => void;
 }) {
   const { modal } = AntApp.useApp();
+  const { t } = useTranslation();
   const { settings, reload } = useSnapshot();
   const toast = useToast();
   const { updateInfo } = useUpdater();
@@ -71,6 +65,16 @@ function TitleBar({
   const isMacOS =
     typeof navigator !== "undefined" &&
     /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const navOptions = useMemo(
+    () => [
+      { value: "0", label: t("nav.agents") },
+      { value: "1", label: t("nav.pool") },
+      { value: "2", label: t("nav.mcp") },
+      { value: "3", label: t("nav.skills") },
+      { value: "4", label: t("nav.analytics") },
+    ],
+    [t]
+  );
   const windowControlStyle = {
     "--window-control-color": token.colorTextTertiary,
     "--window-control-hover-bg": dark ? "rgba(255, 255, 255, 0.10)" : "rgba(0, 0, 0, 0.06)",
@@ -109,7 +113,7 @@ function TitleBar({
       if (msg) toast(msg);
       await reload();
     } catch (e) {
-      toast(`⚠ 刷新额度失败: ${String(e)}`);
+      toast(t("titleBar.refreshQuotasFailed", { error: String(e) }));
     } finally {
       setBusy(false);
     }
@@ -133,7 +137,15 @@ function TitleBar({
     >
       {/* Left: Sidebar toggle + drag spacer */}
       <div style={{ display: "flex", alignItems: "center", height: "100%", minWidth: 0 }}>
-        <Tooltip title={hasSidebar ? (sidebarOpen ? "收起侧栏" : "展开侧栏") : "当前页面无侧栏"}>
+        <Tooltip
+          title={
+            hasSidebar
+              ? sidebarOpen
+                ? t("titleBar.collapseSidebar")
+                : t("titleBar.expandSidebar")
+              : t("titleBar.noSidebar")
+          }
+        >
           <Button
             size="small"
             type="text"
@@ -145,7 +157,10 @@ function TitleBar({
         </Tooltip>
         {updateInfo?.hasUpdate && (
           <Tooltip
-            title={`发现新版本 ${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}），点击前往下载`}
+            title={t("titleBar.updateTooltip", {
+              latest: updateInfo.latestVersion,
+              current: updateInfo.currentVersion,
+            })}
           >
             <Button
               size="small"
@@ -179,7 +194,7 @@ function TitleBar({
                   flex: "0 0 auto",
                 }}
               />
-              <span>有新版本</span>
+              <span>{t("titleBar.updateAvailable")}</span>
             </Button>
           </Tooltip>
         )}
@@ -190,7 +205,7 @@ function TitleBar({
       <Segmented
         value={tab === "settings" ? "" : tab}
         onChange={(v) => onSelectTab(String(v))}
-        options={NAV_OPTIONS}
+        options={navOptions}
       />
 
       {/* Right: Drag spacer + Action controls + Windows caption buttons */}
@@ -201,8 +216,10 @@ function TitleBar({
           <Tooltip
             title={
               gatewayRunning
-                ? `本地路由网关运行中 (127.0.0.1:${settings.gatewayActivePort || settings.gatewayPort})，点击停止`
-                : "本地路由网关未运行，点击启动"
+                ? t("titleBar.gatewayRunningTooltip", {
+                    port: settings.gatewayActivePort || settings.gatewayPort,
+                  })
+                : t("titleBar.gatewayStoppedTooltip")
             }
           >
             <Button
@@ -218,7 +235,7 @@ function TitleBar({
                   if (msg) toast(msg);
                   await reload();
                 } catch (e) {
-                  toast(`⚠ 切换路由网关失败: ${String(e)}`);
+                  toast(t("titleBar.gatewayToggleFailed", { error: String(e) }));
                 } finally {
                   setGatewayBusy(false);
                 }
@@ -263,20 +280,22 @@ function TitleBar({
                   flex: "0 0 auto",
                 }}
               />
-              <span>{gatewayRunning ? "网关运行中" : "网关未运行"}</span>
+              <span>{gatewayRunning ? t("titleBar.gatewayRunning") : t("titleBar.gatewayStopped")}</span>
             </Button>
           </Tooltip>
-          <Tooltip title={settings.floatVisible ? "悬浮窗总览已开启" : "悬浮窗总览已关闭"}>
+          <Tooltip title={settings.floatVisible ? t("titleBar.floatOnTooltip") : t("titleBar.floatOffTooltip")}>
             <Button
               size="small"
               type="text"
               icon={<AppstoreOutlined style={{ color: settings.floatVisible ? token.colorSuccess : undefined }} />}
               onClick={() => {
-                api.toggleFloatingWidget().catch((e) => toast(`⚠ 打开悬浮窗失败: ${String(e)}`));
+                api.toggleFloatingWidget().catch((e) =>
+                  toast(t("titleBar.floatOpenFailed", { error: String(e) }))
+                );
               }}
             />
           </Tooltip>
-          <Tooltip title="刷新全部额度">
+          <Tooltip title={t("titleBar.refreshAllQuotas")}>
             <Button
               size="small"
               type="text"
@@ -284,7 +303,7 @@ function TitleBar({
               onClick={refresh}
             />
           </Tooltip>
-          <Tooltip title="设置 (⌘,)">
+          <Tooltip title={t("titleBar.settingsTooltip", { shortcut: isMacOS ? "⌘," : "Ctrl+," })}>
             <Button
               size="small"
               type="text"
@@ -300,26 +319,26 @@ function TitleBar({
             className="window-controls"
             style={windowControlStyle}
             role="group"
-            aria-label="窗口控制"
+            aria-label={t("titleBar.windowControls")}
           >
             <Button
               className="window-control-button"
               type="text"
-              aria-label="最小化"
+              aria-label={t("titleBar.minimize")}
               icon={<MinusOutlined />}
               onClick={() => win.minimize()}
             />
             <Button
               className="window-control-button"
               type="text"
-              aria-label="最大化或还原"
+              aria-label={t("titleBar.maximize")}
               icon={<BorderOutlined />}
               onClick={() => win.toggleMaximize()}
             />
             <Button
               className="window-control-button window-control-close"
               type="text"
-              aria-label="关闭"
+              aria-label={t("titleBar.close")}
               icon={<CloseOutlined />}
               onClick={() => win.close()}
             />
@@ -397,9 +416,10 @@ function Shell() {
 }
 
 export default function App() {
-  const { config } = useThemeSettings();
+  const { config, settings } = useThemeSettings();
+  const { antdLocale } = useAppLanguage(settings?.language);
   return (
-    <ConfigProvider locale={zhCN} theme={config}>
+    <ConfigProvider locale={antdLocale} theme={config}>
       <AntApp message={{ top: 58 }}>
         <AppProvider>
           <Shell />

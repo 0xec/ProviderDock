@@ -1,4 +1,5 @@
 import { Flex, List, Typography, theme as antdTheme } from "antd";
+import { useTranslation } from "react-i18next";
 import { useSelection } from "../../store";
 import { BrandAvatar } from "../ui";
 import type { AgentInfo } from "../../api";
@@ -6,12 +7,13 @@ import type { AgentInfo } from "../../api";
 const { Text } = Typography;
 
 export function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
+  const { t } = useTranslation();
   const { selectedAgentId, setSelectedAgentId } = useSelection();
   const { token } = antdTheme.useToken();
   if (agents.length === 0) {
     return (
       <Text type="secondary" style={{ fontSize: 12 }}>
-        暂无 Agent
+        {t("agents.empty")}
       </Text>
     );
   }
@@ -66,10 +68,10 @@ export function AgentSidebarList({ agents }: { agents: AgentInfo[] }) {
                   }}
                 >
                   {!a.installed
-                    ? "未安装"
+                    ? t("agents.uninstalled")
                     : a.enabled
-                    ? `已启用 ${a.bindingCount} 个模型`
-                    : "未启用 · 默认配置"}
+                    ? t("agents.enabledCount", { count: a.bindingCount })
+                    : t("agents.disabledDefault")}
                 </Text>
               </Flex>
             </Flex>

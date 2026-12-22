@@ -1,13 +1,10 @@
 import { Tooltip } from "antd";
 import { DisconnectOutlined } from "@ant-design/icons";
+import { useTranslation } from "react-i18next";
 import type { SubscriptionSignal } from "../../api";
 
 function errorColor(selected: boolean): string {
   return selected ? "#FECACA" : "#EF4444";
-}
-
-function errorTooltipText(signal: SubscriptionSignal): string {
-  return signal.message || "服务器无响应";
 }
 
 export function SignalIcon({
@@ -17,10 +14,11 @@ export function SignalIcon({
   signal?: SubscriptionSignal;
   selected?: boolean;
 }) {
+  const { t } = useTranslation();
   if (!signal || signal.ok) return null;
 
   const color = errorColor(selected);
-  const label = errorTooltipText(signal);
+  const label = signal.message || t("pool.signalNoResponse");
 
   return (
     <Tooltip title={label}>

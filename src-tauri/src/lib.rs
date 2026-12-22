@@ -12,6 +12,7 @@ mod commands;
 mod crypto;
 mod gateway;
 mod gateway_auth;
+mod i18n;
 mod icons;
 mod logger;
 mod model;
@@ -136,7 +137,7 @@ pub fn run() {
             let state = state::AppInner::new();
             app.manage(state.clone());
 
-            window::setup_tray(app.handle())?;
+            window::setup_tray(app.handle(), &state)?;
             state.set_app_handle(app.handle().clone());
             state.set_on_subscriptions_updated(widget_sync::sync_widget_state);
             let widget_refresh_state = state.clone();
@@ -268,6 +269,7 @@ pub fn run() {
             commands::settings::icon_data_uri,
             commands::settings::get_settings,
             commands::settings::set_setting,
+            commands::settings::set_runtime_locale,
             commands::settings::set_gateway_port,
             commands::settings::set_gateway_api_key,
             commands::settings::gateway_toggle,

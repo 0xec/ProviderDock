@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Alert, Button, Col, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Switch, Tooltip } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
 import { useSnapshot, useToast } from "../../store";
 import { api, type Subscription } from "../../api";
+import { localizeProviderName } from "../../i18n/backendLabels";
 
 function protocolLabelToOption(protocol: string | undefined, providerDefault: string | undefined): string {
   const p = (protocol || "").trim();
@@ -17,6 +19,7 @@ function protocolLabelToOption(protocol: string | undefined, providerDefault: st
 }
 
 export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscription | null; onClose: () => void; onSaved: (msg: string) => void }) {
+  const { t } = useTranslation();
   const { providers } = useSnapshot();
   const toast = useToast();
   const [form] = Form.useForm();
@@ -89,9 +92,9 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
     if (!val) return;
     try {
       await navigator.clipboard.writeText(val);
-      toast("已复制 API Key");
+      toast(t("pool.editor.apiKeyCopied"));
     } catch {
-      toast("⚠ 复制失败");
+      toast(t("common.copyFailed"));
     }
   };
 
@@ -115,13 +118,13 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
         showInFloating: v.showInFloating ?? true,
       });
       if (!res?.id) {
-        toast(`⚠ ${res?.toast || "保存订阅失败"}`);
+        toast(`⚠ ${res?.toast || t("pool.editor.saveFailed")}`);
         return;
       }
       onSaved(res.toast);
     } catch (e: any) {
       if (e?.errorFields) return;
-      toast(`⚠ 保存订阅失败: ${String(e?.message ?? e)}`);
+      toast(`⚠ ${t("pool.editor.saveFailed")}: ${String(e?.message ?? e)}`);
     } finally {
       setSaving(false);
     }
@@ -150,7 +153,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
       if (e?.errorFields) return;
       setTestResult({
         ok: false,
-        message: `测试失败: ${String(e?.message ?? e)}`,
+        message: t("pool.editor.testError", { error: String(e?.message ?? e) }),
       });
     } finally {
       if (seq === testSeqRef.current) {
@@ -162,21 +165,21 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
   return (
     <Modal
       open={open}
-      title={sub ? "编辑订阅" : "添加模型 Plan Token"}
+      title={sub ? t("pool.editor.editTitle") : t("pool.editor.addTitle")}
       onCancel={onClose}
       width={600}
       centered
       footer={
         <Flex justify="space-between" align="center">
           <Button onClick={() => void testConnection()} loading={testing} disabled={saving}>
-            测试
+            {t("common.test")}
           </Button>
           <Flex gap={8}>
             <Button onClick={onClose} disabled={saving || testing}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button type="primary" onClick={() => void submit()} loading={saving} disabled={testing}>
-              保存
+              {t("common.save")}
             </Button>
           </Flex>
         </Flex>
@@ -194,12 +197,15 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
           <Col span={12}>
             <Form.Item
               name="providerId"
-              label="模型 / 平台"
-              rules={[{ required: true, message: "请选择模型 / 平台" }]}
+              label={t("pool.editor.providerLabel")}
+              rules={[{ required: true, message: t("pool.editor.providerRequired") }]}
               style={{ marginBottom: 14 }}
             >
               <Select
-                options={providers.map((p) => ({ label: p.name, value: p.id }))}
+                options={providers.map((p) => ({
+                  label: localizeProviderName(p.id, p.name, t),
+                  value: p.id,
+                }))}
                 onChange={(id) => {
                   const np = providers.find((p) => p.id === id);
                   if (!np) return;
@@ -220,31 +226,31 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
             </Form.Item>
           </Col>
           <Col span={12}>
-            <Form.Item name="name" label="显示名称" style={{ marginBottom: 14 }}>
-              <Input placeholder={prov?.name} />
+            <Form.Item name="name" label={t("pool.editor.displayName")} style={{ marginBottom: 14 }}>
+              <Input placeholder={prov ? localizeProviderName(prov.id, prov.name, t) : undefined} />
             </Form.Item>
           </Col>
         </Row>
 
-        <Form.Item label="Token / Key" style={{ marginBottom: 14 }}>
+        <Form.Item label={t("pool.editor.apiKeyLabel")} style={{ marginBottom: 14 }}>
           <Space.Compact style={{ width: "100%" }}>
             <Form.Item name="apiKey" noStyle>
               <Input.Password
                 placeholder={
                   sub && selectedProvider === sub.providerId && sub.hasApiKey
-                    ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
+                    ? t("pool.editor.apiKeySavedPlaceholder", { mask: sub.apiKeyMask || "••••" })
                     : sub && sub.hasApiKey
-                      ? "切换平台后需要重新填写 Token"
+                      ? t("pool.editor.apiKeySwitchPlaceholder")
                       : "sk-..."
                 }
                 autoComplete="off"
                 style={{ flex: 1 }}
               />
             </Form.Item>
-            <Tooltip title="复制 API Key">
+            <Tooltip title={t("pool.editor.copyApiKey")}>
               <Button
                 icon={<CopyOutlined />}
-                aria-label="复制 API Key"
+                aria-label={t("pool.editor.copyApiKey")}
                 disabled={!currentApiKey.trim()}
                 onClick={() => void copyApiKey()}
               />
@@ -254,13 +260,13 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
 
         <Row gutter={12}>
           <Col span={8}>
-            <Form.Item name="quotaMode" label="额度模式" style={{ marginBottom: 14 }}>
+            <Form.Item name="quotaMode" label={t("pool.editor.quotaMode")} style={{ marginBottom: 14 }}>
               <Segmented
                 block
                 options={[
-                  { label: "窗口", value: "window" },
-                  { label: "余额", value: "balance" },
-                  { label: "不查询", value: "none" },
+                  { label: t("pool.editor.quotaWindow"), value: "window" },
+                  { label: t("pool.editor.quotaBalance"), value: "balance" },
+                  { label: t("pool.editor.quotaNone"), value: "none" },
                 ]}
                 onChange={(nextMode) => {
                   if (!prov?.endpointsByMode) return;
@@ -283,11 +289,11 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
             </Form.Item>
           </Col>
           <Col span={16}>
-            <Form.Item name="protocol" label="接口协议" style={{ marginBottom: 14 }}>
+            <Form.Item name="protocol" label={t("pool.editor.protocol")} style={{ marginBottom: 14 }}>
               <Segmented
                 block
                 options={[
-                  { label: "默认", value: "__default__" },
+                  { label: t("common.default"), value: "__default__" },
                   { label: "Chat", value: "openai-completions" },
                   { label: "Responses", value: "openai-responses" },
                   { label: "Anthropic", value: "anthropic-messages" },
@@ -297,37 +303,37 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
           </Col>
         </Row>
 
-        <Form.Item name="endpoint" label="API Base URL" style={{ marginBottom: 14 }}>
+        <Form.Item name="endpoint" label={t("pool.editor.endpoint")} style={{ marginBottom: 14 }}>
           <Input placeholder={modeEndpointPlaceholder} />
         </Form.Item>
 
-        <Form.Item name="quotaEndpoint" label="额度查询 URL" style={{ marginBottom: 14 }}>
-          <Input placeholder="留空使用默认额度端点" />
+        <Form.Item name="quotaEndpoint" label={t("pool.editor.quotaEndpoint")} style={{ marginBottom: 14 }}>
+          <Input placeholder={t("pool.editor.quotaEndpointPlaceholder")} />
         </Form.Item>
 
         <Row gutter={12}>
           <Col span={12}>
-            <Form.Item name="projectId" label="Project ID" style={{ marginBottom: 14 }}>
-              <Input placeholder="可选" />
+            <Form.Item name="projectId" label={t("pool.editor.projectId")} style={{ marginBottom: 14 }}>
+              <Input placeholder={t("common.optional")} />
             </Form.Item>
           </Col>
           <Col span={12}>
-            <Form.Item name="teamId" label="Team ID" style={{ marginBottom: 14 }}>
-              <Input placeholder="可选" />
+            <Form.Item name="teamId" label={t("pool.editor.teamId")} style={{ marginBottom: 14 }}>
+              <Input placeholder={t("common.optional")} />
             </Form.Item>
           </Col>
         </Row>
 
         <Row gutter={12} align="bottom">
           <Col span={12}>
-            <Form.Item name="refreshMinutes" label="刷新频率" style={{ marginBottom: testResult ? 14 : 0 }}>
-              <InputNumber min={1} max={10080} precision={0} suffix="分钟" style={{ width: "100%" }} />
+            <Form.Item name="refreshMinutes" label={t("pool.editor.refreshInterval")} style={{ marginBottom: testResult ? 14 : 0 }}>
+              <InputNumber min={1} max={10080} precision={0} suffix={t("common.minutes")} style={{ width: "100%" }} />
             </Form.Item>
           </Col>
           <Col span={12}>
             <Form.Item
               name="showInFloating"
-              label="悬浮窗显示"
+              label={t("pool.editor.showInFloating")}
               valuePropName="checked"
               style={{ marginBottom: testResult ? 14 : 0 }}
             >
@@ -340,7 +346,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
           <Alert
             type={testResult.ok ? "success" : "error"}
             showIcon
-            message={testResult.ok ? "测试通过" : "测试未通过"}
+            message={testResult.ok ? t("pool.editor.testPassed") : t("pool.editor.testFailed")}
             description={testResult.message}
           />
         )}

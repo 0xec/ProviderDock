@@ -83,7 +83,7 @@ pub fn save_mcp_server(
     let transport = transport.trim();
     let desc = desc.trim();
     if name.is_empty() || transport.is_empty() {
-        return "⚠ 请填写 MCP 名称和命令/地址".into();
+        return crate::i18n::app_t(app, "mcp.requiredFields");
     }
     let remote = crate::agents::config_io::is_remote_mcp_transport(transport);
     if remote {
@@ -142,7 +142,7 @@ pub fn save_mcp_server(
                     continue;
                 }
                 if !crate::agents::env_policy::is_allowed_mcp_env_key(k) {
-                    return format!("⚠ 出于安全原因，禁止设置环境变量：{}", k);
+                    return crate::i18n::app_tf(app, "mcp.forbiddenEnv", &[("key", k)]);
                 }
                 let resolved = if v == crate::util::MASKED_SECRET_VALUE {
                     match previous_env
@@ -169,10 +169,10 @@ pub fn save_mcp_server(
         list.push(map.clone());
         if let Err(e) = persist_mcp_server(app, &map) {
             crate::logger::warn("providerdock.mcp", &format!("保存 MCP「{}」失败: {}", name, e));
-            return format!("⚠ 保存 MCP 失败: {}", e);
+            return crate::i18n::app_tf(app, "mcp.saveFailed", &[("error", &e)]);
         }
         app.notify_sync_dirty();
-        return format!("✓ 已添加 MCP「{}」", name);
+        return crate::i18n::app_tf(app, "mcp.addedOk", &[("name", name)]);
     }
     for map in list.iter_mut() {
         if map.get("id").and_then(|v| v.as_str()) == Some(mcp_id) {
@@ -183,7 +183,7 @@ pub fn save_mcp_server(
             map["env"] = env_json;
             if let Err(e) = persist_mcp_server(app, map) {
                 crate::logger::warn("providerdock.mcp", &format!("保存 MCP「{}」失败: {}", name, e));
-                return format!("⚠ 保存 MCP 失败: {}", e);
+                return crate::i18n::app_tf(app, "mcp.saveFailed", &[("error", &e)]);
             }
             app.notify_sync_dirty();
             let targets = map.get("targets").cloned().unwrap_or(json!({}));
@@ -201,8 +201,12 @@ pub fn save_mcp_server(
                 }
             }
             return match sync_errs.first() {
-                Some(first) => format!("✓ 已更新 MCP「{}」（部分 Agent 同步失败: {}）", name, first),
-                None => format!("✓ 已更新 MCP「{}」", name),
+                Some(first) => crate::i18n::app_tf(
+                    app,
+                    "mcp.updatedPartial",
+                    &[("name", name), ("error", first)],
+                ),
+                None => crate::i18n::app_tf(app, "mcp.updatedOk", &[("name", name)]),
             };
         }
     }
@@ -234,7 +238,7 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
     };
     if let Err(e) = deleted {
         crate::logger::warn("providerdock.mcp", &format!("删除 MCP「{}」失败: {}", name, e));
-        return format!("⚠ 删除 MCP 失败: {}", e);
+        return crate::i18n::app_tf(app, "mcp.deleteFailed", &[("error", &e)]);
     }
     app.notify_sync_dirty();
     let targets = target.get("targets").cloned().unwrap_or(json!({}));
@@ -252,14 +256,18 @@ pub fn delete_mcp_server(app: &AppState, mcp_id: &str) -> String {
         }
     }
     match sync_errs.first() {
-        Some(first) => format!("已删除 MCP「{}」（部分 Agent 同步失败: {}）", name, first),
-        None => format!("已删除 MCP「{}」", name),
+        Some(first) => crate::i18n::app_tf(
+            app,
+            "mcp.deletedPartial",
+            &[("name", &name), ("error", first)],
+        ),
+        None => crate::i18n::app_tf(app, "mcp.deletedOk", &[("name", &name)]),
     }
 }
 
 pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String {
     if agents::agent_by_id(agent_id).is_none() {
-        return format!("⚠ 未知的 Agent: {}", agent_id);
+        return crate::i18n::app_tf(app, "mcp.unknownAgent", &[("id", agent_id)]);
     }
     let mut list = mcp_list(app);
     for map in list.iter_mut() {
@@ -278,7 +286,7 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
         targets[agent_id] = json!(next);
         map["targets"] = targets;
         if let Err(e) = persist_mcp_server(app, map) {
-            return format!("⚠ 保存 MCP 状态失败: {}", e);
+            return crate::i18n::app_tf(app, "mcp.saveFailed", &[("error", &e)]);
         }
         let name = map
             .get("name")
@@ -289,9 +297,9 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
             Ok(_) => {
                 app.notify_sync_dirty();
                 return if next {
-                    format!("✓ 已启用 MCP「{}」并写入配置", name)
+                    crate::i18n::app_tf(app, "mcp.enabledOk", &[("name", &name)])
                 } else {
-                    format!("已禁用 MCP「{}」并更新配置", name)
+                    crate::i18n::app_tf(app, "mcp.disabledOk", &[("name", &name)])
                 };
             }
             Err(e) => {
@@ -302,7 +310,7 @@ pub fn toggle_mcp_target(app: &AppState, mcp_id: &str, agent_id: &str) -> String
                         &format!("回滚 MCP「{}」状态失败: {}", mcp_id, rollback_err),
                     );
                 }
-                return format!("⚠ MCP 同步失败: {}", e);
+                return crate::i18n::app_tf(app, "mcp.syncFailed", &[("error", &e)]);
             }
         }
     }
@@ -428,16 +436,25 @@ pub fn scan_mcp(app: &AppState) -> String {
         app.notify_sync_dirty();
     }
     if discovered == 0 {
-        "未在各 Agent 配置中发现 MCP 服务器".into()
+        crate::i18n::app_t(app, "mcp.scanEmpty")
     } else if save_errs > 0 {
-        format!(
-            "⚠ 扫描完成：共发现 {} 项（新增 {} 个 MCP，{} 项保存失败）",
-            discovered, added, save_errs
+        crate::i18n::app_tf(
+            app,
+            "mcp.scanPartial",
+            &[
+                ("discovered", &discovered.to_string()),
+                ("added", &added.to_string()),
+                ("errors", &save_errs.to_string()),
+            ],
         )
     } else {
-        format!(
-            "✓ 扫描完成：共发现 {} 项（新增 {} 个 MCP）",
-            discovered, added
+        crate::i18n::app_tf(
+            app,
+            "mcp.scanOk",
+            &[
+                ("discovered", &discovered.to_string()),
+                ("added", &added.to_string()),
+            ],
         )
     }
 }
@@ -460,9 +477,9 @@ pub fn sync_all_mcp(app: &AppState) -> String {
         }
     }
     if let Some(first) = errs.first() {
-        format!("⚠ MCP 部分同步失败: {}", first)
+        crate::i18n::app_tf(app, "mcp.syncAllPartial", &[("error", first)])
     } else {
-        format!("✓ 已将 MCP 服务器同步写入 {} 个 Agent", synced)
+        crate::i18n::app_tf(app, "mcp.syncAllOk", &[("count", &synced.to_string())])
     }
 }
 
@@ -475,7 +492,7 @@ pub async fn test_mcp_server(app: &AppState, mcp_id: &str) -> super::mcp_probe::
         Some(item) => super::mcp_probe::probe_mcp_server(&item).await,
         None => super::mcp_probe::McpTestResult {
             ok: false,
-            message: "未找到该 MCP 服务器".into(),
+            message: crate::i18n::app_t(app, "mcp.notFound"),
             server_name: None,
             server_version: None,
             latency_ms: 0,

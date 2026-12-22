@@ -75,12 +75,20 @@ pub fn scan_skills(app: &AppState) -> String {
     if scan.migrated > 0 || seen.len() != existing.len() {
         app.notify_sync_dirty();
     }
-    let base = format!(
-        "✓ 扫描完成：共 {} 个 Skill（本次迁移并链接 {} 个）",
-        scan.discovered, scan.migrated
+    let base = crate::i18n::app_tf(
+        app,
+        "skills.scanOk",
+        &[
+            ("discovered", &scan.discovered.to_string()),
+            ("migrated", &scan.migrated.to_string()),
+        ],
     );
     if save_errs > 0 {
-        format!("⚠ {}（{} 项保存失败）", base, save_errs)
+        crate::i18n::app_tf(
+            app,
+            "skills.scanPartial",
+            &[("base", &base), ("errors", &save_errs.to_string())],
+        )
     } else {
         base
     }
@@ -117,7 +125,7 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
                     &format!("回滚 Skill「{}」链接失败: {}", skill_id, revert_err),
                 );
             }
-            return format!("⚠ 保存 Skill 状态失败: {}", e);
+            return crate::i18n::app_tf(app, "skills.saveStateFailed", &[("error", &e)]);
         }
         app.notify_sync_dirty();
         let name = map
@@ -126,9 +134,9 @@ pub fn toggle_skill_target(app: &AppState, skill_id: &str, agent_id: &str) -> St
             .unwrap_or("")
             .to_string();
         return if next {
-            format!("✓ 已为该 Agent 链接 Skill「{}」", name)
+            crate::i18n::app_tf(app, "skills.linked", &[("name", &name)])
         } else {
-            format!("已取消该 Agent 的 Skill「{}」链接", name)
+            crate::i18n::app_tf(app, "skills.unlinked", &[("name", &name)])
         };
     }
     String::new()
@@ -144,7 +152,7 @@ pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
         .iter()
         .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(valid_id))
     else {
-        return format!("⚠ 未找到 Skill「{}」", valid_id);
+        return crate::i18n::app_tf(app, "skills.notFound", &[("id", valid_id)]);
     };
     let name = found
         .get("name")
@@ -156,14 +164,18 @@ pub fn delete_skill(app: &AppState, skill_id: &str) -> String {
     }
     let removed = match app.db.lock() {
         Ok(db) => db.delete_skill(valid_id).map_err(|e| e.to_string()),
-        Err(_) => Err("数据库锁异常".to_string()),
+        Err(_) => Err(crate::i18n::app_t(app, "common.dbLockError")),
     };
     if let Err(e) = removed {
         crate::logger::warn("providerdock.db", &format!("删除 Skill 记录失败: {}", e));
-        return format!("⚠ 已删除 Skill「{}」的文件，但删除记录失败: {}", name, e);
+        return crate::i18n::app_tf(
+            app,
+            "skills.deletedPartial",
+            &[("name", &name), ("error", &e)],
+        );
     }
     app.notify_sync_dirty();
-    format!("已删除 Skill「{}」", name)
+    crate::i18n::app_tf(app, "skills.deletedOk", &[("name", &name)])
 }
 
 pub async fn search_skills(query: &str) -> Result<Vec<Value>, String> {
@@ -177,16 +189,20 @@ pub fn install_skills(app: &AppState, items: &[Value]) -> String {
         app.notify_sync_dirty();
     }
     if let Some(first) = errors.first() {
-        format!("⚠ 已安装 {} 个，失败: {}", installed, first)
+        crate::i18n::app_tf(
+            app,
+            "skills.installPartial",
+            &[("count", &installed.to_string()), ("error", first)],
+        )
     } else {
-        format!("✓ 已安装 {} 个 Skill 至 ~/.providerdock/skills", installed)
+        crate::i18n::app_tf(app, "skills.installOk", &[("count", &installed.to_string())])
     }
 }
 
 pub fn check_skill_updates(app: &AppState) -> String {
     let list = skills_list(app);
     if list.is_empty() {
-        return "暂无本地 Skill，请先扫描或从 skills.sh 安装".into();
+        return crate::i18n::app_t(app, "skills.noLocalSkills");
     }
     let (updatable, err) = skills::check_updates(&list);
     let set: std::collections::HashSet<String> = updatable.iter().cloned().collect();
@@ -199,17 +215,21 @@ pub fn check_skill_updates(app: &AppState) -> String {
         }
     }
     if !err.is_empty() && updatable.is_empty() {
-        format!("⚠ 检查更新失败: {}", err)
+        crate::i18n::app_tf(app, "skills.checkFailed", &[("error", &err)])
     } else if updatable.is_empty() {
-        "✓ 所有 Git Skill 均为最新版本".into()
+        crate::i18n::app_t(app, "skills.allUpToDate")
     } else {
-        format!("发现 {} 个 Skill 有可用更新", updatable.len())
+        crate::i18n::app_tf(
+            app,
+            "skills.updatesFound",
+            &[("count", &updatable.len().to_string())],
+        )
     }
 }
 
 pub fn update_skills(app: &AppState, ids: &[String]) -> String {
     if ids.is_empty() {
-        return "当前没有待更新的 Skill".into();
+        return crate::i18n::app_t(app, "skills.nothingToUpdate");
     }
     let (succeeded, failed) = skills::update_skills(ids);
     let _ = scan_skills(app);
@@ -231,8 +251,20 @@ pub fn update_skills(app: &AppState, ids: &[String]) -> String {
         app.notify_sync_dirty();
     }
     if let Some((fid, ferr)) = failed.first() {
-        format!("⚠ 已更新 {} 个，失败: {}: {}", succeeded.len(), fid, ferr)
+        crate::i18n::app_tf(
+            app,
+            "skills.updatePartial",
+            &[
+                ("count", &succeeded.len().to_string()),
+                ("id", fid),
+                ("error", ferr),
+            ],
+        )
     } else {
-        format!("✓ 已更新 {} 个 Skill", succeeded.len())
+        crate::i18n::app_tf(
+            app,
+            "skills.updateOk",
+            &[("count", &succeeded.len().to_string())],
+        )
     }
 }

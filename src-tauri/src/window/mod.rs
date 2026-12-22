@@ -16,8 +16,8 @@ pub(crate) use misc::open_path;
 
 pub use backdrop::set_floating_opacity;
 pub use float::{
-    create_startup_float, set_float_widget_visible, set_floating_always_on_top,
-    toggle_floating_widget,
+    create_startup_float, refresh_float_title, set_float_widget_visible,
+    set_floating_always_on_top, toggle_floating_widget,
 };
 pub use geometry::{
     restore_main_position, save_float_position, save_float_position_after_move, save_main_position,
@@ -25,6 +25,6 @@ pub use geometry::{
 pub use misc::{open_backup_directory, open_log_directory, open_skills_directory};
 #[cfg(target_os = "macos")]
 pub use misc::set_dock_icon_visible;
-pub use tray::{apply_silent_start, setup_tray};
+pub use tray::{apply_silent_start, refresh_tray_menu, setup_tray};
 #[cfg(target_os = "macos")]
 pub use tray::show_main_window;

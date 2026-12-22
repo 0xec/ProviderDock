@@ -39,17 +39,22 @@ pub fn edit_and_save_plan<R>(
         &mut crate::model::AgentConfigPlan,
     ) -> Result<Option<R>, String>,
 ) -> Result<Option<(crate::model::AgentConfigPlan, R)>, String> {
+    let locale = crate::i18n::resolve_locale(app);
     let db = match app.db.lock() {
         Ok(g) => g,
         Err(_) => {
-            let msg = format!("更新 Agent 方案 {} 失败: 数据库锁异常", agent_id);
+            let msg = format!(
+                "更新 Agent 方案 {} 失败: {}",
+                agent_id,
+                crate::i18n::t(locale, "common.dbLockError")
+            );
             crate::logger::warn("providerdock.storage", &msg);
             return Err(msg);
         }
     };
     let outcome = app.with_routing_mut(|subs, plans| {
         let Some(slot) = plans.iter_mut().find(|p| p.agent_id == agent_id) else {
-            return Some(Err("未知 Agent".into()));
+            return Some(Err(crate::i18n::t(locale, "common.unknownAgent")));
         };
         let previous = slot.clone();
         match f(subs, slot) {
@@ -83,7 +88,7 @@ pub fn edit_and_save_plan<R>(
             Err(msg)
         }
         // Inner `None`: the agent has no plan row.
-        Some(None) => Err("未知 Agent".into()),
+        Some(None) => Err(crate::i18n::app_t(app, "common.unknownAgent")),
         Some(Some(Err(msg))) => Err(msg),
         Some(Some(Ok(None))) => Ok(None),
         Some(Some(Ok(Some((saved, out))))) => {
@@ -216,6 +221,11 @@ pub fn with_refreshed_agents(app: &AppState, msg: String) -> String {
     if errors.is_empty() {
         msg
     } else {
-        format!("{}（以下 Agent 配置刷新失败: {}）", msg, errors.join("；"))
+        let joined = errors.join("；");
+        crate::i18n::app_tf(
+            app,
+            "common.refreshAgentsSuffix",
+            &[("msg", &msg), ("errors", &joined)],
+        )
     }
 }

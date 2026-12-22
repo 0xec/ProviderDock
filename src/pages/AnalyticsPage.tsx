@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   App as AntApp,
   Button,
@@ -28,12 +29,6 @@ const CountUp =
   ((CountUpPkg as unknown as { default?: typeof CountUpPkg }).default ?? CountUpPkg) as typeof CountUpPkg;
 
 const { Text } = Typography;
-
-const METRICS = [
-  { label: "Tokens", value: 2 },
-  { label: "请求数", value: 1 },
-  { label: "成本", value: 0 },
-] as const;
 
 function formatCompactNumber(val: unknown): string {
   const n = Number(val);
@@ -147,7 +142,16 @@ function ResizableTitle(
 }
 
 export default function AnalyticsPage() {
+  const { t, i18n } = useTranslation();
   const { settings, usageLogs, agents, reload } = useSnapshot();
+  const metrics = useMemo(
+    () => [
+      { label: t("analytics.metricTokens"), value: 2 },
+      { label: t("analytics.metricRequests"), value: 1 },
+      { label: t("analytics.metricCost"), value: 0 },
+    ],
+    [t]
+  );
   const motion = uiMotionEnabled(settings);
   const countUpDuration = motion ? 0.8 : 0;
   const toast = useToast();
@@ -165,7 +169,7 @@ export default function AnalyticsPage() {
   const [range, setRange] = useState("today");
   const [agentFilter, setAgentFilter] = useState("all");
   const [metricIdx, setMetricIdx] = useState(2);
-  const currentMetricLabel = METRICS.find((m) => m.value === metricIdx)?.label ?? "Tokens";
+  const currentMetricLabel = metrics.find((m) => m.value === metricIdx)?.label ?? t("analytics.metricTokens");
   const [syncSeq, setSyncSeq] = useState(0);
   const [chartState, setChartState] = useState<{ data: Analytics | null; key: string }>({
     data: null,
@@ -193,8 +197,8 @@ export default function AnalyticsPage() {
           cur && cur.id === detailId
             ? {
                 ...cur,
-                requestBody: res.requestBody || "（无记录）",
-                errorBody: res.errorBody || "（无内容）",
+                requestBody: res.requestBody || t("analytics.noRecord"),
+                errorBody: res.errorBody || t("analytics.noContent"),
                 loading: false,
               }
             : cur
@@ -206,8 +210,8 @@ export default function AnalyticsPage() {
           cur && cur.id === detailId
             ? {
                 ...cur,
-                requestBody: `加载失败: ${String(e)}`,
-                errorBody: `加载失败: ${String(e)}`,
+                requestBody: t("analytics.loadDetailFailed", { error: String(e) }),
+                errorBody: t("analytics.loadDetailFailed", { error: String(e) }),
                 loading: false,
               }
             : cur
@@ -216,7 +220,7 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [errorDetail]);
+  }, [errorDetail, t]);
 
   useEffect(() => {
     if (
@@ -239,12 +243,12 @@ export default function AnalyticsPage() {
         }
       })
       .catch((e) => {
-        if (!cancelled) toast(`⚠ 加载用量统计失败: ${String(e)}`);
+        if (!cancelled) toast(t("analytics.loadStatsFailed", { error: String(e) }));
       });
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, metricIdx, range, syncSeq, usageLogs.length, usageLogs[0]?.id, toast]);
+  }, [agentFilter, metricIdx, range, syncSeq, usageLogs.length, usageLogs[0]?.id, toast, t]);
 
   const [page, setPage] = useState(1);
   const [logItems, setLogItems] = useState<UsageLog[]>([]);
@@ -267,7 +271,7 @@ export default function AnalyticsPage() {
         }
       })
       .catch((e) => {
-        if (!cancelled) toast(`⚠ 加载请求日志失败: ${String(e)}`);
+        if (!cancelled) toast(t("analytics.loadLogsFailed", { error: String(e) }));
       })
       .finally(() => {
         if (!cancelled) setLogsLoading(false);
@@ -275,7 +279,7 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [agentFilter, range, page, syncSeq, usageLogs.length, usageLogs[0]?.id, toast]);
+  }, [agentFilter, range, page, syncSeq, usageLogs.length, usageLogs[0]?.id, toast, t]);
 
   const agentIndex = useMemo(() => {
     const byKey = new Map<string, { id: string; name: string; glyph?: string }>();
@@ -299,7 +303,7 @@ export default function AnalyticsPage() {
       }
     }
     return [
-      { label: "全部 Agent", value: "all" },
+      { label: t("analytics.allAgents"), value: "all" },
       ...[...opts.entries()].map(([value, { label, glyph }]) => ({
         value,
         label: (
@@ -324,16 +328,16 @@ export default function AnalyticsPage() {
         ),
       })),
     ];
-  }, [agents, usageLogs, agentIndex, iconColor]);
+  }, [agents, usageLogs, agentIndex, iconColor, t]);
 
   const clearLogs = () => {
     const count = Math.max(logTotal, usageLogs.length);
     modal.confirm({
-      title: "确认清空统计数据？",
-      content: `将永久删除本地保存的全部请求日志与用量统计（共 ${count} 条），此操作不可恢复。`,
-      okText: "确认清空",
+      title: t("analytics.clearConfirmTitle"),
+      content: t("analytics.clearConfirmContent", { count }),
+      okText: t("analytics.clearConfirmOk"),
       okButtonProps: { danger: true },
-      cancelText: "取消",
+      cancelText: t("common.cancel"),
       onOk: async () => {
         const msg = await api.clearLogs();
         if (msg) toast(msg);
@@ -365,7 +369,7 @@ export default function AnalyticsPage() {
   const baseLogColumns = [
     {
       key: "time",
-      title: "时间",
+      title: t("analytics.colTime"),
       dataIndex: "time",
       ellipsis: true,
       render: (_: unknown, r: UsageLog) =>
@@ -375,14 +379,14 @@ export default function AnalyticsPage() {
     },
     {
       key: "agent",
-      title: "Agent",
+      title: t("analytics.colAgent"),
       dataIndex: "agent",
       ellipsis: true,
       render: (v: string) => agentIndex.get(v?.toLowerCase())?.name ?? v,
     },
     {
       key: "sub",
-      title: "订阅",
+      title: t("analytics.colSub"),
       dataIndex: "sub",
       ellipsis: true,
       render: (v: string, r: UsageLog) => {
@@ -399,8 +403,8 @@ export default function AnalyticsPage() {
                   id: r.id,
                   status: r.status,
                   sub: v,
-                  requestBody: "加载中…",
-                  errorBody: "加载中…",
+                  requestBody: t("common.loading"),
+                  errorBody: t("common.loading"),
                   loading: true,
                 })
               }
@@ -411,10 +415,10 @@ export default function AnalyticsPage() {
         );
       },
     },
-    { key: "model", title: "模型", dataIndex: "model", ellipsis: true },
+    { key: "model", title: t("analytics.colModel"), dataIndex: "model", ellipsis: true },
     {
       key: "effort",
-      title: "思考",
+      title: t("analytics.colEffort"),
       dataIndex: "effort",
       ellipsis: true,
       render: (v: string | undefined) => {
@@ -424,54 +428,54 @@ export default function AnalyticsPage() {
     },
     {
       key: "io",
-      title: "输入/输出",
+      title: t("analytics.colIo"),
       align: "right" as const,
       ellipsis: true,
       render: (_: unknown, r: UsageLog) => `${formatCompactNumber(r.input)} / ${formatCompactNumber(r.output)}`,
     },
     {
       key: "cache",
-      title: "缓存命中",
+      title: t("analytics.colCache"),
       align: "right" as const,
       ellipsis: true,
       render: (_: unknown, r: UsageLog) => <Text type="success">{formatCompactNumber(r.cache)} ({r.cachePct})</Text>,
     },
     {
       key: "speed",
-      title: "速度",
+      title: t("analytics.colSpeed"),
       dataIndex: "speed",
       align: "right" as const,
       render: (v: string) => v || "—",
     },
     {
       key: "ttft",
-      title: "首字",
+      title: t("analytics.colTtft"),
       dataIndex: "ttft",
       align: "right" as const,
       render: (v: string) => v || "—",
     },
     {
       key: "session",
-      title: "会话",
+      title: t("analytics.colSession"),
       dataIndex: "sessionId",
       ellipsis: true,
       render: (v: string | undefined) => {
         const id = (v ?? "").trim();
         if (!id) return <Text type="secondary">—</Text>;
         return (
-          <Tooltip title={`点击复制会话 ID：${id}`}>
+          <Tooltip title={t("analytics.sessionCopyTooltip", { id })}>
             <Text
               className="ui-session-id"
               style={{ cursor: "pointer", fontFamily: "Menlo, monospace", fontSize: 12 }}
               onClick={() => {
                 if (!navigator.clipboard?.writeText) {
-                  toast("当前环境不支持剪贴板复制");
+                  toast(t("common.clipboardUnsupported"));
                   return;
                 }
                 void navigator.clipboard
                   .writeText(id)
-                  .then(() => toast("会话 ID 已复制"))
-                  .catch(() => toast("复制失败"));
+                  .then(() => toast(t("analytics.sessionCopied")))
+                  .catch(() => toast(t("analytics.copyFailed")));
               }}
             >
               {id}
@@ -498,11 +502,11 @@ export default function AnalyticsPage() {
   );
 
   const aggColumns = [
-    { title: "名称", dataIndex: "name", ellipsis: true },
-    { title: "请求数", dataIndex: "requests", width: 100, align: "right" as const },
-    { title: "总 Tokens", dataIndex: "tokens", width: 120, align: "right" as const },
-    { title: "缓存命中率", dataIndex: "cachePct", width: 110, align: "right" as const },
-    { title: "估算成本", dataIndex: "cost", width: 100, align: "right" as const },
+    { title: t("analytics.colName"), dataIndex: "name", ellipsis: true },
+    { title: t("analytics.colRequests"), dataIndex: "requests", width: 100, align: "right" as const },
+    { title: t("analytics.colTotalTokens"), dataIndex: "tokens", width: 120, align: "right" as const },
+    { title: t("analytics.colCachePct"), dataIndex: "cachePct", width: 110, align: "right" as const },
+    { title: t("analytics.colEstCost"), dataIndex: "cost", width: 100, align: "right" as const },
   ];
 
   return (
@@ -519,9 +523,9 @@ export default function AnalyticsPage() {
             setPage(1);
           }}
           options={[
-            { label: "今日", value: "today" },
-            { label: "7 天", value: "7" },
-            { label: "30 天", value: "30" },
+            { label: t("analytics.rangeToday"), value: "today" },
+            { label: t("analytics.range7d"), value: "7" },
+            { label: t("analytics.range30d"), value: "30" },
           ]}
         />
         <Segmented
@@ -533,14 +537,14 @@ export default function AnalyticsPage() {
           options={agentOptions}
         />
         <div style={{ flex: 1 }} />
-        <Button onClick={clearLogs}>清空统计</Button>
+        <Button onClick={clearLogs}>{t("analytics.clearStats")}</Button>
       </Flex>
 
       <Row gutter={12} key={`${range}-${agentFilter}`} className="ui-page">
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="真实消耗 Tokens"
+              title={t("analytics.kpiTokens")}
               value={tokenStat.value}
               formatter={makeCountUpFormatter(tokenStat.prefix, tokenStat.decimals, tokenStat.suffix, countUpDuration)}
               valueStyle={{ color: "#1677ff" }}
@@ -550,7 +554,7 @@ export default function AnalyticsPage() {
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="总请求数"
+              title={t("analytics.kpiRequests")}
               value={reqStat.value}
               formatter={makeCountUpFormatter(reqStat.prefix, reqStat.decimals, reqStat.suffix, countUpDuration)}
             />
@@ -559,7 +563,7 @@ export default function AnalyticsPage() {
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="平均缓存命中率"
+              title={t("analytics.kpiCache")}
               value={cacheStat.value}
               formatter={makeCountUpFormatter(cacheStat.prefix, cacheStat.decimals, cacheStat.suffix, countUpDuration)}
             />
@@ -568,10 +572,10 @@ export default function AnalyticsPage() {
         <Col span={6}>
           <SurfaceCard>
             <Statistic
-              title="总成本"
+              title={t("analytics.kpiCost")}
               value={costStat.value}
               formatter={makeCountUpFormatter(costStat.prefix, costStat.decimals, costStat.suffix, countUpDuration)}
-              suffix={<Text type="secondary" style={{ fontSize: 12 }}>估算</Text>}
+              suffix={<Text type="secondary" style={{ fontSize: 12 }}>{t("analytics.estimated")}</Text>}
             />
           </SurfaceCard>
         </Col>
@@ -580,19 +584,19 @@ export default function AnalyticsPage() {
       <SurfaceCard
         key={chartState.key || "initial"}
         className="ui-fade-in"
-        title={`${currentMetricLabel} · ${range === "today" ? "按小时" : "按天"}`}
+        title={`${currentMetricLabel} · ${range === "today" ? t("analytics.chartByHour") : t("analytics.chartByDay")}`}
         extra={
           <Segmented
             value={metricIdx}
             onChange={(v) => setMetricIdx(Number(v))}
-            options={METRICS.map((m) => ({ label: m.label, value: m.value }))}
+            options={metrics.map((m) => ({ label: m.label, value: m.value }))}
           />
         }
       >
         <div style={{ height: 168, minHeight: 168 }}>
           {data && data.bars.length > 0 ? (
             <Column
-              key={chartState.key}
+              key={`${chartState.key}-${i18n.language}`}
               data={data.bars}
               xField="label"
               yField="ratio"
@@ -658,7 +662,7 @@ export default function AnalyticsPage() {
             />
           ) : (
             <Flex align="center" justify="center" style={{ height: 168 }}>
-              <Text type="secondary">暂无数据</Text>
+              <Text type="secondary">{t("analytics.noData")}</Text>
             </Flex>
           )}
         </div>
@@ -671,7 +675,7 @@ export default function AnalyticsPage() {
           items={[
             {
               key: "logs",
-              label: `请求日志 (${logTotal})`,
+              label: t("analytics.tabLogs", { count: logTotal }),
               children: (
                 <div key={`${range}-${agentFilter}-${page}`} className="ui-fade-in">
                   <Table
@@ -695,7 +699,7 @@ export default function AnalyticsPage() {
             },
             {
               key: "sub",
-              label: "按订阅",
+              label: t("analytics.tabBySub"),
               children: (
                 <div key={`sub-${range}-${agentFilter}`} className="ui-fade-in">
                   <Table size="small" rowKey="name" dataSource={data?.bySub ?? []} columns={aggColumns} pagination={false} />
@@ -704,7 +708,7 @@ export default function AnalyticsPage() {
             },
             {
               key: "model",
-              label: "按模型",
+              label: t("analytics.tabByModel"),
               children: (
                 <div key={`model-${range}-${agentFilter}`} className="ui-fade-in">
                   <Table size="small" rowKey="name" dataSource={data?.byModel ?? []} columns={aggColumns} pagination={false} />
@@ -717,7 +721,14 @@ export default function AnalyticsPage() {
 
       <Modal
         open={!!errorDetail}
-        title={errorDetail ? `错误详情 · ${errorDetail.sub} (HTTP ${errorDetail.status})` : "错误详情"}
+        title={
+          errorDetail
+            ? t("analytics.errorDetailTitleWithMeta", {
+                sub: errorDetail.sub,
+                status: errorDetail.status,
+              })
+            : t("analytics.errorDetailTitle")
+        }
         onCancel={() => setErrorDetail(null)}
         footer={null}
         width={720}
@@ -726,7 +737,7 @@ export default function AnalyticsPage() {
           <Flex vertical gap={12}>
             <div>
               <Text type="secondary" style={{ display: "block", marginBottom: 4, fontSize: 12 }}>
-                原始请求
+                {t("analytics.rawRequest")}
               </Text>
               <pre
                 style={{
@@ -747,7 +758,7 @@ export default function AnalyticsPage() {
             </div>
             <div>
               <Text type="secondary" style={{ display: "block", marginBottom: 4, fontSize: 12 }}>
-                原始响应
+                {t("analytics.rawResponse")}
               </Text>
               <pre
                 style={{

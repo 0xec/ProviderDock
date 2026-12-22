@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
   Alert,
@@ -83,19 +85,21 @@ function draftFromState(state: CloudSyncState): FormDraft {
   };
 }
 
-function formatIntervalHint(seconds: number | null): string {
+function formatIntervalHint(seconds: number | null, t: TFunction): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 30) {
-    return "最低 30 秒";
+    return t("cloudSync.intervalMin");
   }
   if (seconds % 3600 === 0) {
-    return `每 ${seconds / 3600} 小时`;
+    return t("cloudSync.intervalHours", { count: seconds / 3600 });
   }
   if (seconds % 60 === 0) {
-    return `每 ${seconds / 60} 分钟`;
+    return t("cloudSync.intervalMinutes", { count: seconds / 60 });
   }
   const mins = Math.floor(seconds / 60);
   const rem = seconds % 60;
-  return mins > 0 ? `每 ${mins} 分 ${rem} 秒` : `每 ${seconds} 秒`;
+  return mins > 0
+    ? t("cloudSync.intervalMinSec", { mins, secs: rem })
+    : t("cloudSync.intervalSeconds", { count: seconds });
 }
 
 function FormRow({
@@ -133,6 +137,7 @@ function FormRow({
 }
 
 export default function CloudSyncSection() {
+  const { t } = useTranslation();
   const { reload } = useSnapshot();
   const toast = useToast();
   const { token } = theme.useToken();
@@ -163,10 +168,10 @@ export default function CloudSyncSection() {
       }
     } catch (e) {
       if (!disposedRef.current && seq === loadSeqRef.current) {
-        toast(`⚠ 读取云同步配置失败: ${String(e)}`);
+        toast(t("cloudSync.loadFailed", { error: String(e) }));
       }
     }
-  }, [toast]);
+  }, [toast, t]);
 
   useEffect(() => {
     disposedRef.current = false;
@@ -196,17 +201,17 @@ export default function CloudSyncSection() {
   const buildInput = (): CloudSyncConfigInput | null => {
     const interval = draft.syncIntervalSeconds;
     if (interval === null || !Number.isInteger(interval) || interval < 30) {
-      toast("⚠ 定时同步间隔需为大于等于 30 的整数（单位：秒）");
+      toast(t("cloudSync.intervalInvalid"));
       return null;
     }
     const encKeyTrimmed = draft.encryptionKey.trim();
     const secretTrimmed = draft.secretAccessKey.trim();
     if (draft.encryptionKey.length > 0 && !encKeyTrimmed) {
-      toast("⚠ 端到端加密口令不能全为空白字符");
+      toast(t("cloudSync.encKeyWhitespace"));
       return null;
     }
     if (draft.secretAccessKey.length > 0 && !secretTrimmed) {
-      toast("⚠ Secret Access Key 不能全为空白字符");
+      toast(t("cloudSync.secretWhitespace"));
       return null;
     }
     return {
@@ -272,7 +277,7 @@ export default function CloudSyncSection() {
 
   const handleUpload = async () => {
     if (dirty) {
-      toast("⚠ 配置有未保存修改，请先点击「保存配置」");
+      toast(t("cloudSync.dirtyWarning"));
       return;
     }
     setUploading(true);
@@ -290,7 +295,7 @@ export default function CloudSyncSection() {
 
   const handleDownload = async () => {
     if (dirty) {
-      toast("⚠ 配置有未保存修改，请先点击「保存配置」");
+      toast(t("cloudSync.dirtyWarning"));
       return;
     }
     setDownloading(true);
@@ -326,12 +331,12 @@ export default function CloudSyncSection() {
   const lastSyncText = serverState?.status.lastSyncAt
     ? `${serverState.status.lastSyncAt}${
         serverState.status.lastDirection === "upload"
-          ? "（已上传）"
+          ? t("cloudSync.dirUpload")
           : serverState.status.lastDirection === "download"
-          ? "（已拉取）"
+          ? t("cloudSync.dirDownload")
           : ""
       }`
-    : "暂无";
+    : t("common.none");
 
   return (
     <SurfaceCard
@@ -344,40 +349,40 @@ export default function CloudSyncSection() {
       title={
         <Flex vertical gap={4} style={{ whiteSpace: "normal", fontWeight: "normal" }}>
           <Title level={4} style={{ margin: 0, fontSize: 18, lineHeight: 1.35 }}>
-            云端同步
+            {t("cloudSync.title")}
           </Title>
           <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.5 }}>
-            通过 S3 兼容存储或 iCloud 跨设备备份与同步订阅池、Agent 模型与排序（不含各 Agent 本地启用开关）、MCP、Skills、外部插件及应用设置；支持端到端加密、定时自动拉取与配置变更自动上传，覆盖本地前自动保留最近一次本地回滚备份。
+            {t("cloudSync.desc")}
           </Text>
         </Flex>
       }
     >
-      <FormRow label="同步方式">
+      <FormRow label={t("cloudSync.provider")}>
         <Select<CloudSyncProvider>
           value={draft.provider}
           onChange={(v) => patchDraft({ provider: v })}
           options={[
-            { value: "s3", label: "S3 兼容存储" },
-            { value: "icloud", label: "iCloud" },
+            { value: "s3", label: t("cloudSync.providerS3") },
+            { value: "icloud", label: t("cloudSync.providerIcloud") },
           ]}
           style={{ width: "100%" }}
         />
       </FormRow>
       {draft.provider === "s3" ? (
         <>
-          <FormRow label="区域 (Region)">
+          <FormRow label={t("cloudSync.region")}>
             <Input
               value={draft.region}
               onChange={(e) => patchDraft({ region: e.target.value })}
-              placeholder="如 ap-chengdu、us-east-1"
+              placeholder={t("cloudSync.regionPlaceholder")}
             />
           </FormRow>
 
-          <FormRow label="存储桶 (Bucket)">
+          <FormRow label={t("cloudSync.bucket")}>
             <Input
               value={draft.bucket}
               onChange={(e) => patchDraft({ bucket: e.target.value })}
-              placeholder="如 providerdock-1253774131"
+              placeholder={t("cloudSync.bucketPlaceholder")}
             />
           </FormRow>
 
@@ -385,7 +390,7 @@ export default function CloudSyncSection() {
             <Input
               value={draft.accessKeyId}
               onChange={(e) => patchDraft({ accessKeyId: e.target.value })}
-              placeholder="输入 Access Key ID"
+              placeholder={t("cloudSync.accessKeyPlaceholder")}
             />
           </FormRow>
 
@@ -393,22 +398,22 @@ export default function CloudSyncSection() {
             <Input.Password
               value={draft.secretAccessKey}
               onChange={(e) => patchDraft({ secretAccessKey: e.target.value })}
-              placeholder={hasSavedSecret ? "留空则保持现有密钥" : "输入 Secret Access Key"}
+              placeholder={hasSavedSecret ? t("cloudSync.secretSavedPlaceholder") : t("cloudSync.secretPlaceholder")}
             />
           </FormRow>
 
           <FormRow
-            label="Endpoint (接入点)"
-            hint="腾讯云 COS 示例: https://cos.<region>.myqcloud.com"
+            label={t("cloudSync.endpointLabel")}
+            hint={t("cloudSync.endpointHint")}
           >
             <Input
               value={draft.endpoint}
               onChange={(e) => patchDraft({ endpoint: e.target.value })}
-              placeholder="https://cos.<region>.myqcloud.com 或自定义 S3 接入点"
+              placeholder={t("cloudSync.endpointPlaceholder")}
             />
           </FormRow>
 
-          <FormRow label="远程根目录">
+          <FormRow label={t("cloudSync.rootDir")}>
             <Input
               value={draft.rootDir}
               onChange={(e) => patchDraft({ rootDir: e.target.value })}
@@ -418,13 +423,13 @@ export default function CloudSyncSection() {
         </>
       ) : (
           <>
-            <FormRow label="iCloud 服务目录" align="start">
+            <FormRow label={t("cloudSync.icloudDir")} align="start">
               <Flex vertical gap={8}>
                 {icloudAvailable ? (
                   <Flex align="center" justify="space-between" gap={8} wrap="wrap">
                     <Space size={6} wrap>
                       <Tag color="success" style={{ marginInlineEnd: 0 }}>
-                        已检测到 iCloud Drive
+                        {t("cloudSync.icloudDetected")}
                       </Tag>
                       <Text code style={{ fontSize: 12, wordBreak: "break-all" }}>
                         {icloudPreviewDir}
@@ -434,7 +439,7 @@ export default function CloudSyncSection() {
                       size="small"
                       icon={<FolderOpenOutlined />}
                       disabled={dirty}
-                      title={dirty ? "请先保存当前更改后再打开同步目录" : undefined}
+                      title={dirty ? t("cloudSync.openDirDirtyHint") : undefined}
                       onClick={async () => {
                         try {
                           await api.openIcloudSyncDir();
@@ -443,15 +448,15 @@ export default function CloudSyncSection() {
                         }
                       }}
                     >
-                      打开目录
+                      {t("cloudSync.openDir")}
                     </Button>
                   </Flex>
                 ) : (
                   <Alert
                     type="warning"
                     showIcon
-                    title="未检测到本地 iCloud Drive 目录"
-                    description="请在系统设置中登录 Apple ID 并开启「iCloud 云盘（iCloud Drive）」后使用，启用后将在其中自动创建 ProviderDock 服务目录。"
+                    title={t("cloudSync.icloudMissingTitle")}
+                    description={t("cloudSync.icloudMissingDesc")}
                   />
                 )}
               </Flex>
@@ -459,7 +464,7 @@ export default function CloudSyncSection() {
           </>
         )}
 
-        <FormRow label="同步配置名">
+        <FormRow label={t("cloudSync.profile")}>
           <Input
             value={draft.profile}
             onChange={(e) => patchDraft({ profile: e.target.value })}
@@ -468,8 +473,8 @@ export default function CloudSyncSection() {
         </FormRow>
 
         <FormRow
-          label="云数据加密密钥"
-          hint="上传前加密云端同步数据；留空则以明文存储"
+          label={t("cloudSync.encryptionKey")}
+          hint={t("cloudSync.encryptionKeyHint")}
           align="start"
         >
           <Flex vertical gap={4}>
@@ -482,10 +487,10 @@ export default function CloudSyncSection() {
                 }
                 placeholder={
                   draft.clearEncryptionKey
-                    ? "保存后将清除加密密钥（改为明文存储）"
+                    ? t("cloudSync.encryptionKeyClearPlaceholder")
                     : hasSavedEncKey
-                    ? "已设置加密密钥，留空保持不变"
-                    : "留空则以明文存储"
+                    ? t("cloudSync.encryptionKeySavedPlaceholder")
+                    : t("cloudSync.encryptionKeyEmptyPlaceholder")
                 }
                 style={{ flex: 1 }}
               />
@@ -494,7 +499,7 @@ export default function CloudSyncSection() {
                   size="small"
                   onClick={() => patchDraft({ encryptionKey: "", clearEncryptionKey: true })}
                 >
-                  清除密钥
+                  {t("cloudSync.clearKey")}
                 </Button>
               )}
               {draft.clearEncryptionKey && (
@@ -502,7 +507,7 @@ export default function CloudSyncSection() {
                   size="small"
                   onClick={() => patchDraft({ clearEncryptionKey: false })}
                 >
-                  保留原密钥
+                  {t("cloudSync.keepKey")}
                 </Button>
               )}
             </Flex>
@@ -510,8 +515,8 @@ export default function CloudSyncSection() {
         </FormRow>
 
         <FormRow
-          label="定时同步间隔（秒）"
-          hint="定时从云端检查并同步最新备份，默认 1800 秒（30 分钟），最低 30 秒"
+          label={t("cloudSync.interval")}
+          hint={t("cloudSync.intervalHint")}
         >
           <Flex align="center" gap={10}>
             <InputNumber
@@ -527,12 +532,12 @@ export default function CloudSyncSection() {
               style={{ width: 150 }}
             />
             <Text type="secondary" style={{ fontSize: 12 }}>
-              {formatIntervalHint(draft.syncIntervalSeconds)}
+              {formatIntervalHint(draft.syncIntervalSeconds, t)}
             </Text>
           </Flex>
         </FormRow>
 
-        <FormRow label="自动同步" hint="开启后每次配置或 Skills 变更都会自动上传到云端。">
+        <FormRow label={t("cloudSync.autoSync")} hint={t("cloudSync.autoSyncHint")}>
           <Switch
             checked={draft.autoSync}
             onChange={(v) => patchDraft({ autoSync: v })}
@@ -540,8 +545,8 @@ export default function CloudSyncSection() {
         </FormRow>
 
         <FormRow
-          label={draft.provider === "icloud" ? "启用 iCloud 同步" : "启用 S3 同步"}
-          hint="开启后可使用本地/云端覆盖同步、定时拉取和自动同步。"
+          label={draft.provider === "icloud" ? t("cloudSync.enableIcloud") : t("cloudSync.enableS3")}
+          hint={t("cloudSync.enableHint")}
         >
           <Switch
             checked={draft.enabled}
@@ -558,13 +563,13 @@ export default function CloudSyncSection() {
         >
           <Flex vertical gap={4} style={{ marginBottom: 12 }}>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              上次同步：{lastSyncText}
-              {serverState?.syncing ? " · 正在同步…" : ""}
-              {dirty ? " · 有未保存配置修改" : ""}
+              {t("cloudSync.lastSync", { text: lastSyncText })}
+              {serverState?.syncing ? t("cloudSync.syncing") : ""}
+              {dirty ? t("cloudSync.dirtyHint") : ""}
             </Text>
             {serverState?.status.lastError && (
               <Text type="warning" style={{ fontSize: 12 }}>
-                最近同步异常：{serverState.status.lastError}
+                {t("cloudSync.lastError", { error: serverState.status.lastError })}
               </Text>
             )}
           </Flex>
@@ -577,7 +582,7 @@ export default function CloudSyncSection() {
                 disabled={busy && !testing}
                 onClick={() => void handleTest()}
               >
-                测试连接
+                {t("cloudSync.testConnection")}
               </Button>
               <Button
                 icon={<SaveOutlined />}
@@ -585,13 +590,13 @@ export default function CloudSyncSection() {
                 disabled={busy && !saving}
                 onClick={() => void handleSave()}
               >
-                保存配置
+                {t("cloudSync.saveConfig")}
               </Button>
               <Popconfirm
-                title="确认清除云同步配置？"
-                description="将清空当前保存的连接信息并停止后台云同步，不会删除本地数据或云端既有文件。"
-                okText="确认清除"
-                cancelText="取消"
+                title={t("cloudSync.clearConfigTitle")}
+                description={t("cloudSync.clearConfigDesc")}
+                okText={t("cloudSync.clearConfigOk")}
+                cancelText={t("common.cancel")}
                 onConfirm={() => void handleClear()}
               >
                 <Button
@@ -599,17 +604,17 @@ export default function CloudSyncSection() {
                   loading={clearing}
                   disabled={busy && !clearing}
                 >
-                  清除配置
+                  {t("cloudSync.clearConfig")}
                 </Button>
               </Popconfirm>
             </Space>
 
             <Space wrap>
               <Popconfirm
-                title="确认使用本地配置覆盖云端备份？"
-                description="将用本机当前的订阅池、Agent 方案、MCP、Skills 及配置覆盖云端现有备份。"
-                okText="确认覆盖"
-                cancelText="取消"
+                title={t("cloudSync.uploadTitle")}
+                description={t("cloudSync.uploadDesc")}
+                okText={t("cloudSync.overwriteOk")}
+                cancelText={t("common.cancel")}
                 onConfirm={() => void handleUpload()}
               >
                 <Button
@@ -618,14 +623,14 @@ export default function CloudSyncSection() {
                   loading={uploading}
                   disabled={!canTransfer || (busy && !uploading)}
                 >
-                  本地覆盖云端配置
+                  {t("cloudSync.uploadButton")}
                 </Button>
               </Popconfirm>
               <Popconfirm
-                title="确认使用云端备份覆盖本地配置？"
-                description="将覆盖本地订阅池、Agent 方案、MCP、Skills 与配置；覆盖前会自动在本地保留最近一次回滚备份。"
-                okText="确认覆盖"
-                cancelText="取消"
+                title={t("cloudSync.downloadTitle")}
+                description={t("cloudSync.downloadDesc")}
+                okText={t("cloudSync.overwriteOk")}
+                cancelText={t("common.cancel")}
                 onConfirm={() => void handleDownload()}
               >
                 <Button
@@ -633,7 +638,7 @@ export default function CloudSyncSection() {
                   loading={downloading}
                   disabled={!canTransfer || (busy && !downloading)}
                 >
-                  云端覆盖本地配置
+                  {t("cloudSync.downloadButton")}
                 </Button>
               </Popconfirm>
             </Space>

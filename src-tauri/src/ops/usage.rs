@@ -110,16 +110,20 @@ pub fn analytics(
 }
 
 pub fn log_detail(app: &AppState, id: i64) -> Result<Value, String> {
-    let db = app.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    let locale = crate::i18n::resolve_locale(app);
+    let db = app
+        .db
+        .lock()
+        .map_err(|_| crate::i18n::t(locale, "common.dbLockError"))?;
     match db
         .load_usage_log_bodies(id)
-        .map_err(|e| format!("读取日志详情失败: {}", e))?
+        .map_err(|e| crate::i18n::tf(locale, "usage.readDetailFailed", &[("error", &e.to_string())]))?
     {
         Some((request_body, error_body)) => Ok(json!({
             "requestBody": request_body,
             "errorBody": error_body,
         })),
-        None => Err("未找到请求日志".into()),
+        None => Err(crate::i18n::t(locale, "usage.logNotFound")),
     }
 }
 
@@ -127,8 +131,8 @@ pub fn clear_logs(app: &AppState) -> String {
     match app.db.lock().map(|db| db.clear_usage_logs()) {
         Ok(Ok(_)) => {
             app.emit_usage_updated(Value::Null);
-            "✓ 已清空统计与请求日志".into()
+            crate::i18n::app_t(app, "usage.clearedOk")
         }
-        _ => "清空统计失败，请检查日志".into(),
+        _ => crate::i18n::app_t(app, "usage.clearFailed"),
     }
 }

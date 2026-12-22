@@ -38,10 +38,11 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
             return Err(e);
         }
         match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
-            Ok(()) => Ok(format!("✓ 已启用 {}（已备份原配置）", name)),
-            Err(e) => Ok(format!(
-                "✓ 已启用 {}（已备份原配置；MCP 同步提示: {}）",
-                name, e
+            Ok(()) => Ok(crate::i18n::app_tf(app, "agents.enabledOk", &[("name", &name)])),
+            Err(e) => Ok(crate::i18n::app_tf(
+                app,
+                "agents.enabledMcpNote",
+                &[("name", &name), ("error", &e)],
             )),
         }
     } else {
@@ -50,11 +51,19 @@ pub fn toggle_agent_enabled(app: &AppState, agent_id: &str) -> Result<String, St
                 // Restoring the proxy config may rewrite the file that also holds
                 // MCP entries, so reapply the independently managed selections.
                 match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
-                    Ok(()) => Ok(format!("↺ 已停用 {} 并还原原配置", name)),
-                    Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
+                    Ok(()) => Ok(crate::i18n::app_tf(app, "agents.disabledOk", &[("name", &name)])),
+                    Err(e) => Ok(crate::i18n::app_tf(
+                        app,
+                        "agents.disabledNote",
+                        &[("name", &name), ("error", &e)],
+                    )),
                 }
             }
-            Err(e) => Ok(format!("↺ 已停用 {}（还原提示: {}）", name, e)),
+            Err(e) => Ok(crate::i18n::app_tf(
+                app,
+                "agents.disabledNote",
+                &[("name", &name), ("error", &e)],
+            )),
         }
     }
 }
@@ -64,9 +73,11 @@ pub fn set_lock_auxiliary_model(
     agent_id: &str,
     enabled: bool,
 ) -> Result<String, String> {
-    let agent = agents::registry().get(agent_id).ok_or("未知 Agent")?;
+    let agent = agents::registry()
+        .get(agent_id)
+        .ok_or_else(|| crate::i18n::app_t(app, "common.unknownAgent"))?;
     if !agent.supports_auxiliary_model_lock() {
-        return Err("该 Agent 不支持锁定辅助模型".into());
+        return Err(crate::i18n::app_t(app, "agents.auxLockUnsupported"));
     }
     match edit_and_save_plan(app, agent_id, true, |_subs, p| {
         if p.lock_auxiliary_model == enabled {
@@ -76,21 +87,23 @@ pub fn set_lock_auxiliary_model(
         Ok(Some(()))
     })? {
         None => Ok(String::new()),
-        Some(_) if enabled => {
-            Ok("✓ 已开启锁定辅助模型。单轮小请求里的后台任务会改到当前活跃模型".into())
-        }
-        Some(_) => Ok("✓ 已关闭锁定辅助模型，后台请求不再拦截".into()),
+        Some(_) if enabled => Ok(crate::i18n::app_t(app, "agents.auxLockOn")),
+        Some(_) => Ok(crate::i18n::app_t(app, "agents.auxLockOff")),
     }
 }
 
 pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Result<String, String> {
     if mode != "proxy" && mode != "direct" {
-        return Err(format!("不支持的路由模式: {}", mode));
+        return Err(crate::i18n::app_tf(
+            app,
+            "agents.modeUnsupported",
+            &[("mode", mode)],
+        ));
     }
     let label = if mode == "proxy" {
-        "本地路由"
+        crate::i18n::app_t(app, "agents.modeProxy")
     } else {
-        "直写配置"
+        crate::i18n::app_t(app, "agents.modeDirect")
     };
     let Some((plan, previous_mode)) = edit_and_save_plan(app, agent_id, true, |_subs, p| {
         if p.route_mode == mode {
@@ -111,11 +124,16 @@ pub fn set_agent_route_mode(app: &AppState, agent_id: &str, mode: &str) -> Resul
             });
             return Err(e);
         }
-        Ok(format!("✓ 已切换为「{}」模式并写入配置", label))
+        Ok(crate::i18n::app_tf(
+            app,
+            "agents.modeSwitchedWritten",
+            &[("label", &label)],
+        ))
     } else {
-        Ok(format!(
-            "✓ 已切换为「{}」模式（启用 Agent 后写入配置）",
-            label
+        Ok(crate::i18n::app_tf(
+            app,
+            "agents.modeSwitchedPending",
+            &[("label", &label)],
         ))
     }
 }
@@ -132,18 +150,22 @@ pub fn save_agent_env(
     env: BTreeMap<String, String>,
 ) -> Result<String, String> {
     if agent_id != "claude" {
-        return Err("仅 Claude Code 支持自定义 ENV".into());
+        return Err(crate::i18n::app_t(app, "agents.envOnlyClaude"));
     }
+    let locale = crate::i18n::resolve_locale(app);
     let Some((plan, (previous_env, normalized))) =
         edit_and_save_plan(app, agent_id, true, |_subs, p| {
             let previous = p.env.clone();
             let mut resolved = BTreeMap::new();
             for (key, value) in env {
                 if value == crate::util::MASKED_SECRET_VALUE {
-                    let original = previous
-                        .get(&key)
-                        .cloned()
-                        .ok_or_else(|| format!("环境变量 {} 缺少值", key.trim()))?;
+                    let original = previous.get(&key).cloned().ok_or_else(|| {
+                        crate::i18n::tf(
+                            locale,
+                            "agents.envMissingValue",
+                            &[("key", key.trim())],
+                        )
+                    })?;
                     resolved.insert(key, original);
                 } else {
                     resolved.insert(key, value);
@@ -165,9 +187,9 @@ pub fn save_agent_env(
             rollback_agent_env(app, &previous_env);
             return Err(e);
         }
-        Ok("✓ 已保存 ENV 并写入配置".into())
+        Ok(crate::i18n::app_t(app, "agents.envSavedWritten"))
     } else {
-        Ok("✓ 已保存 ENV（启用 Agent 后写入配置）".into())
+        Ok(crate::i18n::app_t(app, "agents.envSavedPending"))
     }
 }
 
@@ -195,6 +217,7 @@ pub fn toggle_model_binding(
                 .map(|m| m.display_name_for_user().to_string())
         })
         .unwrap_or_else(|| model_id.to_string());
+    let locale = crate::i18n::resolve_locale(app);
     let Some((plan, (undo, is_remove))) =
         edit_and_save_plan(app, agent_id, true, |subs, p| {
             let valid_target = subs
@@ -218,7 +241,7 @@ pub fn toggle_model_binding(
                 }
                 None => {
                     if !valid_target {
-                        return Err("目标订阅或模型不存在".into());
+                        return Err(crate::i18n::t(locale, "agents.targetNotFound"));
                     }
                     p.bindings.push(AgentBinding {
                         sub_id: sub_id.to_string(),
@@ -236,9 +259,9 @@ pub fn toggle_model_binding(
     };
     if !plan.enabled {
         return Ok(if is_remove {
-            format!("已移除 {}（启用 Agent 后生效）", shown)
+            crate::i18n::app_tf(app, "agents.modelRemovedPending", &[("name", &shown)])
         } else {
-            format!("✓ 已预选 {}（启用 Agent 后写入配置）", shown)
+            crate::i18n::app_tf(app, "agents.modelAddedPending", &[("name", &shown)])
         });
     }
     if let Err(e) = setup_copy(app, agent_id, &plan) {
@@ -246,9 +269,9 @@ pub fn toggle_model_binding(
         return Err(e);
     }
     Ok(if is_remove {
-        format!("已移除 {} 并写入配置", shown)
+        crate::i18n::app_tf(app, "agents.modelRemovedWritten", &[("name", &shown)])
     } else {
-        format!("✓ 已启用 {} 并写入配置", shown)
+        crate::i18n::app_tf(app, "agents.modelAddedWritten", &[("name", &shown)])
     })
 }
 
@@ -271,9 +294,11 @@ pub fn set_thinking_fallback_direction(
     agent_id: &str,
     direction: &str,
 ) -> Result<String, String> {
-    let agent = agents::registry().get(agent_id).ok_or("未知 Agent")?;
+    let agent = agents::registry()
+        .get(agent_id)
+        .ok_or_else(|| crate::i18n::app_t(app, "common.unknownAgent"))?;
     if agent.thinking_tiers().is_empty() {
-        return Err("该 Agent 不支持思考档位映射".into());
+        return Err(crate::i18n::app_t(app, "agents.thinkingUnsupported"));
     }
     let parsed = crate::model::ThinkingFallbackDirection::try_parse(direction)?;
     match edit_and_save_plan(app, agent_id, true, |_subs, p| {
@@ -285,9 +310,11 @@ pub fn set_thinking_fallback_direction(
     })? {
         None => Ok(String::new()),
         Some(_) => Ok(match parsed {
-            crate::model::ThinkingFallbackDirection::Up => "✓ 缺失档位将自动向高一档映射".into(),
+            crate::model::ThinkingFallbackDirection::Up => {
+                crate::i18n::app_t(app, "agents.thinkingUp")
+            }
             crate::model::ThinkingFallbackDirection::Down => {
-                "✓ 缺失档位将自动向低一档映射".into()
+                crate::i18n::app_t(app, "agents.thinkingDown")
             }
         }),
     }
@@ -298,10 +325,11 @@ pub fn toggle_all_models_for_sub(
     agent_id: &str,
     sub_id: &str,
 ) -> Result<String, String> {
+    let locale = crate::i18n::resolve_locale(app);
     let Some((plan, (undo, sub_name, model_count, is_select_all))) =
         edit_and_save_plan(app, agent_id, true, |subs, p| {
             let Some(sub) = subs.iter().find(|s| s.id == sub_id) else {
-                return Err("未知订阅".into());
+                return Err(crate::i18n::t(locale, "common.unknownSub"));
             };
             let undo = (p.bindings.clone(), p.default_binding.clone());
             let selected = sub
@@ -343,26 +371,30 @@ pub fn toggle_all_models_for_sub(
         return Ok(String::new());
     };
     if !plan.enabled {
+        let count_str = model_count.to_string();
         return Ok(if is_select_all {
-            format!(
-                "✓ 已预选「{}」全部 {} 个模型（启用 Agent 后写入配置）",
-                sub_name, model_count
+            crate::i18n::app_tf(
+                app,
+                "agents.subAllAddedPending",
+                &[("name", &sub_name), ("count", &count_str)],
             )
         } else {
-            format!("已取消「{}」全部模型（启用 Agent 后生效）", sub_name)
+            crate::i18n::app_tf(app, "agents.subAllRemovedPending", &[("name", &sub_name)])
         });
     }
     if let Err(e) = setup_copy(app, agent_id, &plan) {
         rollback_bindings(app, agent_id, undo);
         return Err(e);
     }
+    let count_str = model_count.to_string();
     Ok(if is_select_all {
-        format!(
-            "✓ 已开启「{}」全部 {} 个模型并写入配置",
-            sub_name, model_count
+        crate::i18n::app_tf(
+            app,
+            "agents.subAllAddedWritten",
+            &[("name", &sub_name), ("count", &count_str)],
         )
     } else {
-        format!("已取消「{}」全部模型并写入配置", sub_name)
+        crate::i18n::app_tf(app, "agents.subAllRemovedWritten", &[("name", &sub_name)])
     })
 }
 
@@ -386,16 +418,21 @@ pub fn move_model_binding(
         return Ok(String::new());
     };
     if !plan.enabled {
-        return Ok(format!(
-            "✓ 已调整 {} 顺序（启用 Agent 后写入配置）",
-            model_id
+        return Ok(crate::i18n::app_tf(
+            app,
+            "agents.modelMovedPending",
+            &[("model", &model_id)],
         ));
     }
     if let Err(e) = setup_copy(app, agent_id, &plan) {
         rollback_bindings(app, agent_id, undo);
         return Err(e);
     }
-    Ok(format!("✓ 已调整 {} 顺序并写入配置", model_id))
+    Ok(crate::i18n::app_tf(
+        app,
+        "agents.modelMovedWritten",
+        &[("model", &model_id)],
+    ))
 }
 
 pub fn set_default_model(
@@ -404,12 +441,13 @@ pub fn set_default_model(
     sub_id: &str,
     model_id: &str,
 ) -> Result<String, String> {
+    let locale = crate::i18n::resolve_locale(app);
     let Some((plan, (undo, shown))) = edit_and_save_plan(app, agent_id, true, |subs, p| {
         let Some(sub) = subs.iter().find(|s| s.id == sub_id) else {
-            return Err("目标订阅或模型不存在".into());
+            return Err(crate::i18n::t(locale, "agents.targetNotFound"));
         };
         let Some(model) = sub.models.iter().find(|m| m.id == model_id) else {
-            return Err("目标订阅或模型不存在".into());
+            return Err(crate::i18n::t(locale, "agents.targetNotFound"));
         };
         let shown = model.display_name_for_user().to_string();
         let undo = p.default_binding.clone();
@@ -423,9 +461,10 @@ pub fn set_default_model(
         return Ok(String::new());
     };
     if !plan.enabled {
-        return Ok(format!(
-            "★ 默认主模型已设为 {}（启用 Agent 后写入配置）",
-            shown
+        return Ok(crate::i18n::app_tf(
+            app,
+            "agents.defaultSetPending",
+            &[("model", &shown)],
         ));
     }
     if let Err(e) = setup_copy(app, agent_id, &plan) {
@@ -435,7 +474,11 @@ pub fn set_default_model(
         });
         return Err(e);
     }
-    Ok(format!("★ 默认主模型已设为 {} 并写入配置", shown))
+    Ok(crate::i18n::app_tf(
+        app,
+        "agents.defaultSetWritten",
+        &[("model", &shown)],
+    ))
 }
 
 pub fn preview_agent_config(app: &AppState, agent_id: &str) -> String {
@@ -452,7 +495,9 @@ pub fn preview_agent_config(app: &AppState, agent_id: &str) -> String {
 }
 
 pub fn sync_agent_config(app: &AppState, agent_id: &str) -> Result<String, String> {
-    let plan = app.find_plan(agent_id).ok_or("未知 Agent")?;
+    let plan = app
+        .find_plan(agent_id)
+        .ok_or_else(|| crate::i18n::app_t(app, "common.unknownAgent"))?;
     if !plan.enabled {
         return Ok(String::new());
     }
@@ -466,7 +511,7 @@ pub fn read_agent_config_file(agent_id: &str) -> Result<crate::agents::CurrentCo
 
 pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, String> {
     if app.find_plan(agent_id).is_none() {
-        return Err("未知 Agent".into());
+        return Err(crate::i18n::app_t(app, "common.unknownAgent"));
     }
     let msg = agents::reset_to_factory_default(agent_id)?;
     // The enable/disable switch is device-local state, so no cloud sync notify.
@@ -482,6 +527,10 @@ pub fn reset_agent_to_default(app: &AppState, agent_id: &str) -> Result<String, 
     // are independent of the proxy switch, so reapply them.
     match crate::ops::mcp::sync_enabled_mcp_if_any(app, agent_id) {
         Ok(()) => Ok(format!("↺ {}", msg)),
-        Err(e) => Ok(format!("↺ {}（MCP 同步提示: {}）", msg, e)),
+        Err(e) => Ok(crate::i18n::app_tf(
+            app,
+            "agents.resetMcpNote",
+            &[("msg", &msg), ("error", &e)],
+        )),
     }
 }

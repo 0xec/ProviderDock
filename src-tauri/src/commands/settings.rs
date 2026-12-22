@@ -18,6 +18,11 @@ pub(crate) fn set_setting(app: tauri::State<'_, App>, key: String, value: String
 }
 
 #[tauri::command]
+pub(crate) fn set_runtime_locale(app: tauri::State<'_, App>, locale: String) {
+    ops::settings::set_runtime_locale(&app.inner().clone(), &locale);
+}
+
+#[tauri::command]
 pub(crate) fn set_gateway_port(app: tauri::State<'_, App>, port: u16) -> String {
     ops::settings::set_gateway_port(&app.inner().clone(), port)
 }

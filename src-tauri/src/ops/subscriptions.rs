@@ -31,7 +31,10 @@ pub fn save_subscription(
 ) -> (Option<String>, String) {
     let prov = app.provider_for(provider_id);
     if prov.is_none() && provider_id != "custom" {
-        return (None, format!("⚠ 未知的 Provider: {}", provider_id));
+        return (
+            None,
+            crate::i18n::app_tf(app, "subs.unknownProvider", &[("id", provider_id)]),
+        );
     }
     if let Err(e) = validate_http_endpoint(endpoint, "Endpoint") {
         return (None, format!("⚠ {}", e));
@@ -55,9 +58,15 @@ pub fn save_subscription(
         resolve_protocol_label(protocol_trimmed, prov.as_deref())
     };
 
+    let locale = crate::i18n::resolve_locale(app);
     let db_guard = match app.db.lock() {
         Ok(g) => g,
-        Err(_) => return (None, "⚠ 内部数据库锁异常".into()),
+        Err(_) => {
+            return (
+                None,
+                format!("⚠ {}", crate::i18n::t(locale, "common.dbLockError")),
+            )
+        }
     };
     let Some((saved_sub, toast)) =
         app.with_routing_mut(|subs, _| match subs.iter_mut().find(|s| s.id == sub_id) {
@@ -137,7 +146,7 @@ pub fn save_subscription(
                 s.refresh_interval_minutes = refresh_clamped;
                 s.show_in_floating = show_in_floating;
                 let snap = s.clone();
-                let toast = format!("✓ 已更新订阅「{}」", snap.name);
+                let toast = crate::i18n::tf(locale, "subs.updatedOk", &[("name", &snap.name)]);
                 (snap, toast)
             }
             None => {
@@ -174,13 +183,16 @@ pub fn save_subscription(
                     show_in_floating,
                     ..Default::default()
                 };
-                let toast = format!("✓ 已添加订阅「{}」", acc.name);
+                let toast = crate::i18n::tf(locale, "subs.addedOk", &[("name", &acc.name)]);
                 subs.push(acc.clone());
                 (acc, toast)
             }
         })
     else {
-        return (None, "⚠ 内部状态锁异常".into());
+        return (
+            None,
+            format!("⚠ {}", crate::i18n::t(locale, "common.stateLockError")),
+        );
     };
 
     if let Err(e) = db_guard.save_subscription(&saved_sub) {
@@ -189,16 +201,20 @@ pub fn save_subscription(
         drop(db_guard);
         app.reload_from_db();
         app.emit_subscriptions_updated();
-        return (None, format!("⚠ 保存订阅到磁盘失败: {}", e));
+        return (
+            None,
+            crate::i18n::tf(locale, "subs.saveDiskFailed", &[("error", &e.to_string())]),
+        );
     }
     drop(db_guard);
     let mut final_toast = toast;
     let agent_errs = refresh_enabled_agent_configs(app);
     if !agent_errs.is_empty() {
-        final_toast = format!(
-            "{}（以下 Agent 配置刷新失败: {}）",
-            final_toast,
-            agent_errs.join("；")
+        let joined = agent_errs.join("；");
+        final_toast = crate::i18n::app_tf(
+            app,
+            "common.refreshAgentsSuffix",
+            &[("msg", &final_toast), ("errors", &joined)],
         );
     }
     app.emit_subscriptions_updated();
@@ -250,10 +266,14 @@ pub async fn save_subscription_account(
 }
 
 pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<String, String> {
-    let db = app
-        .db
-        .lock()
-        .map_err(|_| "保存订阅排序失败: 数据库锁异常".to_string())?;
+    let locale = crate::i18n::resolve_locale(app);
+    let db = app.db.lock().map_err(|_| {
+        crate::i18n::tf(
+            locale,
+            "subs.saveOrderFailed",
+            &[("error", &crate::i18n::t(locale, "common.dbLockError"))],
+        )
+    })?;
     let Some((name, ordered_ids, previous)) = app
         .with_routing_mut(|subs, _| {
             if from >= subs.len() || to >= subs.len() || from == to {
@@ -273,12 +293,20 @@ pub fn move_subscription(app: &AppState, from: usize, to: usize) -> Result<Strin
     if let Err(e) = db.save_subscription_order(&ordered_ids) {
         crate::logger::warn("providerdock.db", &format!("保存订阅排序失败: {}", e));
         let _ = app.with_routing_mut(|subs, _| *subs = previous);
-        return Err(format!("保存订阅排序失败: {}", e));
+        return Err(crate::i18n::app_tf(
+            app,
+            "subs.saveOrderFailed",
+            &[("error", &e.to_string())],
+        ));
     }
     drop(db);
     app.emit_subscriptions_updated();
     app.notify_sync_dirty();
-    Ok(format!("✓ 已调整「{}」顺序", name))
+    Ok(crate::i18n::app_tf(
+        app,
+        "subs.reorderedOk",
+        &[("name", &name)],
+    ))
 }
 
 pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
@@ -298,33 +326,45 @@ pub fn toggle_subscription_floating(app: &AppState, sub_id: &str) -> String {
             }
         });
     };
+    let locale = crate::i18n::resolve_locale(app);
     let db = match app.db.lock() {
         Ok(g) => g,
         Err(_) => {
             restore(app);
-            return "⚠ 保存失败: 数据库锁异常".into();
+            return crate::i18n::tf(
+                locale,
+                "subs.saveFailed",
+                &[("error", &crate::i18n::t(locale, "common.dbLockError"))],
+            );
         }
     };
     if let Err(e) = db.save_subscription(&updated) {
         crate::logger::warn("providerdock.db", &format!("保存悬浮窗设置失败: {}", e));
         restore(app);
         drop(db);
-        return format!("⚠ 保存失败: {}", e);
+        return crate::i18n::tf(locale, "subs.saveFailed", &[("error", &e.to_string())]);
     }
     drop(db);
     app.emit_subscriptions_updated();
     app.notify_sync_dirty();
     if updated.show_in_floating {
-        format!("✓ 已将「{}」显示在悬浮窗", updated.name)
+        crate::i18n::app_tf(app, "subs.floatShown", &[("name", &updated.name)])
     } else {
-        format!("✓ 已将「{}」从悬浮窗隐藏", updated.name)
+        crate::i18n::app_tf(app, "subs.floatHidden", &[("name", &updated.name)])
     }
 }
 
 pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
+    let locale = crate::i18n::resolve_locale(app);
     let db = match app.db.lock() {
         Ok(g) => g,
-        Err(_) => return "⚠ 删除订阅失败: 数据库锁异常".into(),
+        Err(_) => {
+            return crate::i18n::tf(
+                locale,
+                "subs.deleteFailed",
+                &[("error", &crate::i18n::t(locale, "common.dbLockError"))],
+            )
+        }
     };
     let Some((name, changed_plans)) = app
         .with_routing_mut(|subs, plans| {
@@ -367,31 +407,43 @@ pub fn delete_subscription(app: &AppState, sub_id: &str) -> String {
         // Reload from disk so in-memory state matches whatever actually persisted.
         app.reload_from_db();
         app.emit_subscriptions_updated();
-        return format!("⚠ 已移除订阅「{}」，但{}", name, err);
+        return crate::i18n::app_tf(
+            app,
+            "subs.deletedPartial",
+            &[("name", &name), ("error", &err)],
+        );
     }
     let agent_errs = refresh_enabled_agent_configs(app);
     app.emit_subscriptions_updated();
     app.notify_sync_dirty();
+    let msg = crate::i18n::app_tf(app, "subs.deletedOk", &[("name", &name)]);
     if agent_errs.is_empty() {
-        format!("已删除订阅「{}」", name)
+        msg
     } else {
-        format!(
-            "已删除订阅「{}」（以下 Agent 配置刷新失败: {}）",
-            name,
-            agent_errs.join("；")
+        let joined = agent_errs.join("；");
+        crate::i18n::app_tf(
+            app,
+            "common.refreshAgentsSuffix",
+            &[("msg", &msg), ("errors", &joined)],
         )
     }
 }
 
 /// Fetch the subscription's remote `/models` list and cache it for UI use.
 pub async fn fetch_remote_models(app: &AppState, sub_id: &str) -> Result<String, String> {
-    let sub = app.find_sub(sub_id).ok_or("未知订阅")?;
+    let sub = app
+        .find_sub(sub_id)
+        .ok_or_else(|| crate::i18n::app_t(app, "common.unknownSub"))?;
     let models = super::remote_models::fetch_remote_models(&sub).await?;
     let count = models.len();
     if let Ok(mut cache) = app.fetched_models.lock() {
         cache.insert(sub_id.to_string(), models);
     }
-    Ok(format!("✓ 已从 /models 获取 {} 个模型", count))
+    Ok(crate::i18n::app_tf(
+        app,
+        "subs.fetchedModelsOk",
+        &[("count", &count.to_string())],
+    ))
 }
 
 /// 订阅池信号图标使用的单条探测结果。
@@ -535,7 +587,11 @@ pub async fn search_models_dev_candidates(
 ) -> Result<Vec<crate::modelsdev::ModelsDevCandidate>, String> {
     if let Err(err) = app.models_dev.ensure_fresh().await {
         if app.models_dev.cached_count() == 0 {
-            return Err(format!("models.dev 拉取失败: {}", err));
+            return Err(crate::i18n::app_tf(
+                app,
+                "subs.modelsDevFetchFailed",
+                &[("error", &err)],
+            ));
         }
     }
     let provider_id = app
@@ -556,7 +612,8 @@ pub async fn apply_models_dev_candidate(
         .models_dev
         .lookup_exact(matched_provider, matched_model_id)
     else {
-        return format!("未在 models.dev 中找到 {} / {}", matched_provider, matched_model_id);
+        let label = format!("{} / {}", matched_provider, matched_model_id);
+        return crate::i18n::app_tf(app, "subs.modelsDevNotFound", &[("label", &label)]);
     };
     let res = edit_and_save_sub(app, sub_id, true, |sub| {
         let m = sub.models.iter_mut().find(|m| m.id == model_id)?;
@@ -576,9 +633,10 @@ pub async fn apply_models_dev_candidate(
             };
             super::common::with_refreshed_agents(
                 app,
-                format!(
-                    "✓ 已从 models.dev 同步 {} 参数（匹配：{}）",
-                    model_id, matched_label
+                crate::i18n::app_tf(
+                    app,
+                    "subs.modelsDevSynced",
+                    &[("model", model_id), ("matched", &matched_label)],
                 ),
             )
         }
@@ -589,7 +647,7 @@ pub async fn apply_models_dev_candidate(
 pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
     if let Err(err) = app.models_dev.ensure_fresh().await {
         if app.models_dev.cached_count() == 0 {
-            return format!("models.dev 拉取失败: {}", err);
+            return crate::i18n::app_tf(app, "subs.modelsDevFetchFailed", &[("error", &err)]);
         }
     }
     let res = edit_and_save_sub(app, sub_id, true, |sub| {
@@ -606,13 +664,16 @@ pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id
             };
             super::common::with_refreshed_agents(
                 app,
-                format!(
-                    "✓ 已从 models.dev 同步 {} 参数（匹配：{}）",
-                    model_id, matched_label
+                crate::i18n::app_tf(
+                    app,
+                    "subs.modelsDevSynced",
+                    &[("model", model_id), ("matched", &matched_label)],
                 ),
             )
         }
-        Ok(Some(Some(None))) => format!("未在 models.dev 中找到 {} 的匹配项", model_id),
+        Ok(Some(Some(None))) => {
+            crate::i18n::app_tf(app, "subs.modelsDevNotFound", &[("label", model_id)])
+        }
         Ok(Some(None)) | Ok(None) => String::new(),
     }
 }
@@ -642,7 +703,7 @@ pub fn update_model_limits(
     if hit {
         super::common::with_refreshed_agents(
             app,
-            format!("✓ 已更新 {} 上下文/输出上限", model_id),
+            crate::i18n::app_tf(app, "subs.modelLimitsUpdated", &[("model", model_id)]),
         )
     } else {
         String::new()
@@ -670,9 +731,10 @@ pub fn update_model_display_name(
         Err(e) => return format!("⚠ {}", e),
     };
     match shown {
-        Some(name) => {
-            super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 显示名称", name))
-        }
+        Some(name) => super::common::with_refreshed_agents(
+            app,
+            crate::i18n::app_tf(app, "subs.modelDisplayNameUpdated", &[("name", &name)]),
+        ),
         None => String::new(),
     }
 }
@@ -704,7 +766,10 @@ pub fn toggle_model_modality(
         Err(e) => return format!("⚠ {}", e),
     };
     if hit {
-        super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 输入模态", model_id))
+        super::common::with_refreshed_agents(
+            app,
+            crate::i18n::app_tf(app, "subs.modelModalityUpdated", &[("model", model_id)]),
+        )
     } else {
         String::new()
     }
@@ -730,7 +795,10 @@ pub fn toggle_model_reasoning(app: &AppState, sub_id: &str, model_id: &str, leve
         Err(e) => return format!("⚠ {}", e),
     };
     if hit {
-        super::common::with_refreshed_agents(app, format!("✓ 已更新 {} 思考强度", model_id))
+        super::common::with_refreshed_agents(
+            app,
+            crate::i18n::app_tf(app, "subs.modelReasoningUpdated", &[("model", model_id)]),
+        )
     } else {
         String::new()
     }
@@ -769,9 +837,11 @@ pub fn add_models_to_sub(app: &AppState, sub_id: &str, model_ids: &[String]) -> 
         (sub.name.clone(), added)
     });
     match res {
-        Ok(Some((sub_name, added))) if added > 0 => {
-            format!("✓ 已向 {} 添加 {} 个模型", sub_name, added)
-        }
+        Ok(Some((sub_name, added))) if added > 0 => crate::i18n::app_tf(
+            app,
+            "subs.modelsAdded",
+            &[("name", &sub_name), ("count", &added.to_string())],
+        ),
         Ok(_) => String::new(),
         Err(e) => format!("⚠ {}", e),
     }
@@ -846,9 +916,17 @@ pub fn remove_models_from_sub(app: &AppState, sub_id: &str, model_ids: &[String]
         }
     }
     let msg = if removed == 1 {
-        format!("✓ 已从 {} 移除模型 {}", sub_name, last_removed)
+        crate::i18n::app_tf(
+            app,
+            "subs.modelRemovedOne",
+            &[("name", &sub_name), ("model", &last_removed)],
+        )
     } else {
-        format!("✓ 已从 {} 移除 {} 个模型", sub_name, removed)
+        crate::i18n::app_tf(
+            app,
+            "subs.modelsRemovedMany",
+            &[("name", &sub_name), ("count", &removed.to_string())],
+        )
     };
     let msg = super::common::with_refreshed_agents(app, msg);
     if persist_errs.is_empty() {

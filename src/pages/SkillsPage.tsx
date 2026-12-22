@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Button,
   Checkbox,
@@ -22,6 +23,7 @@ import { cardSurface, isDarkMode } from "../theme";
 const { Text, Title } = Typography;
 
 export default function SkillsPage() {
+  const { t } = useTranslation();
   const { token } = theme.useToken();
   const offIconColor = toHex(token.colorTextSecondary, token.colorBgBase);
   const { settings, skills, skillAgents, centralSkillsDir, run, reload } = useSnapshot();
@@ -72,14 +74,14 @@ export default function SkillsPage() {
       const r = await api.searchSkills(query.trim());
       if (reqId !== searchSeqRef.current) return;
       if (!r.ok) {
-        toast(`⚠ skills.sh 搜索失败: ${r.error ?? ""}`);
+        toast(t("skills.searchFailed", { error: r.error ?? "" }));
         setResults([]);
         return;
       }
       setResults(r.results);
     } catch (e) {
       if (reqId !== searchSeqRef.current) return;
-      toast(`⚠ skills.sh 搜索失败: ${String(e)}`);
+      toast(t("skills.searchFailed", { error: String(e) }));
       setResults([]);
     } finally {
       if (reqId === searchSeqRef.current) {
@@ -97,16 +99,16 @@ export default function SkillsPage() {
       setSelected(new Set());
       await reload();
     } catch (e) {
-      toast(`⚠ 安装失败: ${String(e)}`);
+      toast(t("skills.installFailed", { error: String(e) }));
     } finally {
       setInstalling(false);
     }
   };
 
   const formatInstalls = (n: number) => {
-    if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M 安装`;
-    if (n >= 1000) return `${(n / 1000).toFixed(1)}k 安装`;
-    return `${n} 安装`;
+    if (n >= 1000000) return t("skills.installsM", { value: (n / 1000000).toFixed(1) });
+    if (n >= 1000) return t("skills.installsK", { value: (n / 1000).toFixed(1) });
+    return t("skills.installs", { count: n });
   };
 
   return (
@@ -116,16 +118,22 @@ export default function SkillsPage() {
       <Flex vertical gap={16}>
       <Flex align="center" gap={8}>
         <Flex vertical flex={1} gap={2}>
-          <Title level={4} style={{ margin: 0, fontWeight: 600 }}>统一 Skills 技能库</Title>
+          <Title level={4} style={{ margin: 0, fontWeight: 600 }}>{t("skills.title")}</Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            集中存放于 <Text code style={{ fontSize: 12 }}>{centralSkillsDir}</Text>，通过符号链接按需分发至各 Agent
+            {t("skills.subtitlePrefix")}
+            <Text code style={{ fontSize: 12 }}>{centralSkillsDir}</Text>
+            {t("skills.subtitleSuffix")}
           </Text>
         </Flex>
         {updatable > 0 && (
-          <Button type="primary" onClick={() => run(() => api.updateAllSkills())}>一键更新 ({updatable})</Button>
+          <Button type="primary" onClick={() => run(() => api.updateAllSkills())}>
+            {t("skills.updateAll", { count: updatable })}
+          </Button>
         )}
-        <Button onClick={() => run(() => api.checkSkillUpdates())}>检查更新</Button>
-        <Button type={updatable === 0 ? "primary" : "default"} onClick={() => run(() => api.scanSkills())}>扫描本地</Button>
+        <Button onClick={() => run(() => api.checkSkillUpdates())}>{t("skills.checkUpdates")}</Button>
+        <Button type={updatable === 0 ? "primary" : "default"} onClick={() => run(() => api.scanSkills())}>
+          {t("skills.scanLocal")}
+        </Button>
       </Flex>
 
       <Flex vertical>
@@ -142,7 +150,7 @@ export default function SkillsPage() {
             variant="borderless"
             allowClear
             prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-            placeholder="搜索 skills.sh 在线技能库（例如: react, python, playwright, git...）"
+            placeholder={t("skills.searchPlaceholder")}
             value={query}
             onChange={(e) => {
               const v = e.target.value;
@@ -160,7 +168,7 @@ export default function SkillsPage() {
             onClick={doSearch}
             style={{ borderRadius: 7, flexShrink: 0 }}
           >
-            搜索 skills.sh
+            {t("skills.searchButton")}
           </Button>
         </Flex>
 
@@ -184,12 +192,12 @@ export default function SkillsPage() {
                 style={{ marginBottom: 8 }}
               >
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  {searching ? "搜索中…" : `共 ${results.length} 条结果`}
+                  {searching ? t("skills.searching") : t("skills.resultCount", { count: results.length })}
                 </Text>
                 <Space size={6}>
                   {selectedCount > 0 && (
                     <Button type="primary" size="small" loading={installing} onClick={installSelected}>
-                      安装选中 ({selectedCount})
+                      {t("skills.installSelected", { count: selectedCount })}
                     </Button>
                   )}
                   <Button
@@ -198,13 +206,13 @@ export default function SkillsPage() {
                     icon={<CloseOutlined />}
                     onClick={closeSearch}
                   >
-                    关闭
+                    {t("common.close")}
                   </Button>
                 </Space>
               </Flex>
 
               {results.length === 0 && !searching ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无搜索结果" />
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("skills.noResults")} />
               ) : (
                 <div
                   style={{
@@ -291,7 +299,7 @@ export default function SkillsPage() {
                               color: token.colorSuccess,
                             }}
                           >
-                            ✓ 已安装
+                            {t("skills.installedBadge")}
                           </span>
                         ) : (
                           <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
@@ -317,12 +325,12 @@ export default function SkillsPage() {
         >
           <Flex align="center" gap={16}>
             <Flex vertical flex={1} gap={2}>
-              <Text strong>暂无已纳管的 Skill</Text>
+              <Text strong>{t("skills.emptyTitle")}</Text>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                点击「扫描本地」迁移各 Agent 已有 Skill，或在上方搜索 skills.sh 一键安装
+                {t("skills.emptyDesc")}
               </Text>
             </Flex>
-            <Button type="primary" onClick={() => run(() => api.scanSkills())}>立即扫描</Button>
+            <Button type="primary" onClick={() => run(() => api.scanSkills())}>{t("skills.scanNow")}</Button>
           </Flex>
         </div>
       ) : (
@@ -399,7 +407,7 @@ export default function SkillsPage() {
                           color: "#ffffff",
                         }}
                       >
-                        有更新
+                        {t("skills.updateAvailable")}
                       </span>
                     )}
                   </Flex>
@@ -412,18 +420,18 @@ export default function SkillsPage() {
                         icon={<CloudDownloadOutlined />}
                         onClick={() => run(() => api.updateSkill(s.id))}
                       >
-                        更新
+                        {t("skills.update")}
                       </Button>
                     )}
                     <Popconfirm
-                      title={`删除 Skill「${s.name}」？`}
-                      okText="删除"
-                      cancelText="取消"
+                      title={t("skills.deleteConfirmTitle", { name: s.name })}
+                      okText={t("common.delete")}
+                      cancelText={t("common.cancel")}
                       okButtonProps={{ danger: true }}
                       onConfirm={() => run(() => api.deleteSkill(s.id))}
                     >
                       <Button type="text" size="small" danger icon={<DeleteOutlined />}>
-                        删除
+                        {t("common.delete")}
                       </Button>
                     </Popconfirm>
                   </Space>
@@ -453,7 +461,7 @@ export default function SkillsPage() {
                     return (
                       <Tooltip
                         key={a.id}
-                        title={`${a.name}${on ? "（已同步）" : "（未同步）"}`}
+                        title={on ? t("skills.syncedTooltip", { name: a.name }) : t("skills.unsyncedTooltip", { name: a.name })}
                         mouseEnterDelay={0.15}
                       >
                         <button

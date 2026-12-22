@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Alert,
   App as AntApp,
@@ -47,6 +48,7 @@ export default function AgentsPage({
   onOpenPool: () => void;
 }) {
   const { settings, agents, subscriptions, run } = useSnapshot();
+  const { t } = useTranslation();
   const { selectedAgentId } = useSelection();
   const { modal } = AntApp.useApp();
   const { token } = antdTheme.useToken();
@@ -142,24 +144,30 @@ export default function AgentsPage({
     if (!agent) return;
     const target = agent;
     modal.confirm({
-      title: `重置 ${target.name} 为官方默认配置？`,
-      content: `将把 ${target.name} 的本地配置文件${target.configPath ? `（${target.configPath} 等）` : ""}恢复为官方出厂默认状态，并清理历史备份${target.enabled ? "及停用当前托管" : ""}。不会删除账号登录态、对话历史与 Skills，此操作不可撤销。`,
-      okText: "确认重置",
+      title: t("agents.resetConfirmTitle", { name: target.name }),
+      content: t("agents.resetConfirmContent", {
+        name: target.name,
+        pathInfo: target.configPath
+          ? t("agents.resetConfirmPathInfo", { path: target.configPath })
+          : "",
+        enabledInfo: target.enabled ? t("agents.resetConfirmEnabledInfo") : "",
+      }),
+      okText: t("agents.resetConfirmOk"),
       okButtonProps: { danger: true },
-      cancelText: "取消",
+      cancelText: t("common.cancel"),
       onOk: () => run(() => api.resetAgentToDefault(target.id)),
     });
   };
 
   const previewText = previewLoading
-    ? "加载中..."
+    ? t("common.loading")
     : previewTab === "current"
     ? currentConfig?.exists
       ? currentConfig.content.length > 0
         ? currentConfig.content
-        : "（空文件，使用官方出厂默认配置）"
-      : "（配置文件尚未创建）"
-    : generatedPreview || "（暂无内容）";
+        : t("agents.previewEmptyFile")
+      : t("agents.previewNotCreated")
+    : generatedPreview || t("agents.previewNoContent");
 
   const hasAboveDisabled = enabledAgents.length > 0;
   const hasAboveUninstalled = enabledAgents.length > 0 || disabledAgents.length > 0;
@@ -181,20 +189,20 @@ export default function AgentsPage({
           disabledAgents.length === 0 &&
           uninstalledAgents.length === 0 ? (
             <Text type="secondary" style={{ fontSize: 12, padding: "8px 10px", display: "block" }}>
-              暂无 Agent
+              {t("agents.empty")}
             </Text>
           ) : (
             <>
               {enabledAgents.length > 0 && <AgentSidebarList agents={enabledAgents} />}
               {disabledAgents.length > 0 && (
                 <>
-                  {hasAboveDisabled && <SidebarGroupDivider label="未启用" dark={dark} />}
+                  {hasAboveDisabled && <SidebarGroupDivider label={t("agents.groupDisabled")} dark={dark} />}
                   <AgentSidebarList agents={disabledAgents} />
                 </>
               )}
               {uninstalledAgents.length > 0 && (
                 <>
-                  {hasAboveUninstalled && <SidebarGroupDivider label="未安装" dark={dark} />}
+                  {hasAboveUninstalled && <SidebarGroupDivider label={t("agents.groupUninstalled")} dark={dark} />}
                   <AgentSidebarList agents={uninstalledAgents} />
                 </>
               )}
@@ -237,9 +245,11 @@ export default function AgentsPage({
                       <Title level={5} style={{ margin: 0, lineHeight: "22px" }}>
                         {agent.name}
                       </Title>
-                      {!agent.installed && <Pill tone="neutral">未安装</Pill>}
+                      {!agent.installed && <Pill tone="neutral">{t("agents.uninstalled")}</Pill>}
                       <Pill tone={enabled ? "success" : "neutral"}>
-                        {enabled ? `已启用 ${agent.bindingCount} 个模型` : "已恢复默认配置"}
+                        {enabled
+                          ? t("agents.enabledCount", { count: agent.bindingCount })
+                          : t("agents.restoredDefault")}
                       </Pill>
                     </Space>
                     <Tooltip title={agent.configPath}>
@@ -257,10 +267,10 @@ export default function AgentsPage({
                     </Tooltip>
                   </Flex>
                   <Space size={10}>
-                    <Tooltip title="恢复为官方出厂默认配置">
+                    <Tooltip title={t("agents.resetTooltip")}>
                       <button
                         type="button"
-                        aria-label="重置为默认"
+                        aria-label={t("agents.resetToDefault")}
                         onClick={confirmResetToDefault}
                         onMouseEnter={() => setResetHovered(true)}
                         onMouseLeave={() => setResetHovered(false)}
@@ -283,12 +293,12 @@ export default function AgentsPage({
                         }}
                       >
                         <UndoOutlined style={{ fontSize: 11 }} />
-                        重置为默认
+                        {t("agents.resetToDefault")}
                       </button>
                     </Tooltip>
                     <Space size={6}>
                       <Text type="secondary" style={{ fontSize: 12 }}>
-                        {enabled ? "已启用" : "未启用"}
+                        {enabled ? t("common.enabled") : t("common.disabled")}
                       </Text>
                       <Switch
                         checked={enabled}
@@ -305,8 +315,8 @@ export default function AgentsPage({
                     value={agent.routeMode === "proxy" ? "proxy" : "direct"}
                     onChange={(v) => run(() => api.setAgentRouteMode(agent.id, String(v)))}
                     options={[
-                      { label: "直写配置", value: "direct" },
-                      { label: "本地路由", value: "proxy" },
+                      { label: t("agents.routeDirect"), value: "direct" },
+                      { label: t("agents.routeProxy"), value: "proxy" },
                     ]}
                   />
                   <Text
@@ -316,11 +326,11 @@ export default function AgentsPage({
                   >
                     {!enabled
                       ? agent.routeMode === "proxy"
-                        ? "未启用 · 启用后将走本地网关（自动分流 + 精确统计）"
-                        : "未启用 · 启用后将直连服务商真实端点"
+                        ? t("agents.modeDisabledProxy")
+                        : t("agents.modeDisabledDirect")
                       : agent.routeMode === "proxy"
-                      ? "本地网关 · 自动分流 + 精确统计"
-                      : "直连服务商真实端点"}
+                      ? t("agents.modeEnabledProxy")
+                      : t("agents.modeEnabledDirect")}
                   </Text>
                   <Button
                     size="small"
@@ -328,7 +338,7 @@ export default function AgentsPage({
                     onClick={openPreview}
                     style={{ borderRadius: 999, paddingInline: 12 }}
                   >
-                    预览文件
+                    {t("agents.previewFile")}
                   </Button>
                 </Flex>
               </SurfaceCard>
@@ -364,18 +374,18 @@ export default function AgentsPage({
 
               {/* Agent-specific features (auxiliary model lock & thinking mapping) */}
               {showFeaturesCard && (
-                <SurfaceCard title="特性">
+                <SurfaceCard title={t("agents.features")}>
                   {agent.supportsAuxiliaryModelLock && (
                     <Flex justify="space-between" align="center" gap={16} style={{ padding: "12px 0" }}>
                       <Flex vertical style={{ minWidth: 0, flex: 1 }}>
                         <Text strong style={{ display: "block" }}>
-                          锁定辅助模型为当前活跃模型（BETA）
+                          {t("agents.auxLockTitle")}
                         </Text>
                         <Text
                           type="secondary"
                           style={{ display: "block", marginTop: 4, fontSize: 12, lineHeight: 1.6 }}
                         >
-                          该功能仍在测试中。开启后，如“标题生成”、”模型健康度探测“这一类小请求将锁定到你在Agent中选择的当前模型（Agent默认不一定会使用你选择的模型去处理小请求，所以有时候在「用量」页面可看到即使选择模型A，但可能出现模型B或其他模型的请求量）。
+                          {t("agents.auxLockDesc")}
                         </Text>
                       </Flex>
                       <div style={{ flexShrink: 0 }}>
@@ -401,7 +411,7 @@ export default function AgentsPage({
 
       <Modal
         open={showPreview}
-        title="配置预览"
+        title={t("agents.previewModalTitle")}
         onCancel={() => setShowPreview(false)}
         footer={null}
         width={760}
@@ -412,8 +422,13 @@ export default function AgentsPage({
               value={previewTab}
               onChange={(v) => setPreviewTab(v as "current" | "generated")}
               options={[
-                { label: enabled ? "当前写入配置" : "将写入的最终配置", value: "generated" },
-                { label: "当前磁盘文件", value: "current" },
+                {
+                  label: enabled
+                    ? t("agents.previewTabGeneratedActive")
+                    : t("agents.previewTabGeneratedPending"),
+                  value: "generated",
+                },
+                { label: t("agents.previewTabCurrent"), value: "current" },
               ]}
             />
             <Tooltip title={currentConfig?.path || agent?.configPath}>
@@ -426,14 +441,14 @@ export default function AgentsPage({
             <Alert
               type="info"
               showIcon
-              message="配置文件尚未创建（当前将使用官方出厂默认配置）"
+              message={t("agents.previewNotCreatedAlert")}
             />
           )}
           {!previewLoading && previewTab === "generated" && !enabled && (
             <Alert
               type="info"
               showIcon
-              message="预览启用后按当前模式与已选模型将写入的内容，尚未写入磁盘"
+              message={t("agents.previewPendingAlert")}
             />
           )}
           <pre

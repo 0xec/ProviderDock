@@ -1,5 +1,6 @@
 import { Alert, Flex, Segmented, Typography } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
+import { useTranslation } from "react-i18next";
 import type { ThinkingFallbackDirection } from "../api";
 
 const { Text } = Typography;
@@ -18,18 +19,19 @@ export function ThinkingLevelMapper({
   disabled = false,
   onDirectionChange,
 }: ThinkingLevelMapperProps) {
+  const { t } = useTranslation();
   return (
     <Flex vertical gap={12} style={{ width: "100%", minWidth: 0, padding: "12px 0" }}>
       <Flex justify="space-between" align="center" gap={16} wrap>
         <Flex vertical style={{ minWidth: 0, flex: "1 1 240px" }}>
           <Text strong style={{ display: "block" }}>
-            思考档位自动映射
+            {t("agents.thinking.title")}
           </Text>
           <Text
             type="secondary"
             style={{ display: "block", marginTop: 4, fontSize: 12, lineHeight: 1.6 }}
           >
-            同名档位直接透传；当模型缺少对应档位时，自动向所选方向映射到相邻可用档位。
+            {t("agents.thinking.desc")}
           </Text>
         </Flex>
         <Segmented<ThinkingFallbackDirection>
@@ -37,8 +39,8 @@ export function ThinkingLevelMapper({
           disabled={disabled}
           onChange={(value) => onDirectionChange(value)}
           options={[
-            { value: "up", label: "向高一档", icon: <ArrowUpOutlined /> },
-            { value: "down", label: "向低一档", icon: <ArrowDownOutlined /> },
+            { value: "up", label: t("agents.thinking.up"), icon: <ArrowUpOutlined /> },
+            { value: "down", label: t("agents.thinking.down"), icon: <ArrowDownOutlined /> },
           ]}
         />
       </Flex>
@@ -47,7 +49,7 @@ export function ThinkingLevelMapper({
         <Alert
           type="info"
           showIcon
-          message="当前为「直写配置」模式，请求不经本地网关；自动映射仅在切换为「本地路由」后生效（当前选择仍会保存）"
+          message={t("agents.thinking.directModeAlert")}
         />
       )}
     </Flex>

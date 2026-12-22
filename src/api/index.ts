@@ -12,6 +12,7 @@ export type QuotaWindow = {
   remainingPercent: number;
   resetText: string;
   period?: string;
+  resetAtMs?: number;
 };
 
 export type ModelSpec = {
@@ -215,6 +216,7 @@ export type Settings = {
   highContrast: boolean;
   uiAnimations: boolean;
   customAccent: string;
+  language: string;
   logDir: string;
   logFile: string;
   backupDir: string;
@@ -533,6 +535,8 @@ export const api = {
     invoke<string>("icon_data_uri", { name, colorHex }),
   setSetting: (key: string, value: string) =>
     invoke<string>("set_setting", { key, value }),
+  setRuntimeLocale: (locale: string) =>
+    invoke<void>("set_runtime_locale", { locale }),
   setGatewayPort: (port: number) =>
     invoke<string>("set_gateway_port", { port }),
   setGatewayApiKey: (apiKey: string) =>
