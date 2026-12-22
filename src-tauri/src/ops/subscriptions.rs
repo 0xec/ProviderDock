@@ -528,6 +528,64 @@ fn draft_subscription_for_probe(
     })
 }
 
+pub async fn search_models_dev_candidates(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+) -> Result<Vec<crate::modelsdev::ModelsDevCandidate>, String> {
+    if let Err(err) = app.models_dev.ensure_fresh().await {
+        if app.models_dev.cached_count() == 0 {
+            return Err(format!("models.dev 拉取失败: {}", err));
+        }
+    }
+    let provider_id = app
+        .find_sub(sub_id)
+        .map(|s| s.provider_id)
+        .unwrap_or_default();
+    Ok(app.models_dev.search_candidates(&provider_id, model_id, 30))
+}
+
+pub async fn apply_models_dev_candidate(
+    app: &AppState,
+    sub_id: &str,
+    model_id: &str,
+    matched_provider: &str,
+    matched_model_id: &str,
+) -> String {
+    let Some(found) = app
+        .models_dev
+        .lookup_exact(matched_provider, matched_model_id)
+    else {
+        return format!("未在 models.dev 中找到 {} / {}", matched_provider, matched_model_id);
+    };
+    let res = edit_and_save_sub(app, sub_id, true, |sub| {
+        let m = sub.models.iter_mut().find(|m| m.id == model_id)?;
+        let mut next = found.clone();
+        next.id = std::mem::take(&mut m.id);
+        next.display_name = std::mem::take(&mut m.display_name);
+        *m = next;
+        Some(())
+    });
+    match res {
+        Err(e) => format!("⚠ {}", e),
+        Ok(Some(Some(()))) => {
+            let matched_label = if matched_provider.is_empty() {
+                matched_model_id.to_string()
+            } else {
+                format!("{} / {}", matched_provider, matched_model_id)
+            };
+            super::common::with_refreshed_agents(
+                app,
+                format!(
+                    "✓ 已从 models.dev 同步 {} 参数（匹配：{}）",
+                    model_id, matched_label
+                ),
+            )
+        }
+        Ok(Some(None)) | Ok(None) => String::new(),
+    }
+}
+
 pub async fn enrich_model_from_models_dev(app: &AppState, sub_id: &str, model_id: &str) -> String {
     if let Err(err) = app.models_dev.ensure_fresh().await {
         if app.models_dev.cached_count() == 0 {

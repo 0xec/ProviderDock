@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "ProviderDock",
-        "width": 1080,
-        "height": 700,
+        "width": 1200,
+        "height": 860,
         "minWidth": 880,
         "minHeight": 580,
         "decorations": false,

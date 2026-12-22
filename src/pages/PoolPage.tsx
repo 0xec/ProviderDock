@@ -8,7 +8,7 @@ import {
   Tooltip,
   Typography,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { PlusOutlined, ReloadOutlined, DeleteOutlined, EditOutlined } from "@ant-design/icons";
 import { useSelection, useSnapshot, useSubscriptionSignals, useToast } from "../store";
 import { successPill } from "../theme";
 import { BrandAvatar, CollapsibleSidebar } from "../components/ui";
@@ -197,7 +197,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                           >
                             {s.name}
                           </Text>
-                          <SignalIcon signal={signals[s.id]} selected={selected} dark={dark} />
+                          <SignalIcon signal={signals[s.id]} selected={selected} />
                         </Flex>
                         <div
                           style={{
@@ -253,7 +253,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                     <Text strong style={{ fontSize: 16, lineHeight: "22px" }}>
                       {sub.name}
                     </Text>
-                    <SignalIcon signal={signals[sub.id]} dark={dark} />
+                    <SignalIcon signal={signals[sub.id]} />
                     <span
                       style={{
                         fontSize: 11,
@@ -269,6 +269,7 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                   </Flex>
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     最后刷新 {sub.lastQuotaRefreshText || "—"} · 每 {sub.refreshIntervalMinutes} 分钟
+                    {signals[sub.id]?.ok ? ` · 服务器正常响应：${signals[sub.id].latencyMs} ms` : ""}
                   </Text>
                 </Flex>
                 <Space size={8}>
@@ -438,17 +439,6 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
                           >
                             编辑
                           </Button>
-                          <Tooltip title="从 models.dev 重新匹配该模型的上下文与价格">
-                            <Button
-                              size="small"
-                              variant="filled"
-                              color="default"
-                              icon={<ThunderboltOutlined />}
-                              onClick={() =>
-                                run(async () => (await api.enrichModel(sub.id, m.id)) || "已重新匹配 models.dev")
-                              }
-                            />
-                          </Tooltip>
                           <Popconfirm
                             title={`删除模型 ${m.displayName || m.id}？`}
                             okText="删除"
@@ -479,10 +469,11 @@ export default function PoolPage({ sidebarOpen }: { sidebarOpen: boolean }) {
       {paramTarget && (() => {
         const targetSub = subscriptions.find((s) => s.id === paramTarget.subId);
         if (!targetSub) return null;
+        const liveModel = targetSub.models.find((m) => m.id === paramTarget.model.id) ?? paramTarget.model;
         return (
           <ParamModal
             sub={targetSub}
-            model={paramTarget.model}
+            model={liveModel}
             onClose={() => setParamTarget(null)}
             onDone={async (msg) => { toast(msg); await reload(); }}
             onPartialError={() => { void reload(); }}

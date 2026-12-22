@@ -1,17 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import type { InputRef } from "antd";
-import { App as AntApp, Checkbox, Col, Form, Input, InputNumber, Modal, Row } from "antd";
+import { App as AntApp, Button, Col, Divider, Dropdown, Flex, Form, Input, InputNumber, Modal, Row, Tag, Tooltip, Typography, theme } from "antd";
+import type { MenuProps } from "antd";
+import { ThunderboltOutlined } from "@ant-design/icons";
 import { REASONING_LEVEL_OPTIONS } from "../../utils/thinkingMapping";
-import { api, type ModelSpec, type Subscription } from "../../api";
+import { api, type ModelSpec, type ModelsDevCandidate, type Subscription } from "../../api";
+
+const { Text } = Typography;
+
+function candidateKey(c: ModelsDevCandidate): string {
+  return `${c.provider}::${c.modelId}`;
+}
 
 export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { sub: Subscription; model: ModelSpec; onClose: () => void; onDone: (msg: string) => void; onPartialError: () => void }) {
   const { message } = AntApp.useApp();
+  const { token } = theme.useToken();
   const [ctx, setCtx] = useState<number | null>(model.contextLimitK);
   const [out, setOut] = useState<number | null>(model.maxOutputTokensK);
   const [modalities, setModalities] = useState<string[]>(model.inputModalities);
   const [reasoning, setReasoning] = useState<string[]>(model.reasoningLevels);
   const [name, setName] = useState(model.displayName || model.id);
   const [saving, setSaving] = useState(false);
+  const [enriching, setEnriching] = useState(false);
+  const [candidates, setCandidates] = useState<ModelsDevCandidate[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [applyingCandidate, setApplyingCandidate] = useState(false);
   const nameInputRef = useRef<InputRef>(null);
   const baselineRef = useRef({
     displayName: model.displayName || model.id,
@@ -28,8 +41,78 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
     return () => window.clearTimeout(t);
   }, []);
 
+  // 当从 models.dev 重新匹配后父组件刷新了 model 数据时，同步更新表单字段。
+  useEffect(() => {
+    setCtx(model.contextLimitK);
+    setOut(model.maxOutputTokensK);
+    setModalities(model.inputModalities);
+    setReasoning(model.reasoningLevels);
+    baselineRef.current.modalities = new Set(model.inputModalities);
+    baselineRef.current.reasoning = new Set(model.reasoningLevels);
+  }, [model.contextLimitK, model.maxOutputTokensK, model.inputModalities, model.reasoningLevels]);
+
+  const enrichFromModelsDev = async () => {
+    if (enriching || saving || applyingCandidate) return;
+    if (dropdownOpen) {
+      setDropdownOpen(false);
+      return;
+    }
+    setEnriching(true);
+    try {
+      const list = await api.searchModelsDevCandidates(sub.id, model.id);
+      if (!list || list.length === 0) {
+        message.warning(`未在 models.dev 中找到 ${model.id} 的匹配项`);
+        return;
+      }
+      setCandidates(list);
+      setDropdownOpen(true);
+    } catch (e) {
+      message.error(`匹配 models.dev 失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setEnriching(false);
+    }
+  };
+
+  const applyCandidate = async (candidate: ModelsDevCandidate) => {
+    if (applyingCandidate) return;
+    setDropdownOpen(false);
+    setApplyingCandidate(true);
+    try {
+      const msg = await api.applyModelsDevCandidate(
+        sub.id,
+        model.id,
+        candidate.provider,
+        candidate.modelId,
+      );
+      if (msg) await onDone(msg);
+    } catch (e) {
+      message.error(`应用匹配失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setApplyingCandidate(false);
+    }
+  };
+
+  const dropdownItems: MenuProps["items"] = candidates.map((c) => {
+    const label = c.provider ? `${c.provider} / ${c.modelId}` : c.modelId;
+    const mods = c.inputModalities.length > 0 ? c.inputModalities.join(", ") : "—";
+    return {
+      key: candidateKey(c),
+      label: (
+        <Flex vertical gap={2} style={{ padding: "2px 0", maxWidth: 420 }}>
+          <Text strong ellipsis style={{ fontSize: 13 }}>
+            {label}
+          </Text>
+          <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
+            上下文 {c.contextLimitK}K · 输出 {c.maxOutputTokensK}K · 输入 {mods}
+          </Text>
+        </Flex>
+      ),
+      onClick: () => void applyCandidate(c),
+    };
+  });
+
   const save = async () => {
-    if (saving) return;
+    if (saving || enriching) return;
     if (modalities.length === 0) {
       message.warning("至少保留一个输入模态");
       return;
@@ -77,10 +160,89 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
     }
   };
 
+  const checkableTagStyle = (checked: boolean) => ({
+    margin: 0,
+    padding: "3px 12px",
+    fontSize: 13,
+    lineHeight: "20px",
+    borderRadius: 6,
+    border: `1px solid ${checked ? token.colorPrimary : token.colorBorder}`,
+    cursor: "pointer",
+    userSelect: "none" as const,
+  });
+
   return (
-    <Modal open title={`编辑模型 · ${model.id}`} onCancel={onClose} onOk={save} confirmLoading={saving} okText="保存" width={520}>
-      <Form layout="vertical" style={{ marginTop: 12 }} onKeyDown={(e) => { if (e.key === "Enter" && !saving && !e.nativeEvent.isComposing) { e.preventDefault(); void save(); } }}>
-        <Form.Item label="显示名称" extra="仅用于界面展示，留空则默认使用模型 ID">
+    <Modal
+      open
+      centered
+      title={
+        <Flex align="center" gap={8} wrap>
+          <span>编辑模型</span>
+          <Tag style={{ margin: 0, fontWeight: 400 }}>{model.id}</Tag>
+        </Flex>
+      }
+      onCancel={onClose}
+      width={580}
+      footer={
+        <Flex justify="space-between" align="center">
+          <Dropdown
+            open={dropdownOpen}
+            onOpenChange={(next) => {
+              if (!next) setDropdownOpen(false);
+            }}
+            trigger={[]}
+            placement="topLeft"
+            menu={{
+              items: dropdownItems,
+              style: {
+                maxHeight: 280,
+                overflowY: "auto",
+                minWidth: 340,
+              },
+            }}
+          >
+            <Tooltip title={dropdownOpen ? "" : "从 models.dev 重新匹配该模型的上下文与价格"}>
+              <Button
+                icon={<ThunderboltOutlined />}
+                loading={enriching || applyingCandidate}
+                disabled={saving}
+                onClick={() => void enrichFromModelsDev()}
+              >
+                从 models.dev 匹配
+              </Button>
+            </Tooltip>
+          </Dropdown>
+          <Flex gap={8}>
+            <Button onClick={onClose} disabled={saving || enriching || applyingCandidate}>
+              取消
+            </Button>
+            <Button
+              type="primary"
+              onClick={() => void save()}
+              loading={saving}
+              disabled={enriching || applyingCandidate}
+            >
+              保存
+            </Button>
+          </Flex>
+        </Flex>
+      }
+    >
+      <Form
+        layout="vertical"
+        style={{ marginTop: 16 }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !saving && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void save();
+          }
+        }}
+      >
+        <Form.Item
+          label="显示名称"
+          tooltip="仅用于界面展示，留空则默认使用模型 ID"
+          style={{ marginBottom: 16 }}
+        >
           <Input
             ref={nameInputRef}
             value={name}
@@ -91,35 +253,88 @@ export function ParamModal({ sub, model, onClose, onDone, onPartialError }: { su
         </Form.Item>
         <Row gutter={12}>
           <Col span={12}>
-            <Form.Item label="上下文 (K)">
-              <InputNumber min={1} max={100000} precision={0} value={ctx} onChange={(v) => setCtx(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
+            <Form.Item label="上下文长度" style={{ marginBottom: 16 }}>
+              <InputNumber
+                min={1}
+                max={100000}
+                precision={0}
+                suffix="K"
+                value={ctx}
+                onChange={(v) => setCtx(typeof v === "number" ? v : null)}
+                style={{ width: "100%" }}
+              />
             </Form.Item>
           </Col>
           <Col span={12}>
-            <Form.Item label="输出 (K)">
-              <InputNumber min={1} max={100000} precision={0} value={out} onChange={(v) => setOut(typeof v === "number" ? v : null)} style={{ width: "100%" }} />
+            <Form.Item label="最大输出" style={{ marginBottom: 16 }}>
+              <InputNumber
+                min={1}
+                max={100000}
+                precision={0}
+                suffix="K"
+                value={out}
+                onChange={(v) => setOut(typeof v === "number" ? v : null)}
+                style={{ width: "100%" }}
+              />
             </Form.Item>
           </Col>
         </Row>
-        <Form.Item label="输入模态">
-          <Checkbox.Group
-            value={modalities}
-            onChange={(v) => {
-              const next = v as string[];
-              if (next.length > 0) setModalities(next);
-            }}
-            options={["text", "image", "audio", "pdf", "video"]}
-          />
+        <Divider style={{ margin: "0 0 16px" }} />
+        <Form.Item
+          label="输入模态"
+          tooltip="至少保留一项"
+          style={{ marginBottom: 16 }}
+        >
+          <Flex wrap gap={8}>
+            {["text", "image", "audio", "pdf", "video"].map((m) => {
+              const checked = modalities.includes(m);
+              return (
+                <Tag.CheckableTag
+                  key={m}
+                  checked={checked}
+                  style={checkableTagStyle(checked)}
+                  onChange={(nextChecked) => {
+                    if (nextChecked) {
+                      setModalities((prev) => (prev.includes(m) ? prev : [...prev, m]));
+                    } else if (modalities.length > 1) {
+                      setModalities((prev) => prev.filter((item) => item !== m));
+                    }
+                  }}
+                >
+                  {m}
+                </Tag.CheckableTag>
+              );
+            })}
+          </Flex>
         </Form.Item>
-        <Form.Item label="思考强度">
-          <Checkbox.Group
-            value={reasoning}
-            onChange={(v) => setReasoning(v as string[])}
-            options={REASONING_LEVEL_OPTIONS.map((option) => ({
-              label: option.label,
-              value: option.id,
-            }))}
-          />
+        <Form.Item
+          label="思考强度"
+          tooltip="留空表示不向该模型传递思考强度参数"
+          style={{ marginBottom: 0 }}
+        >
+          <Flex wrap gap={8}>
+            {REASONING_LEVEL_OPTIONS.map((option) => {
+              const checked = reasoning.includes(option.id);
+              return (
+                <Tag.CheckableTag
+                  key={option.id}
+                  checked={checked}
+                  style={checkableTagStyle(checked)}
+                  onChange={(nextChecked) => {
+                    setReasoning((prev) =>
+                      nextChecked
+                        ? prev.includes(option.id)
+                          ? prev
+                          : [...prev, option.id]
+                        : prev.filter((item) => item !== option.id)
+                    );
+                  }}
+                >
+                  {option.label}
+                </Tag.CheckableTag>
+              );
+            })}
+          </Flex>
         </Form.Item>
       </Form>
     </Modal>

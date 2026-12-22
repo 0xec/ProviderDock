@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Switch, Typography } from "antd";
+import { Alert, Button, Col, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Switch } from "antd";
 import { useSnapshot, useToast } from "../../store";
 import { api, type Subscription } from "../../api";
-import { MacFormRow, useMacSurface } from "./surface";
-
-const { Text } = Typography;
 
 function protocolLabelToOption(protocol: string | undefined, providerDefault: string | undefined): string {
   const p = (protocol || "").trim();
@@ -21,7 +18,6 @@ function protocolLabelToOption(protocol: string | undefined, providerDefault: st
 export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub: Subscription | null; onClose: () => void; onSaved: (msg: string) => void }) {
   const { providers } = useSnapshot();
   const toast = useToast();
-  const { groupStyle } = useMacSurface();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -141,7 +137,7 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
       open={open}
       title={sub ? "编辑订阅" : "添加模型 Plan Token"}
       onCancel={onClose}
-      width={520}
+      width={580}
       centered
       footer={
         <Flex justify="space-between" align="center">
@@ -161,151 +157,153 @@ export function SubEditor({ open, sub, onClose, onSaved }: { open: boolean; sub:
     >
       <Form
         form={form}
+        layout="vertical"
         style={{ marginTop: 12 }}
         onValuesChange={() => {
           if (testResult) setTestResult(null);
         }}
       >
-        <Flex vertical gap={12}>
-          <div style={{ ...groupStyle, overflow: "hidden" }}>
-            <MacFormRow label="模型 / 平台">
-              <Form.Item name="providerId" rules={[{ required: true }]} style={{ marginBottom: 0 }}>
-                <Select
-                  size="small"
-                  style={{ width: 220 }}
-                  options={providers.map((p) => ({ label: p.name, value: p.id }))}
-                  onChange={(id) => {
-                    const np = providers.find((p) => p.id === id);
-                    if (!np) return;
-                    const mode = np.defaultQuotaMode as "window" | "balance" | "none";
-                    const ep = np.endpointsByMode?.[mode] ?? np.endpoint;
-                    const switched = !!sub && sub.providerId !== id;
-                    form.setFieldsValue({
-                      endpoint: ep,
-                      quotaMode: np.defaultQuotaMode,
-                      quotaEndpoint: "",
-                      protocol: "__default__",
-                      teamId: "",
-                      projectId: "",
-                      ...(switched ? { apiKey: "" } : {}),
-                    });
-                  }}
-                />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="显示名称">
-              <Form.Item name="name" style={{ marginBottom: 0 }}>
-                <Input size="small" style={{ width: 220 }} placeholder={prov?.name} />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="Token / Key" last>
-              <Form.Item name="apiKey" style={{ marginBottom: 0 }}>
-                <Input.Password
-                  size="small"
-                  style={{ width: 280 }}
-                  placeholder={
-                    sub && selectedProvider === sub.providerId && sub.hasApiKey
-                      ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
-                      : sub && sub.hasApiKey
-                        ? "切换平台后需要重新填写 Token"
-                        : "sk-..."
+        <Row gutter={12}>
+          <Col span={12}>
+            <Form.Item
+              name="providerId"
+              label="模型 / 平台"
+              rules={[{ required: true, message: "请选择模型 / 平台" }]}
+              style={{ marginBottom: 14 }}
+            >
+              <Select
+                options={providers.map((p) => ({ label: p.name, value: p.id }))}
+                onChange={(id) => {
+                  const np = providers.find((p) => p.id === id);
+                  if (!np) return;
+                  const mode = np.defaultQuotaMode as "window" | "balance" | "none";
+                  const ep = np.endpointsByMode?.[mode] ?? np.endpoint;
+                  const switched = !!sub && sub.providerId !== id;
+                  form.setFieldsValue({
+                    endpoint: ep,
+                    quotaMode: np.defaultQuotaMode,
+                    quotaEndpoint: "",
+                    protocol: "__default__",
+                    teamId: "",
+                    projectId: "",
+                    ...(switched ? { apiKey: "" } : {}),
+                  });
+                }}
+              />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="name" label="显示名称" style={{ marginBottom: 14 }}>
+              <Input placeholder={prov?.name} />
+            </Form.Item>
+          </Col>
+        </Row>
+
+        <Form.Item name="apiKey" label="Token / Key" style={{ marginBottom: 14 }}>
+          <Input.Password
+            placeholder={
+              sub && selectedProvider === sub.providerId && sub.hasApiKey
+                ? `已保存 (${sub.apiKeyMask || "••••"})，留空保持不变`
+                : sub && sub.hasApiKey
+                  ? "切换平台后需要重新填写 Token"
+                  : "sk-..."
+            }
+            autoComplete="off"
+          />
+        </Form.Item>
+
+        <Row gutter={12}>
+          <Col span={9}>
+            <Form.Item name="quotaMode" label="额度模式" style={{ marginBottom: 14 }}>
+              <Segmented
+                block
+                options={[
+                  { label: "窗口", value: "window" },
+                  { label: "余额", value: "balance" },
+                  { label: "不查询", value: "none" },
+                ]}
+                onChange={(nextMode) => {
+                  if (!prov?.endpointsByMode) return;
+                  const cur = String(form.getFieldValue("endpoint") ?? "").trim();
+                  const known = new Set(
+                    [
+                      "",
+                      prov.endpoint,
+                      prov.endpointsByMode.window,
+                      prov.endpointsByMode.balance,
+                      prov.endpointsByMode.none,
+                    ].filter((v) => v !== undefined)
+                  );
+                  const nextEp = prov.endpointsByMode[nextMode as "window" | "balance" | "none"];
+                  if (nextEp !== undefined && known.has(cur)) {
+                    form.setFieldValue("endpoint", nextEp);
                   }
-                  autoComplete="off"
-                />
-              </Form.Item>
-            </MacFormRow>
-          </div>
+                }}
+              />
+            </Form.Item>
+          </Col>
+          <Col span={15}>
+            <Form.Item name="protocol" label="接口协议" style={{ marginBottom: 14 }}>
+              <Segmented
+                block
+                options={[
+                  { label: "默认", value: "__default__" },
+                  { label: "Chat", value: "openai-completions" },
+                  { label: "Responses", value: "openai-responses" },
+                  { label: "Anthropic", value: "anthropic-messages" },
+                ]}
+              />
+            </Form.Item>
+          </Col>
+        </Row>
 
-          <div style={{ ...groupStyle, overflow: "hidden" }}>
-            <MacFormRow label="额度模式">
-              <Form.Item name="quotaMode" style={{ marginBottom: 0 }}>
-                <Segmented
-                  size="small"
-                  options={[
-                    { label: "窗口", value: "window" },
-                    { label: "余额", value: "balance" },
-                    { label: "不查询", value: "none" },
-                  ]}
-                  onChange={(nextMode) => {
-                    if (!prov?.endpointsByMode) return;
-                    const cur = String(form.getFieldValue("endpoint") ?? "").trim();
-                    const known = new Set(
-                      [
-                        "",
-                        prov.endpoint,
-                        prov.endpointsByMode.window,
-                        prov.endpointsByMode.balance,
-                        prov.endpointsByMode.none,
-                      ].filter((v) => v !== undefined)
-                    );
-                    const nextEp = prov.endpointsByMode[nextMode as "window" | "balance" | "none"];
-                    if (nextEp !== undefined && known.has(cur)) {
-                      form.setFieldValue("endpoint", nextEp);
-                    }
-                  }}
-                />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="接口协议">
-              <Form.Item name="protocol" style={{ marginBottom: 0 }}>
-                <Segmented
-                  size="small"
-                  options={[
-                    { label: "默认", value: "__default__" },
-                    { label: "Chat", value: "openai-completions" },
-                    { label: "Responses", value: "openai-responses" },
-                    { label: "Anthropic", value: "anthropic-messages" },
-                  ]}
-                />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="刷新频率">
-              <Flex align="center" gap={6}>
-                <Form.Item name="refreshMinutes" style={{ marginBottom: 0 }}>
-                  <InputNumber size="small" min={1} max={10080} precision={0} style={{ width: 72 }} />
-                </Form.Item>
-                <Text type="secondary" style={{ fontSize: 12 }}>分钟</Text>
-              </Flex>
-            </MacFormRow>
-            <MacFormRow label="悬浮窗显示" last>
-              <Form.Item name="showInFloating" valuePropName="checked" style={{ marginBottom: 0 }}>
-                <Switch size="small" />
-              </Form.Item>
-            </MacFormRow>
-          </div>
+        <Form.Item name="endpoint" label="API Base URL" style={{ marginBottom: 14 }}>
+          <Input placeholder={modeEndpointPlaceholder} />
+        </Form.Item>
 
-          <div style={{ ...groupStyle, overflow: "hidden" }}>
-            <MacFormRow label="API Base URL">
-              <Form.Item name="endpoint" style={{ marginBottom: 0 }}>
-                <Input size="small" style={{ width: 280 }} placeholder={modeEndpointPlaceholder} />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="额度查询 URL">
-              <Form.Item name="quotaEndpoint" style={{ marginBottom: 0 }}>
-                <Input size="small" style={{ width: 280 }} placeholder="留空使用默认额度端点" />
-              </Form.Item>
-            </MacFormRow>
-            <MacFormRow label="Project / Team ID" last>
-              <Flex gap={8} style={{ width: 280 }}>
-                <Form.Item name="projectId" style={{ marginBottom: 0, flex: 1 }}>
-                  <Input size="small" placeholder="Project ID (可选)" />
-                </Form.Item>
-                <Form.Item name="teamId" style={{ marginBottom: 0, flex: 1 }}>
-                  <Input size="small" placeholder="Team ID (可选)" />
-                </Form.Item>
-              </Flex>
-            </MacFormRow>
-          </div>
+        <Form.Item name="quotaEndpoint" label="额度查询 URL" style={{ marginBottom: 14 }}>
+          <Input placeholder="留空使用默认额度端点" />
+        </Form.Item>
 
-          {testResult && (
-            <Alert
-              type={testResult.ok ? "success" : "error"}
-              showIcon
-              message={testResult.ok ? "测试通过" : "测试未通过"}
-              description={testResult.message}
-            />
-          )}
-        </Flex>
+        <Row gutter={12}>
+          <Col span={12}>
+            <Form.Item name="projectId" label="Project ID" style={{ marginBottom: 14 }}>
+              <Input placeholder="可选" />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="teamId" label="Team ID" style={{ marginBottom: 14 }}>
+              <Input placeholder="可选" />
+            </Form.Item>
+          </Col>
+        </Row>
+
+        <Row gutter={12} align="bottom">
+          <Col span={12}>
+            <Form.Item name="refreshMinutes" label="刷新频率" style={{ marginBottom: testResult ? 14 : 0 }}>
+              <InputNumber min={1} max={10080} precision={0} suffix="分钟" style={{ width: "100%" }} />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item
+              name="showInFloating"
+              label="悬浮窗显示"
+              valuePropName="checked"
+              style={{ marginBottom: testResult ? 14 : 0 }}
+            >
+              <Switch />
+            </Form.Item>
+          </Col>
+        </Row>
+
+        {testResult && (
+          <Alert
+            type={testResult.ok ? "success" : "error"}
+            showIcon
+            message={testResult.ok ? "测试通过" : "测试未通过"}
+            description={testResult.message}
+          />
+        )}
       </Form>
     </Modal>
   );

@@ -160,6 +160,33 @@ pub(crate) async fn test_subscription_connection(
 }
 
 #[tauri::command]
+pub(crate) async fn search_models_dev_candidates(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+) -> Result<Vec<crate::modelsdev::ModelsDevCandidate>, String> {
+    ops::subscriptions::search_models_dev_candidates(&app.inner().clone(), &sub_id, &model_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn apply_models_dev_candidate(
+    app: tauri::State<'_, App>,
+    sub_id: String,
+    model_id: String,
+    matched_provider: String,
+    matched_model_id: String,
+) -> Result<String, String> {
+    Ok(ops::subscriptions::apply_models_dev_candidate(
+        &app.inner().clone(),
+        &sub_id,
+        &model_id,
+        &matched_provider,
+        &matched_model_id,
+    )
+    .await)
+}
+
+#[tauri::command]
 pub(crate) async fn enrich_model_from_models_dev(
     app: tauri::State<'_, App>,
     sub_id: String,

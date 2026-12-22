@@ -272,6 +272,15 @@ export type SubscriptionSignal = {
   httpStatus?: number | null;
 };
 
+export type ModelsDevCandidate = {
+  provider: string;
+  modelId: string;
+  contextLimitK: number;
+  maxOutputTokensK: number;
+  inputModalities: string[];
+  reasoningLevels: string[];
+};
+
 export type CloudSyncProvider = "s3" | "icloud";
 
 export type CloudSyncS3Input = {
@@ -451,6 +460,20 @@ export const api = {
     }),
   probeSubscriptionSignals: () =>
     invoke<SubscriptionSignal[]>("probe_subscription_signals"),
+  searchModelsDevCandidates: (subId: string, modelId: string) =>
+    invoke<ModelsDevCandidate[]>("search_models_dev_candidates", { subId, modelId }),
+  applyModelsDevCandidate: (
+    subId: string,
+    modelId: string,
+    matchedProvider: string,
+    matchedModelId: string,
+  ) =>
+    invoke<string>("apply_models_dev_candidate", {
+      subId,
+      modelId,
+      matchedProvider,
+      matchedModelId,
+    }),
   enrichModel: (subId: string, modelId: string) =>
     invoke<string>("enrich_model_from_models_dev", { subId, modelId }),
   refreshModelsDev: () => invoke<string>("refresh_models_dev_catalog"),

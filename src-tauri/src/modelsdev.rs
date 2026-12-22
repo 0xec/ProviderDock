@@ -20,6 +20,17 @@ fn shared_models_dev_client() -> &'static reqwest::Client {
     })
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsDevCandidate {
+    pub provider: String,
+    pub model_id: String,
+    pub context_limit_k: i32,
+    pub max_output_tokens_k: i32,
+    pub input_modalities: Vec<String>,
+    pub reasoning_levels: Vec<String>,
+}
+
 pub struct ModelsDev {
     index: Mutex<HashMap<String, (String, ModelSpec)>>,
     by_provider: Mutex<HashMap<String, HashMap<String, ModelSpec>>>,
@@ -373,6 +384,161 @@ impl ModelsDev {
             }
             None => None,
         }
+    }
+
+    pub fn lookup_exact(&self, matched_provider: &str, matched_model_id: &str) -> Option<ModelSpec> {
+        let prov_key = matched_provider.trim().to_lowercase();
+        let model_key = matched_model_id.trim().to_lowercase();
+        if model_key.is_empty() {
+            return None;
+        }
+        if !prov_key.is_empty() {
+            if let Ok(by_p) = self.by_provider.lock() {
+                if let Some(map) = by_p.get(&prov_key) {
+                    if let Some(spec) = map.get(&model_key) {
+                        return Some(spec.clone());
+                    }
+                    if let Some(slash) = model_key.rfind('/') {
+                        if let Some(spec) = map.get(&model_key[slash + 1..]) {
+                            return Some(spec.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let index = self.index.lock().ok()?;
+        index.get(&model_key).map(|(_, s)| s.clone())
+    }
+
+    pub fn search_candidates(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        limit: usize,
+    ) -> Vec<ModelsDevCandidate> {
+        let key = model_id.trim().to_lowercase();
+        if key.is_empty() || limit == 0 {
+            return vec![];
+        }
+        let short = match key.rfind('/') {
+            Some(i) => key[i + 1..].to_string(),
+            None => key.clone(),
+        };
+        let norm_target = normalize(&short);
+        let target_tokens: Vec<&str> = norm_target
+            .split(['-', '_', '.', '/', ':'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        if target_tokens.is_empty() {
+            return vec![];
+        }
+
+        let preferred = models_dev_provider_keys(provider_id);
+        let Ok(by_p) = self.by_provider.lock() else {
+            return vec![];
+        };
+
+        let mut seen = std::collections::HashSet::<(String, String)>::new();
+        let mut ranked: Vec<(bool, f64, ModelsDevCandidate)> = Vec::new();
+
+        for (prov, map) in by_p.iter() {
+            let is_pref = preferred.contains(&prov.as_str());
+            for spec in map.values() {
+                let dedup_key = (prov.clone(), spec.id.clone());
+                if !seen.insert(dedup_key) {
+                    continue;
+                }
+                let Some(score) =
+                    candidate_match_score(&key, &short, &norm_target, &target_tokens, &spec.id)
+                else {
+                    continue;
+                };
+                ranked.push((
+                    is_pref,
+                    score,
+                    ModelsDevCandidate {
+                        provider: prov.clone(),
+                        model_id: spec.id.clone(),
+                        context_limit_k: spec.context_limit_k,
+                        max_output_tokens_k: spec.max_output_tokens_k,
+                        input_modalities: spec.input_modalities.clone(),
+                        reasoning_levels: spec.reasoning_levels.clone(),
+                    },
+                ));
+            }
+        }
+
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.cmp(&a.0))
+                .then_with(|| a.2.provider.cmp(&b.2.provider))
+                .then_with(|| a.2.model_id.cmp(&b.2.model_id))
+        });
+
+        ranked.into_iter().take(limit).map(|(_, _, c)| c).collect()
+    }
+}
+
+fn candidate_match_score(
+    key: &str,
+    short: &str,
+    norm_target: &str,
+    target_tokens: &[&str],
+    cand_id: &str,
+) -> Option<f64> {
+    let cand = cand_id.trim().to_lowercase();
+    if cand == key {
+        return Some(3.0);
+    }
+    let c_short = match cand.rfind('/') {
+        Some(i) => &cand[i + 1..],
+        None => cand.as_str(),
+    };
+    if c_short == short {
+        return Some(2.5);
+    }
+    let c_norm = normalize(c_short);
+    if c_norm == norm_target {
+        return Some(2.0);
+    }
+    let cand_tokens: Vec<&str> = c_norm
+        .split(['-', '_', '.', '/', ':'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cand_tokens.is_empty() {
+        return None;
+    }
+    let t0 = target_tokens[0];
+    let c0 = cand_tokens[0];
+    let head_match = t0 == c0 || t0.starts_with(c0) || c0.starts_with(t0);
+    if !head_match {
+        return None;
+    }
+    let mut shared = 0;
+    for tt in target_tokens {
+        for ct in &cand_tokens {
+            if tt == ct
+                || (tt.len() >= 3 && ct.starts_with(tt))
+                || (ct.len() >= 3 && tt.starts_with(ct))
+            {
+                shared += 1;
+                break;
+            }
+        }
+    }
+    let union = (target_tokens.len() + cand_tokens.len())
+        .saturating_sub(shared)
+        .max(1);
+    let mut score = shared as f64 / union as f64;
+    if c_norm.contains(norm_target) || norm_target.contains(&c_norm) {
+        score += 0.25;
+    }
+    score -= 0.01 * (c_norm.len() as i64 - norm_target.len() as i64).abs() as f64;
+    if score >= 0.30 {
+        Some(score)
+    } else {
+        None
     }
 }
 

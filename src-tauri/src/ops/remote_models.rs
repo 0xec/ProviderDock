@@ -157,7 +157,7 @@ pub async fn probe_remote_connection(sub: &SubscriptionAccount) -> ConnectionTes
     probe_with_client(sub, shared_models_client(), MAX_REMOTE_MODELS_BYTES).await
 }
 
-/// 订阅池信号图标用的轻量探测：超时更短，避免 5 秒刷新周期被慢请求拖住。
+/// 订阅池连通性探测使用的轻量请求：超时更短，避免拖慢订阅刷新。
 pub async fn probe_remote_status(sub: &SubscriptionAccount) -> ConnectionTestResult {
     probe_with_client(sub, shared_status_client(), 256 * 1024).await
 }
