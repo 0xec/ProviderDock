@@ -336,8 +336,7 @@ struct QuotaWidgetEntryView: View {
     }
 
     private func relativeAgoText(_ date: Date) -> Text {
-        let suffix = Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true ? " ago" : "前"
-        return Text(date, style: .relative) + Text(suffix)
+        Text("\(Text(date, style: .relative))前")
     }
 }
 
@@ -427,7 +426,7 @@ struct AccountWidgetRow: View {
                                 // 进度条下方始终保留一行高度，即使无重置信息也渲染空行
                                 if showDetail, let reset = win.resetDate {
                                     if reset > Date() {
-                                        (Text(reset, style: .relative) + Text(String(localized: "重置")))
+                                        Text("\(Text(reset, style: .relative))重置")
                                             .font(.system(size: 8.5).monospacedDigit())
                                             .foregroundStyle(.tertiary)
                                             .lineLimit(1)

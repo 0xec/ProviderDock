@@ -217,6 +217,14 @@
 				en,
 				"zh-Hans",
 				zh_CN,
+				"zh-Hant",
+				ja,
+				ko,
+				fr,
+				"pt-BR",
+				es,
+				de,
+				ru,
 				Base,
 			);
 			mainGroup = 600000000000000000000001;

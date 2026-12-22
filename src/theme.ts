@@ -120,7 +120,7 @@ export function buildThemeConfig(s: Partial<Settings> | null): ThemeConfig {
       fontSize: 13,
       motion: uiMotionEnabled(s),
       fontFamily:
-        "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans', 'Yu Gothic', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif",
+        "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Yu Gothic', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Microsoft YaHei', 'Microsoft JhengHei', 'Helvetica Neue', Arial, sans-serif",
       wireframe: false,
       // High contrast tightens text contrast and strengthens borders.
       ...(hc

@@ -296,11 +296,11 @@ public final class SharedStore: @unchecked Sendable {
                         return parseResetDate(w.resetText)
                     }()
                     windows.append(QuotaWindow(
-                        label: w.label,
+                        label: localizeWindowLabel(w.label, period: w.period),
                         usedPercent: hasPct ? Double(used) : nil,
                         barPercent: hasPct ? Double(displayPct) : nil,
                         remainingText: pctText,
-                        detailText: w.resetText.isEmpty ? nil : w.resetText,
+                        detailText: w.resetText.isEmpty ? nil : localizeResetText(w.resetText),
                         resetDate: resetDate
                     ))
                 }
@@ -310,17 +310,18 @@ public final class SharedStore: @unchecked Sendable {
                     let rem = max(0, min(100, m.remainingPercent))
                     let used = 100 - rem
                     let displayPct = useRemaining ? rem : used
+                    let localizedLabel = localizeMetricLabel(m.label)
                     windows.append(QuotaWindow(
-                        label: m.label,
+                        label: localizedLabel,
                         usedPercent: isPct ? Double(used) : nil,
                         barPercent: isPct ? Double(displayPct) : nil,
-                        remainingText: isPct ? "\(displayPct)%" : m.value,
-                        detailText: m.label
+                        remainingText: isPct ? "\(displayPct)%" : localizeMetricValue(m.value),
+                        detailText: localizedLabel
                     ))
                 }
             }
 
-            let headline = windows.first?.remainingText ?? (item.balanceText.isEmpty ? String(localized: "待查询") : item.balanceText)
+            let headline = windows.first?.remainingText ?? (item.balanceText.isEmpty ? String(localized: "待查询") : localizeMetricValue(item.balanceText))
             snapshots[uuid] = QuotaSnapshot(
                 accountId: uuid,
                 status: .ok,
@@ -331,6 +332,142 @@ public final class SharedStore: @unchecked Sendable {
         }
 
         return (accounts, snapshots, updatedAt, payload.floatVisible ?? true)
+    }
+
+    private func localizeWindowLabel(_ raw: String, period: String?) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let p = period?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            switch p {
+            case "5h":
+                return String(localized: "5小时")
+            case "daily", "day", "1d":
+                return String(localized: "每日")
+            case "weekly", "week", "7d":
+                return String(localized: "本周")
+            case "monthly", "month", "30d":
+                return String(localized: "本月")
+            default:
+                break
+            }
+        }
+        switch trimmed {
+        case "5小时":
+            return String(localized: "5小时")
+        case "每日":
+            return String(localized: "每日")
+        case "本周":
+            return String(localized: "本周")
+        case "本月":
+            return String(localized: "本月")
+        case "本周 / 月", "周 / 月":
+            return String(localized: "本周 / 月")
+        case "额度":
+            return String(localized: "额度")
+        case "余额":
+            return String(localized: "余额")
+        default:
+            break
+        }
+        if trimmed.hasSuffix("小时"), let n = Int(trimmed.dropLast(2)) {
+            return String(localized: "\(n)小时")
+        }
+        if trimmed.hasSuffix("天"), let n = Int(trimmed.dropLast(1)) {
+            return String(localized: "\(n)天")
+        }
+        return raw
+    }
+
+    private func localizeMetricLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "余额":
+            return String(localized: "余额")
+        case "可用余额":
+            return String(localized: "可用余额")
+        case "套餐":
+            return String(localized: "套餐")
+        case "套餐到期":
+            return String(localized: "套餐到期")
+        case "硬性上限":
+            return String(localized: "硬性上限")
+        case "软性上限":
+            return String(localized: "软性上限")
+        case "累计已用":
+            return String(localized: "累计已用")
+        case "有效期至":
+            return String(localized: "有效期至")
+        case "状态":
+            return String(localized: "状态")
+        case "额度状态":
+            return String(localized: "额度状态")
+        case "其他额度":
+            return String(localized: "其他额度")
+        case "视频额度":
+            return String(localized: "视频额度")
+        case "充值":
+            return String(localized: "充值")
+        case "赠送":
+            return String(localized: "赠送")
+        case "月度剩余":
+            return String(localized: "月度剩余")
+        default:
+            break
+        }
+        for (suffix, makeText) in [
+            ("已用", { (base: String) in String(localized: "\(base)已用") }),
+            ("用量", { (base: String) in String(localized: "\(base)用量") }),
+            ("状态", { (base: String) in String(localized: "\(base)状态") }),
+        ] {
+            if trimmed.hasSuffix(suffix) {
+                let base = String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+                if !base.isEmpty {
+                    return makeText(localizeWindowLabel(base, period: nil))
+                }
+            }
+        }
+        return localizeWindowLabel(raw, period: nil)
+    }
+
+    private func localizeResetText(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "自动重置":
+            return String(localized: "自动重置")
+        case "月底重置":
+            return String(localized: "月底重置")
+        case "即将重置":
+            return String(localized: "即将重置")
+        default:
+            return raw
+        }
+    }
+
+    private func localizeMetricValue(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "不限额度":
+            return String(localized: "不限额度")
+        case "不可用":
+            return String(localized: "不可用")
+        case "已受限":
+            return String(localized: "已受限")
+        case "待查询":
+            return String(localized: "待查询")
+        case "已超限":
+            return String(localized: "已超限")
+        default:
+            break
+        }
+        for prefix in ["受限: ", "受限："] {
+            if trimmed.hasPrefix(prefix) {
+                let reason = String(trimmed.dropFirst(prefix.count))
+                return String(localized: "受限: \(reason)")
+            }
+        }
+        if trimmed.hasPrefix("余 ") {
+            let amount = String(trimmed.dropFirst(2))
+            return String(localized: "余 \(amount)")
+        }
+        return raw
     }
 
     private func parseResetDate(_ raw: String) -> Date? {

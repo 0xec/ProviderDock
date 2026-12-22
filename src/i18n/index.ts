@@ -4,26 +4,38 @@ import { initReactI18next } from "react-i18next";
 import { emit, listen } from "@tauri-apps/api/event";
 import type { Locale } from "antd/es/locale";
 import zhCNAntd from "antd/locale/zh_CN";
+import zhTWAntd from "antd/locale/zh_TW";
 import enUSAntd from "antd/locale/en_US";
 import jaJPAntd from "antd/locale/ja_JP";
 import koKRAntd from "antd/locale/ko_KR";
 import frFRAntd from "antd/locale/fr_FR";
 import ptBRAntd from "antd/locale/pt_BR";
+import esESAntd from "antd/locale/es_ES";
+import deDEAntd from "antd/locale/de_DE";
+import ruRUAntd from "antd/locale/ru_RU";
 import { api } from "../api";
 import zhCN from "./locales/zh-CN.json";
+import zhTW from "./locales/zh-TW.json";
 import enUS from "./locales/en-US.json";
 import jaJP from "./locales/ja-JP.json";
 import koKR from "./locales/ko-KR.json";
 import frFR from "./locales/fr-FR.json";
 import ptBR from "./locales/pt-BR.json";
+import esES from "./locales/es-ES.json";
+import deDE from "./locales/de-DE.json";
+import ruRU from "./locales/ru-RU.json";
 
 export const SUPPORTED_LOCALES = [
   "zh-CN",
+  "zh-TW",
   "en-US",
   "ja-JP",
   "ko-KR",
   "fr-FR",
   "pt-BR",
+  "es-ES",
+  "de-DE",
+  "ru-RU",
 ] as const;
 
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
@@ -34,30 +46,43 @@ export const LANGUAGE_STORAGE_KEY = "providerdock.language";
 
 export const NATIVE_LANGUAGE_LABELS: Record<AppLocale, string> = {
   "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
   "en-US": "English",
   "ja-JP": "日本語",
   "ko-KR": "한국어",
   "fr-FR": "Français",
   "pt-BR": "Português",
+  "es-ES": "Español",
+  "de-DE": "Deutsch",
+  "ru-RU": "Русский",
 };
 
 export const ANTD_LOCALES: Record<AppLocale, Locale> = {
   "zh-CN": zhCNAntd,
+  "zh-TW": zhTWAntd,
   "en-US": enUSAntd,
   "ja-JP": jaJPAntd,
   "ko-KR": koKRAntd,
   "fr-FR": frFRAntd,
   "pt-BR": ptBRAntd,
+  "es-ES": esESAntd,
+  "de-DE": deDEAntd,
+  "ru-RU": ruRUAntd,
 };
 
 export function normalizeLocaleTag(tag?: string | null): AppLocale | null {
   if (!tag) return null;
-  const clean = tag.trim().toLowerCase().replace(/_/g, "-");
+  const clean = tag.trim().toLowerCase().replace(/_/g, "-").split(/[.@]/)[0];
   if (!clean || clean === "system") return null;
-  const primary = clean.split("-")[0];
+  const parts = clean.split("-");
+  const primary = parts[0];
   switch (primary) {
     case "zh":
-      return "zh-CN";
+      return parts
+        .slice(1)
+        .some((s) => s === "hant" || s === "tw" || s === "hk" || s === "mo")
+        ? "zh-TW"
+        : "zh-CN";
     case "en":
       return "en-US";
     case "ja":
@@ -68,6 +93,12 @@ export function normalizeLocaleTag(tag?: string | null): AppLocale | null {
       return "fr-FR";
     case "pt":
       return "pt-BR";
+    case "es":
+      return "es-ES";
+    case "de":
+      return "de-DE";
+    case "ru":
+      return "ru-RU";
     default:
       return null;
   }
@@ -112,11 +143,15 @@ const initialLocale = resolveLocale(readCachedPreference());
 void i18n.use(initReactI18next).init({
   resources: {
     "zh-CN": { translation: zhCN },
+    "zh-TW": { translation: zhTW },
     "en-US": { translation: enUS },
     "ja-JP": { translation: jaJP },
     "ko-KR": { translation: koKR },
     "fr-FR": { translation: frFR },
     "pt-BR": { translation: ptBR },
+    "es-ES": { translation: esES },
+    "de-DE": { translation: deDE },
+    "ru-RU": { translation: ruRU },
   },
   lng: initialLocale,
   fallbackLng: "en-US",
