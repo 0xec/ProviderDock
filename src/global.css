@@ -361,3 +361,48 @@ html[data-ui-motion="off"] .ui-update-dot {
     max-height: 460px;
   }
 }
+
+/* ---------- Cloud sync cards ---------- */
+.cloud-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.cloud-sync-card {
+  height: 100%;
+  cursor: pointer;
+  outline: none;
+  transition:
+    border-color var(--ui-motion-fast) var(--ui-motion-ease),
+    box-shadow var(--ui-motion-fast) var(--ui-motion-ease),
+    transform var(--ui-motion-fast) var(--ui-motion-ease);
+}
+
+.cloud-sync-card .ant-card-body {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.cloud-sync-card:hover {
+  border-color: var(--cloud-sync-card-hover-border, rgba(128, 128, 128, 0.35)) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.cloud-sync-card:focus-visible {
+  box-shadow: 0 0 0 2px var(--cloud-sync-card-focus, #0a84ff);
+}
+
+.cloud-sync-card:active {
+  transform: scale(0.992);
+}
+
+.cloud-sync-card-action {
+  transition: color var(--ui-motion-fast) ease;
+}
+
+.cloud-sync-card:hover .cloud-sync-card-action {
+  color: var(--cloud-sync-card-focus, #0a84ff);
+}

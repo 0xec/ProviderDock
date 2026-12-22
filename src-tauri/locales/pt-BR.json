@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ Backup aplicado (ponto de restauração local salvo)",
   "cloudSync.downloadedWarnings": "✓ Backup aplicado (avisos: {{warnings}})",
   "cloudSync.upToDate": "✓ Já está atualizado com o backup mais recente",
-  "cloudSync.noRemoteBackup": "Nenhum backup encontrado na nuvem"
+  "cloudSync.noRemoteBackup": "Nenhum backup encontrado na nuvem",
+  "cloudSync.providerEnabled": "✓ Sincronização {{provider}} ativada",
+  "cloudSync.providerDisabled": "Sincronização {{provider}} desativada"
 }

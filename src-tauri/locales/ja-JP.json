@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ クラウドから最新バックアップを適用しました（復元用バックアップ保持済み）",
   "cloudSync.downloadedWarnings": "✓ 最新バックアップを適用しました（メモ：{{warnings}}）",
   "cloudSync.upToDate": "✓ すでに最新バックアップです",
-  "cloudSync.noRemoteBackup": "クラウドに利用可能なバックアップがありません"
+  "cloudSync.noRemoteBackup": "クラウドに利用可能なバックアップがありません",
+  "cloudSync.providerEnabled": "✓ {{provider}} 同期を有効にしました",
+  "cloudSync.providerDisabled": "{{provider}} 同期を無効にしました"
 }

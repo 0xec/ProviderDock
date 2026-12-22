@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ 已從雲端下載並套用最新備份（已保留最近一次本機回復備份）",
   "cloudSync.downloadedWarnings": "✓ 已從雲端下載並套用最新備份（部分連動提示：{{warnings}}）",
   "cloudSync.upToDate": "✓ 目前已是最新備份",
-  "cloudSync.noRemoteBackup": "雲端暫無可用備份"
+  "cloudSync.noRemoteBackup": "雲端暫無可用備份",
+  "cloudSync.providerEnabled": "✓ 已啟用 {{provider}} 同步",
+  "cloudSync.providerDisabled": "已關閉 {{provider}} 同步"
 }

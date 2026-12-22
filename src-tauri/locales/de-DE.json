@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ Neuestes Backup heruntergeladen und angewendet (lokales Rollback gesichert)",
   "cloudSync.downloadedWarnings": "✓ Neuestes Backup heruntergeladen und angewendet (Hinweise: {{warnings}})",
   "cloudSync.upToDate": "✓ Bereits auf dem neuesten Backup-Stand",
-  "cloudSync.noRemoteBackup": "Kein Backup im Cloud-Speicher vorhanden"
+  "cloudSync.noRemoteBackup": "Kein Backup im Cloud-Speicher vorhanden",
+  "cloudSync.providerEnabled": "✓ {{provider}}-Synchronisierung aktiviert",
+  "cloudSync.providerDisabled": "{{provider}}-Synchronisierung deaktiviert"
 }

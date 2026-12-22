@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ 최신 백업을 내려받아 적용했습니다 (롤백 백업 유지됨)",
   "cloudSync.downloadedWarnings": "✓ 최신 백업을 적용했습니다 (참고: {{warnings}})",
   "cloudSync.upToDate": "✓ 이미 최신 백업 상태입니다",
-  "cloudSync.noRemoteBackup": "클라우드에 사용 가능한 백업이 없습니다"
+  "cloudSync.noRemoteBackup": "클라우드에 사용 가능한 백업이 없습니다",
+  "cloudSync.providerEnabled": "✓ {{provider}} 동기화를 활성화했습니다",
+  "cloudSync.providerDisabled": "{{provider}} 동기화를 비활성화했습니다"
 }

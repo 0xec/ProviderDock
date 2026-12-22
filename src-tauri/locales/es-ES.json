@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ Última copia de seguridad descargada y aplicada (respaldo local guardado)",
   "cloudSync.downloadedWarnings": "✓ Última copia de seguridad descargada y aplicada (notas: {{warnings}})",
   "cloudSync.upToDate": "✓ Ya tienes la copia de seguridad más reciente",
-  "cloudSync.noRemoteBackup": "No hay copias de seguridad disponibles en la nube"
+  "cloudSync.noRemoteBackup": "No hay copias de seguridad disponibles en la nube",
+  "cloudSync.providerEnabled": "✓ Sincronización de {{provider}} activada",
+  "cloudSync.providerDisabled": "Sincronización de {{provider}} desactivada"
 }

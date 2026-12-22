@@ -3,8 +3,8 @@
 use super::apply::apply_remote_payload;
 use super::backend::StorageBackend;
 use super::config::{
-    decrypted_passphrase, ensure_device_id, load_config, load_status, now_display_time,
-    save_status, BACKUP_FILENAME, META_FILENAME,
+    decrypted_passphrase, ensure_device_id, load_config, load_provider_status, now_display_time,
+    save_provider_status, BACKUP_FILENAME, META_FILENAME,
 };
 use super::crypto;
 use super::payload::{
@@ -59,7 +59,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
             .await
             .map_err(|e| format!("导出任务异常: {}", e))??;
 
-    let mut status = load_status(app);
+    let mut status = load_provider_status(app, &cfg.provider);
     if skip_if_unchanged
         && !status.last_synced_content_sha.is_empty()
         && status.last_synced_content_sha == content_sha
@@ -81,14 +81,14 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
                         if unlinked || remote_changed_by_other {
                             let msg = "检测到云端已有其他备份，已跳过自动上传以防覆盖；请手动点击「从云端下载」或「上传到云端」".to_string();
                             status.last_error = msg.clone();
-                            save_status(app, &status);
+                            save_provider_status(app, &cfg.provider, &status);
                             return Err(msg);
                         }
                     }
                     Err(e) => {
                         let msg = format!("自动上传前解析云端清单失败，已跳过上传以防覆盖: {}", e);
                         status.last_error = msg.clone();
-                        save_status(app, &status);
+                        save_provider_status(app, &cfg.provider, &status);
                         return Err(msg);
                     }
                 }
@@ -97,7 +97,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
             Err(e) => {
                 let msg = format!("自动上传前检查云端清单失败，已跳过上传: {}", e);
                 status.last_error = msg.clone();
-                save_status(app, &status);
+                save_provider_status(app, &cfg.provider, &status);
                 return Err(msg);
             }
         }
@@ -107,7 +107,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
         Ok(p) => p,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -122,7 +122,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
         Ok(b) => b,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -150,7 +150,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
     let previous_backup = backend.read_file(BACKUP_FILENAME).await.ok().flatten();
     if let Err(e) = backend.write_file(BACKUP_FILENAME, backup_bytes).await {
         status.last_error = e.clone();
-        save_status(app, &status);
+        save_provider_status(app, &cfg.provider, &status);
         return Err(e);
     }
     if let Err(e) = backend.write_file(META_FILENAME, meta_bytes).await {
@@ -163,7 +163,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
             }
         }
         status.last_error = e.clone();
-        save_status(app, &status);
+        save_provider_status(app, &cfg.provider, &status);
         return Err(e);
     }
 
@@ -174,7 +174,7 @@ pub async fn upload_now(app: &AppState, skip_if_unchanged: bool) -> Result<Strin
     status.last_error.clear();
     status.last_synced_content_sha = content_sha;
     status.last_remote_updated_at_ms = meta.updated_at_ms;
-    save_status(app, &status);
+    save_provider_status(app, &cfg.provider, &status);
 
     Ok(format!(
         "✓ 已上传到云端（订阅 {} 个 · Agent {} 个 · MCP {} 个 · Skill {} 个）",
@@ -198,7 +198,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
 
     let _sync_guard = SyncingGuard::acquire(app);
     let backend = StorageBackend::from_config(&cfg)?;
-    let mut status = load_status(app);
+    let mut status = load_provider_status(app, &cfg.provider);
     let now_str = now_display_time();
     status.last_check_at = now_str.clone();
 
@@ -206,7 +206,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         Ok(m) => m,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -217,7 +217,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             Err(e) => {
                 let err = format!("解析云端清单 meta.json 失败: {}", e);
                 status.last_error = err.clone();
-                save_status(app, &status);
+                save_provider_status(app, &cfg.provider, &status);
                 return Err(err);
             }
         },
@@ -227,7 +227,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     if only_if_newer {
         let Some(ref m) = meta else {
             status.last_error.clear();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Ok(DownloadOutcome::NoRemoteBackup);
         };
         // Only identical content is UpToDate. Peer clocks are untrusted: a remote
@@ -237,7 +237,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             && m.content_sha256 == status.last_synced_content_sha;
         if same_sha {
             status.last_error.clear();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Ok(DownloadOutcome::UpToDate);
         }
         // Avoid silently clobbering unsynced local edits on automatic pull.
@@ -253,20 +253,20 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
                     if local_sha != status.last_synced_content_sha {
                         let msg = "本地存在未同步修改且云端有更新，已跳过自动拉取；请手动下载或上传以确认覆盖".to_string();
                         status.last_error = msg.clone();
-                        save_status(app, &status);
+                        save_provider_status(app, &cfg.provider, &status);
                         return Err(msg);
                     }
                 }
                 Ok(Err(e)) => {
                     let msg = format!("自动拉取前校验本地状态失败，已跳过覆盖: {}", e);
                     status.last_error = msg.clone();
-                    save_status(app, &status);
+                    save_provider_status(app, &cfg.provider, &status);
                     return Err(msg);
                 }
                 Err(e) => {
                     let msg = format!("自动拉取前校验任务异常，已跳过覆盖: {}", e);
                     status.last_error = msg.clone();
-                    save_status(app, &status);
+                    save_provider_status(app, &cfg.provider, &status);
                     return Err(msg);
                 }
             }
@@ -276,7 +276,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     let Some(meta) = meta else {
         let err = "云端缺少 meta.json 清单，已拒绝应用未经校验的备份".to_string();
         status.last_error = err.clone();
-        save_status(app, &status);
+        save_provider_status(app, &cfg.provider, &status);
         return Err(err);
     };
 
@@ -284,7 +284,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         Ok(p) => p,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -293,7 +293,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         let err =
             "云端清单标记为明文备份，但本地已配置「云数据加密密钥」，已拒绝降级下载".to_string();
         status.last_error = err.clone();
-        save_status(app, &status);
+        save_provider_status(app, &cfg.provider, &status);
         return Err(err);
     }
 
@@ -304,7 +304,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
             if !only_if_newer {
                 status.last_error = err.clone();
             }
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return if only_if_newer {
                 Ok(DownloadOutcome::NoRemoteBackup)
             } else {
@@ -313,7 +313,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         }
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -327,7 +327,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         Ok(p) => p,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -336,7 +336,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     if meta.content_sha256.is_empty() || meta.content_sha256 != computed_sha {
         let err = "云端备份内容校验哈希缺失或与 meta.json 不一致，已中止应用".to_string();
         status.last_error = err.clone();
-        save_status(app, &status);
+        save_provider_status(app, &cfg.provider, &status);
         return Err(err);
     }
     let remote_ts = meta.updated_at_ms;
@@ -352,7 +352,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
         Ok(w) => w,
         Err(e) => {
             status.last_error = e.clone();
-            save_status(app, &status);
+            save_provider_status(app, &cfg.provider, &status);
             return Err(e);
         }
     };
@@ -363,7 +363,7 @@ pub async fn download_now(app: &AppState, only_if_newer: bool) -> Result<Downloa
     status.last_error.clear();
     status.last_synced_content_sha = computed_sha;
     status.last_remote_updated_at_ms = remote_ts;
-    save_status(app, &status);
+    save_provider_status(app, &cfg.provider, &status);
 
     Ok(DownloadOutcome::Applied { warnings })
 }

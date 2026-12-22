@@ -307,7 +307,44 @@ export type CloudSyncConfigInput = {
   s3: CloudSyncS3Input;
 };
 
+export type CloudSyncProviderStatus = {
+  lastSyncAt: string;
+  lastCheckAt: string;
+  lastDirection: string;
+  lastError: string;
+};
+
+export type CloudSyncIcloudProviderState = {
+  enabled: boolean;
+  autoSync: boolean;
+  syncIntervalSeconds: number;
+  profile: string;
+  hasEncryptionKey: boolean;
+  configured: boolean;
+  status: CloudSyncProviderStatus;
+};
+
+export type CloudSyncS3ProviderState = {
+  enabled: boolean;
+  autoSync: boolean;
+  syncIntervalSeconds: number;
+  profile: string;
+  hasEncryptionKey: boolean;
+  configured: boolean;
+  s3: {
+    region: string;
+    bucket: string;
+    accessKeyId: string;
+    hasSecretAccessKey: boolean;
+    endpoint: string;
+    rootDir: string;
+  };
+  status: CloudSyncProviderStatus;
+};
+
 export type CloudSyncState = {
+  activeProvider: CloudSyncProvider;
+  enabled: boolean;
   config: {
     provider: CloudSyncProvider;
     enabled: boolean;
@@ -324,12 +361,11 @@ export type CloudSyncState = {
       rootDir: string;
     };
   };
-  status: {
-    lastSyncAt: string;
-    lastCheckAt: string;
-    lastDirection: string;
-    lastError: string;
+  providers: {
+    icloud: CloudSyncIcloudProviderState;
+    s3: CloudSyncS3ProviderState;
   };
+  status: CloudSyncProviderStatus;
   syncing: boolean;
   icloudAvailable: boolean;
   icloudServiceDir: string;
@@ -557,7 +593,10 @@ export const api = {
   getCloudSyncState: () => invoke<CloudSyncState>("get_cloud_sync_state"),
   saveCloudSyncConfig: (input: CloudSyncConfigInput) =>
     invoke<string>("save_cloud_sync_config", { input }),
-  clearCloudSyncConfig: () => invoke<string>("clear_cloud_sync_config"),
+  clearCloudSyncConfig: (provider?: CloudSyncProvider) =>
+    invoke<string>("clear_cloud_sync_config", { provider: provider ?? null }),
+  toggleCloudSyncProvider: (provider: CloudSyncProvider, enabled: boolean) =>
+    invoke<string>("toggle_cloud_sync_provider", { provider, enabled }),
   testCloudSyncConnection: (input: CloudSyncConfigInput) =>
     invoke<string>("test_cloud_sync_connection", { input }),
   uploadCloudSync: () => invoke<string>("upload_cloud_sync"),

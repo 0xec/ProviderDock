@@ -278,6 +278,7 @@ pub fn run() {
             commands::cloud_sync::get_cloud_sync_state,
             commands::cloud_sync::save_cloud_sync_config,
             commands::cloud_sync::clear_cloud_sync_config,
+            commands::cloud_sync::toggle_cloud_sync_provider,
             commands::cloud_sync::test_cloud_sync_connection,
             commands::cloud_sync::upload_cloud_sync,
             commands::cloud_sync::download_cloud_sync,

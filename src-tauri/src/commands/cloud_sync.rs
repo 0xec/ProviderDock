@@ -16,8 +16,20 @@ pub(crate) fn save_cloud_sync_config(
 }
 
 #[tauri::command]
-pub(crate) fn clear_cloud_sync_config(app: tauri::State<'_, App>) -> Result<String, String> {
-    ops::cloud_sync::clear_cloud_sync_config(&app.inner().clone())
+pub(crate) fn clear_cloud_sync_config(
+    app: tauri::State<'_, App>,
+    provider: Option<String>,
+) -> Result<String, String> {
+    ops::cloud_sync::clear_cloud_sync_config(&app.inner().clone(), provider)
+}
+
+#[tauri::command]
+pub(crate) fn toggle_cloud_sync_provider(
+    app: tauri::State<'_, App>,
+    provider: String,
+    enabled: bool,
+) -> Result<String, String> {
+    ops::cloud_sync::toggle_cloud_sync_provider(&app.inner().clone(), provider, enabled)
 }
 
 #[tauri::command]

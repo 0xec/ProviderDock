@@ -139,5 +139,7 @@
   "cloudSync.downloadedOk": "✓ Последняя резервная копия загружена и применена (локальный откат сохранён)",
   "cloudSync.downloadedWarnings": "✓ Последняя резервная копия загружена и применена (примечания: {{warnings}})",
   "cloudSync.upToDate": "✓ Используется последняя резервная копия",
-  "cloudSync.noRemoteBackup": "В облаке нет доступных резервных копий"
+  "cloudSync.noRemoteBackup": "В облаке нет доступных резервных копий",
+  "cloudSync.providerEnabled": "✓ Синхронизация {{provider}} включена",
+  "cloudSync.providerDisabled": "Синхронизация {{provider}} отключена"
 }

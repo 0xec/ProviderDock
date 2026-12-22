@@ -20,8 +20,10 @@ mod tests;
 pub use backend::StorageBackend;
 pub use background::spawn_background_loops;
 pub use config::{
-    is_synced_setting_key, load_config, load_status, save_config, save_status, CloudSyncConfig,
-    CloudSyncStatus, S3Config, DEFAULT_PROFILE, DEFAULT_S3_ROOT_DIR, MIN_SYNC_INTERVAL_SECONDS,
-    SETTINGS_KEY_CONFIG, SETTINGS_KEY_STATUS,
+    clear_provider_status, is_synced_setting_key, load_config, load_provider_status,
+    load_provider_statuses, save_config, save_provider_status, save_status, CloudSyncConfig,
+    CloudSyncStatus, ProviderCommonConfig, S3Config, DEFAULT_PROFILE, DEFAULT_S3_ROOT_DIR,
+    DEFAULT_SYNC_INTERVAL_SECONDS, MIN_SYNC_INTERVAL_SECONDS, SETTINGS_KEY_CONFIG,
+    SETTINGS_KEY_PROVIDER_STATUSES, SETTINGS_KEY_STATUS,
 };
 pub use sync::{download_now, upload_now, DownloadOutcome};
