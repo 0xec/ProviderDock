@@ -11,14 +11,17 @@ use std::path::{Path, PathBuf};
 
 fn validate_clone_url(source: &str) -> Result<String, String> {
     let trimmed = source.trim();
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+    if trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("git://")
+    {
         let parsed = reqwest::Url::parse(trimmed)
             .map_err(|e| format!("非法的仓库 URL: {}", e))?;
-        if !matches!(parsed.scheme(), "http" | "https")
+        if !matches!(parsed.scheme(), "http" | "https" | "git")
             || !parsed.username().is_empty()
             || parsed.password().is_some()
         {
-            return Err("仓库地址仅支持不含凭据的 http(s):// URL".into());
+            return Err("仓库地址仅支持不含凭据的 http(s):// 或 git:// URL".into());
         }
         let host = parsed
             .host_str()
@@ -26,17 +29,18 @@ fn validate_clone_url(source: &str) -> Result<String, String> {
         // LAN/internal git servers (self-hosted GitLab/Gitea) are legitimate
         // clone sources, so hosts are deliberately NOT checked against private
         // IP ranges here; plain `http://` is allowed for local-network hosts
-        // while public repositories must use https. The git subprocess
-        // hardening in `run_git` (protocol allowlist, no credentials in the
-        // URL, disabled hooks/system config/redirects, output caps,
-        // process-group kill) remains the security boundary for cloned content.
+        // while public repositories must use https, and `git://` is permitted
+        // for read-only git daemon endpoints. The git subprocess hardening in
+        // `run_git` (protocol allowlist, no credentials in the URL, disabled
+        // hooks/system config/redirects, output caps, process-group kill)
+        // remains the security boundary for cloned content.
         if parsed.scheme() == "http" && !crate::net_guard::is_local_network_host(host) {
             return Err("内网或本地仓库允许 http://，公网仓库必须使用 https://".into());
         }
         return Ok(parsed.to_string());
     }
     if trimmed.contains("://") {
-        return Err("仅支持 http(s):// 或 owner/repo 格式的仓库来源".into());
+        return Err("仅支持 http(s)://、git:// 或 owner/repo 格式的仓库来源".into());
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.len() != 2
@@ -336,4 +340,23 @@ pub fn update_skills(skill_ids: &[String]) -> (Vec<String>, Vec<(String, String)
         succeeded.push(valid_id.to_string());
     }
     (succeeded, failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_clone_url;
+
+    #[test]
+    fn validate_clone_url_supports_https_local_http_git_and_shorthand() {
+        assert!(validate_clone_url("https://github.com/mattpocock/skills.git").is_ok());
+        assert!(validate_clone_url("http://127.0.0.1:3000/org/skills.git").is_ok());
+        assert!(validate_clone_url("http://example.com/org/skills.git").is_err());
+        assert!(validate_clone_url("git://github.com/mattpocock/skills.git").is_ok());
+        assert!(validate_clone_url("git://user:pass@github.com/org/repo.git").is_err());
+        assert!(validate_clone_url("file:///tmp/repo").is_err());
+        assert_eq!(
+            validate_clone_url("mattpocock/skills").unwrap(),
+            "https://github.com/mattpocock/skills.git"
+        );
+    }
 }

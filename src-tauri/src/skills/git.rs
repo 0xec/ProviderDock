@@ -28,7 +28,7 @@ pub(super) fn run_git(args: &[&str], timeout_secs: u64) -> (bool, String, String
     )
     .env("GIT_TERMINAL_PROMPT", "0")
     .env("GCM_INTERACTIVE", "never")
-    .env("GIT_ALLOW_PROTOCOL", "https,http");
+    .env("GIT_ALLOW_PROTOCOL", "https:http:git");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -232,4 +232,31 @@ pub(super) fn resolve_remote_head(repo_dir: &Path) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_git;
+
+    #[test]
+    fn git_allow_protocol_permits_https_http_git_and_blocks_file() {
+        for url in [
+            "https://127.0.0.1:1/repo.git",
+            "http://127.0.0.1:1/repo.git",
+            "git://127.0.0.1:1/repo.git",
+        ] {
+            let (ok, _out, err) = run_git(&["ls-remote", "--", url], 5);
+            assert!(!ok);
+            assert!(
+                !err.contains("not allowed"),
+                "expected protocol to be allowed for {url}, got: {err}"
+            );
+        }
+        let (ok, _out, err) = run_git(&["ls-remote", "--", "file:///nonexistent"], 5);
+        assert!(!ok);
+        assert!(
+            err.contains("not allowed"),
+            "expected file protocol to be blocked, got: {err}"
+        );
+    }
 }
