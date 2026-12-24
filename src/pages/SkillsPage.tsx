@@ -267,9 +267,29 @@ export default function SkillsPage() {
                             }}
                           />
                           <Flex vertical style={{ minWidth: 0 }}>
-                            <Text strong ellipsis style={{ fontSize: 13 }}>
-                              {r.name || r.skillId}
-                            </Text>
+                            <Flex align="center" gap={6} style={{ minWidth: 0 }}>
+                              <Text strong ellipsis style={{ fontSize: 13 }}>
+                                {r.name || r.skillId}
+                              </Text>
+                              {installed && (
+                                <span
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    padding: "1px 8px",
+                                    borderRadius: 999,
+                                    fontSize: 11,
+                                    fontWeight: 500,
+                                    lineHeight: "16px",
+                                    flexShrink: 0,
+                                    background: token.colorSuccessBg,
+                                    color: token.colorSuccess,
+                                  }}
+                                >
+                                  {t("skills.installedBadge")}
+                                </span>
+                              )}
+                            </Flex>
                             <div
                               style={{
                                 fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
