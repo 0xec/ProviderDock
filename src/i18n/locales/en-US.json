@@ -485,6 +485,8 @@
       "effectMicaAlt": "Mica Alt (stronger wallpaper tint)",
       "effectNone": "Off (plain translucent)",
       "floatEffectSaved": "✓ Updated floating widget background material",
+      "showTaskbarSpeed": "Show token speed in taskbar",
+      "showTaskbarSpeedDesc": "Displays the current live token generation speed (tok/s) next to the Windows system tray, automatically avoiding other taskbar widgets",
       "widgetStyleCard": "Widget style",
       "singleBarLabel": "macOS widget single-bar width",
       "singleBarDesc": "Width for single-bar plans (such as StepFun) in the desktop widget",

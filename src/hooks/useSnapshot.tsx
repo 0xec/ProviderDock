@@ -25,6 +25,7 @@ export const EMPTY_SETTINGS: Settings = {
   floatOpacity: 1,
   floatVisible: true,
   floatEffect: FLOAT_EFFECTS.ACRYLIC,
+  taskbarSpeedVisible: true,
   themeMode: "dark",
   lightPreset: "default",
   darkPreset: "default",

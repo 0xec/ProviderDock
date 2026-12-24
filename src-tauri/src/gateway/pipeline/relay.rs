@@ -123,12 +123,18 @@ impl Relay<'_> {
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
+                            crate::window::record_live_taskbar_tokens(
+                                crate::window::estimate_stream_tokens(text),
+                            );
                         }
                         CanonicalStreamEvent::TextDelta { text, .. } if !text.is_empty() => {
                             content_event_count += 1;
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
+                            crate::window::record_live_taskbar_tokens(
+                                crate::window::estimate_stream_tokens(text),
+                            );
                         }
                         CanonicalStreamEvent::ToolCallArgsDelta { partial_json, .. }
                             if !partial_json.is_empty() =>
@@ -137,6 +143,9 @@ impl Relay<'_> {
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
+                            crate::window::record_live_taskbar_tokens(
+                                crate::window::estimate_stream_tokens(partial_json),
+                            );
                         }
                         _ => {}
                     }
@@ -302,6 +311,12 @@ impl Relay<'_> {
                 }
                 if first_content_ms < 0 && chunk_has_content_delta(&data) {
                     first_content_ms = now_ms;
+                }
+                if chunk_has_content_delta(&data) {
+                    let est = estimate_sse_delta_tokens(&data);
+                    if est > 0.0 {
+                        crate::window::record_live_taskbar_tokens(est);
+                    }
                 }
             }
             chunk_count += 1;
@@ -534,6 +549,51 @@ fn chunk_has_content_delta(text: &str) -> bool {
         || text.contains("function_call_arguments.delta")
         || (text.contains("\"delta\"")
             && (text.contains("\"content\"") || text.contains("\"tool_calls\"")))
+}
+
+fn estimate_sse_delta_tokens(data: &str) -> f64 {
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return 0.0;
+    };
+    let mut tokens = 0.0;
+    // Anthropic Messages SSE: {"delta":{"text"|"thinking"|"partial_json": "..."}}
+    // OpenAI Responses SSE:   {"delta":"..."}
+    if let Some(delta) = v.get("delta") {
+        if let Some(s) = delta.as_str() {
+            tokens += crate::window::estimate_stream_tokens(s);
+        } else if let Some(obj) = delta.as_object() {
+            for key in ["text", "thinking", "partial_json", "content", "reasoning_content"] {
+                if let Some(s) = obj.get(key).and_then(|x| x.as_str()) {
+                    tokens += crate::window::estimate_stream_tokens(s);
+                }
+            }
+        }
+    }
+    // OpenAI Chat Completions SSE: {"choices":[{"delta":{"content"|"reasoning_content"|"tool_calls":...}}]}
+    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
+        for choice in choices {
+            let Some(delta) = choice.get("delta").and_then(|d| d.as_object()) else {
+                continue;
+            };
+            for key in ["content", "reasoning_content"] {
+                if let Some(s) = delta.get(key).and_then(|x| x.as_str()) {
+                    tokens += crate::window::estimate_stream_tokens(s);
+                }
+            }
+            if let Some(calls) = delta.get("tool_calls").and_then(|x| x.as_array()) {
+                for call in calls {
+                    if let Some(args) = call
+                        .get("function")
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(|a| a.as_str())
+                    {
+                        tokens += crate::window::estimate_stream_tokens(args);
+                    }
+                }
+            }
+        }
+    }
+    tokens
 }
 
 fn capture_stream_usage(ev: &CanonicalStreamEvent, acc: &mut Usage) {

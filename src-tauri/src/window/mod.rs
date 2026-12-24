@@ -9,6 +9,7 @@ mod backdrop;
 mod float;
 mod geometry;
 mod misc;
+mod taskbar_widget;
 mod tray;
 
 pub(crate) use backdrop::refresh_float_backdrop;
@@ -25,6 +26,11 @@ pub use geometry::{
 pub use misc::{open_backup_directory, open_log_directory, open_skills_directory};
 #[cfg(target_os = "macos")]
 pub use misc::set_dock_icon_visible;
+pub use taskbar_widget::{
+    estimate_tokens as estimate_stream_tokens, record_live_tokens as record_live_taskbar_tokens,
+    set_accent_color as set_taskbar_speed_accent, set_visible as set_taskbar_speed_visible,
+    start as start_taskbar_speed, stop as stop_taskbar_speed,
+};
 pub use tray::{apply_silent_start, refresh_tray_menu, setup_tray};
 #[cfg(target_os = "macos")]
 pub use tray::show_main_window;

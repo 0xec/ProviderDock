@@ -68,6 +68,7 @@ fn resolve_write_target(real: &Path) -> PathBuf {
     current
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn write_atomic_inner(
     target: &Path,
     bytes: &[u8],

@@ -485,6 +485,8 @@
       "effectMicaAlt": "Mica Alt（壁纸质感 · 更强）",
       "effectNone": "关闭（普通半透明）",
       "floatEffectSaved": "✓ 已切换悬浮窗背景材质",
+      "showTaskbarSpeed": "任务栏显示 Token 速度",
+      "showTaskbarSpeedDesc": "在 Windows 任务栏系统托盘左侧显示当前实时 Token 生成速度（tok/s），自动避让其他任务栏工具",
       "widgetStyleCard": "小组件样式",
       "singleBarLabel": "macOS 小组件单条进度条",
       "singleBarDesc": "StepFun 等仅有一个进度条的账号在桌面小组件中的宽度",

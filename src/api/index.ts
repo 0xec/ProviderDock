@@ -210,6 +210,7 @@ export type Settings = {
   floatOpacity: number;
   floatVisible: boolean;
   floatEffect: FloatEffect;
+  taskbarSpeedVisible: boolean;
   themeMode: "system" | "light" | "dark";
   lightPreset: string;
   darkPreset: string;

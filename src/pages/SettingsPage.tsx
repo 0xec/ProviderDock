@@ -765,25 +765,36 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                 </Flex>
               </SettingRow>
               {IS_WINDOWS && (
-                <SettingRow
-                  label={t("settings.companion.floatEffect")}
-                  description={t("settings.companion.floatEffectDesc")}
-                  last
-                >
-                  <Select
-                    value={settings.floatEffect}
-                    style={{ width: 220 }}
-                    options={[
-                      { value: FLOAT_EFFECTS.ACRYLIC, label: t("settings.companion.effectAcrylic") },
-                      { value: FLOAT_EFFECTS.MICA, label: t("settings.companion.effectMica") },
-                      { value: FLOAT_EFFECTS.MICA_ALT, label: t("settings.companion.effectMicaAlt") },
-                      { value: FLOAT_EFFECTS.NONE, label: t("settings.companion.effectNone") },
-                    ]}
-                    onChange={(v) =>
-                      saveSetting("floatEffect", v, t("settings.companion.floatEffectSaved"))
-                    }
-                  />
-                </SettingRow>
+                <>
+                  <SettingRow
+                    label={t("settings.companion.floatEffect")}
+                    description={t("settings.companion.floatEffectDesc")}
+                  >
+                    <Select
+                      value={settings.floatEffect}
+                      style={{ width: 220 }}
+                      options={[
+                        { value: FLOAT_EFFECTS.ACRYLIC, label: t("settings.companion.effectAcrylic") },
+                        { value: FLOAT_EFFECTS.MICA, label: t("settings.companion.effectMica") },
+                        { value: FLOAT_EFFECTS.MICA_ALT, label: t("settings.companion.effectMicaAlt") },
+                        { value: FLOAT_EFFECTS.NONE, label: t("settings.companion.effectNone") },
+                      ]}
+                      onChange={(v) =>
+                        saveSetting("floatEffect", v, t("settings.companion.floatEffectSaved"))
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("settings.companion.showTaskbarSpeed")}
+                    description={t("settings.companion.showTaskbarSpeedDesc")}
+                    last
+                  >
+                    <Switch
+                      checked={settings.taskbarSpeedVisible ?? true}
+                      onChange={(v) => saveSetting("taskbarSpeedVisible", String(v))}
+                    />
+                  </SettingRow>
+                </>
               )}
             </SurfaceCard>
             <SurfaceCard

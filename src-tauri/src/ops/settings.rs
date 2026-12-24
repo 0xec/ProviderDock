@@ -26,6 +26,7 @@ const ALLOWED_SETTING_KEYS: &[&str] = &[
     "floatOpacity",
     "floatVisible",
     "floatEffect",
+    "taskbarSpeedVisible",
     "themeMode",
     "lightPreset",
     "darkPreset",
@@ -69,6 +70,7 @@ pub fn get_settings(app: &AppState) -> Value {
         "floatOpacity": get_setting_or(app, "floatOpacity", "1").parse::<f64>().unwrap_or(1.0),
         "floatVisible": get_setting_or(app, "floatVisible", "true") == "true",
         "floatEffect": get_setting_or(app, "floatEffect", "acrylic"),
+        "taskbarSpeedVisible": get_setting_or(app, "taskbarSpeedVisible", "true") == "true",
         "themeMode": get_setting_or(app, "themeMode", "dark"),
         "lightPreset": get_setting_or(app, "lightPreset", "default"),
         "darkPreset": get_setting_or(app, "darkPreset", "default"),
@@ -200,6 +202,12 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             // Emit event to sync all windows and frontend UI
             let _ = handle.emit("float-widget-changed", &serde_json::json!({}));
         }
+    }
+    if key == "taskbarSpeedVisible" {
+        crate::window::set_taskbar_speed_visible(value == "true");
+    }
+    if key == "customAccent" {
+        crate::window::set_taskbar_speed_accent(value);
     }
     // The backdrop depends on the widget shape (capsule vs card) and on the
     // material switch itself, so both settings re-apply it immediately.

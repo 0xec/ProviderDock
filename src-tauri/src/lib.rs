@@ -193,6 +193,19 @@ pub fn run() {
             // Float widget visibility follows the user's setting (desktop companion page).
             window::create_startup_float(app.handle(), &state);
 
+            // Windows taskbar live token-speed indicator.
+            #[cfg(windows)]
+            {
+                let initial_visible =
+                    settings::get_setting_or(&state, "taskbarSpeedVisible", "true") == "true";
+                let initial_accent = settings::get_setting_or(&state, "customAccent", "");
+                window::start_taskbar_speed(
+                    app.handle().clone(),
+                    initial_visible,
+                    &initial_accent,
+                );
+            }
+
             // Background quota refresh loop.
             spawn_quota_refresh_loop(state.clone());
 
@@ -309,6 +322,7 @@ pub fn run() {
                 if let Some(w) = app.get_webview_window("main") {
                     window::save_main_position(&w.as_ref().window_ref());
                 }
+                window::stop_taskbar_speed();
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);
