@@ -400,7 +400,9 @@
       "quotaDisplayMode": "한도 표시 기준",
       "quotaDisplayModeDesc": "진행률 바와 백분율을 사용량 또는 잔량으로 표시",
       "quotaUsed": "사용량",
-      "quotaRemaining": "잔량"
+      "quotaRemaining": "잔량",
+      "trayTokenSpeed": "메뉴 막대에 토큰 속도 표시",
+      "trayTokenSpeedDesc": "macOS 메뉴 막대 아이콘 오른쪽에 로컬 게이트웨이의 실시간 출력 속도(tok/s) 표시"
     },
     "appearance": {
       "title": "외관 및 색상",

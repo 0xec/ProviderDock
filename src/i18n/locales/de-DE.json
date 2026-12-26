@@ -400,7 +400,9 @@
       "quotaDisplayMode": "Kontingentanzeige",
       "quotaDisplayModeDesc": "Fortschrittsbalken und Prozente als verbraucht oder verbleibend anzeigen",
       "quotaUsed": "Verbraucht",
-      "quotaRemaining": "Verbleibend"
+      "quotaRemaining": "Verbleibend",
+      "trayTokenSpeed": "Token-Rate in der Menüleiste anzeigen",
+      "trayTokenSpeedDesc": "Live-Ausgaberate des lokalen Gateways (tok/s) rechts neben dem macOS-Menüleisten-Symbol anzeigen"
     },
     "appearance": {
       "title": "Erscheinungsbild",

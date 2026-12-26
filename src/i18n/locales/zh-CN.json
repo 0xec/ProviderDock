@@ -400,7 +400,9 @@
       "quotaDisplayMode": "额度显示口径",
       "quotaDisplayModeDesc": "进度条与百分比展示使用量或残余量",
       "quotaUsed": "已用",
-      "quotaRemaining": "剩余"
+      "quotaRemaining": "剩余",
+      "trayTokenSpeed": "菜单栏显示 Token 速度",
+      "trayTokenSpeedDesc": "在 macOS 菜单栏图标右侧实时显示本地路由网关的输出速度（tok/s）"
     },
     "appearance": {
       "title": "外观与颜色",

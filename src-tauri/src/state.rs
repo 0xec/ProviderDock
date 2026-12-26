@@ -65,6 +65,7 @@ pub struct AppInner {
     pub fetched_models: Mutex<HashMap<String, Vec<ModelSpec>>>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub cloud_sync: Arc<CloudSyncRuntime>,
+    pub token_speed: crate::token_speed::TokenSpeedTracker,
     available_update: Mutex<Option<UpdateInfo>>,
     on_subscriptions_updated: OnceLock<SubscriptionsUpdatedHook>,
     runtime_system_locale: RwLock<Option<crate::i18n::Locale>>,
@@ -126,6 +127,7 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(CloudSyncRuntime::new()),
+            token_speed: crate::token_speed::TokenSpeedTracker::new(),
             available_update: Mutex::new(None),
             on_subscriptions_updated: OnceLock::new(),
             runtime_system_locale: RwLock::new(None),
@@ -156,6 +158,7 @@ impl AppInner {
             fetched_models: Mutex::new(HashMap::new()),
             app_handle: OnceLock::new(),
             cloud_sync: Arc::new(CloudSyncRuntime::new()),
+            token_speed: crate::token_speed::TokenSpeedTracker::new(),
             available_update: Mutex::new(None),
             on_subscriptions_updated: OnceLock::new(),
             runtime_system_locale: RwLock::new(None),
@@ -359,6 +362,14 @@ impl crate::gateway::GatewayHost for AppInner {
 
     fn record_usage(&self, entry: Value) {
         AppInner::record_usage(self, entry);
+    }
+
+    fn record_stream_tokens(&self, tokens: f64, gap: std::time::Duration) {
+        self.token_speed.record_stream_tokens(tokens, gap);
+    }
+
+    fn record_completed_tps(&self, tps: i64, duration_ms: i64) {
+        self.token_speed.record_completed_rate(tps, duration_ms);
     }
 
     fn expected_auth_token(&self) -> Option<String> {

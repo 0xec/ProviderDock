@@ -4,7 +4,7 @@
 use crate::gateway::http::{finish_chunked, write_chunk, write_chunked_head, write_simple};
 use crate::gateway::router::RouteResolution;
 use crate::modelsdev::ModelsDev;
-use crate::protocol::ir::{merge_usage_payload, CanonicalStreamEvent};
+use crate::protocol::ir::{merge_usage_value, CanonicalStreamEvent};
 use crate::protocol::{codec_for, extract_usage_with_vendor, SseParser, Usage};
 use crate::gateway::GatewayHost;
 use crate::providers::Provider;
@@ -94,6 +94,8 @@ impl Relay<'_> {
         let mut content_event_count: usize = 0;
         let mut has_reasoning_stream = false;
         let mut captured_usage = Usage::default();
+        let mut stream_estimated_tokens: f64 = 0.0;
+        let mut last_token_at = self.start;
         let mut client_disconnected = false;
         let mut stream_err: Option<String> = None;
 
@@ -116,25 +118,21 @@ impl Relay<'_> {
             }
             for (ev_name, data) in sse_parser.push_bytes(&chunk) {
                 for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
-                    match &canonical_ev {
+                    let delta_text = match &canonical_ev {
                         CanonicalStreamEvent::ThinkingDelta { text, .. } if !text.is_empty() => {
                             has_reasoning_stream = true;
                             content_event_count += 1;
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
-                            crate::window::record_live_taskbar_tokens(
-                                crate::window::estimate_stream_tokens(text),
-                            );
+                            Some(text.as_str())
                         }
                         CanonicalStreamEvent::TextDelta { text, .. } if !text.is_empty() => {
                             content_event_count += 1;
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
-                            crate::window::record_live_taskbar_tokens(
-                                crate::window::estimate_stream_tokens(text),
-                            );
+                            Some(text.as_str())
                         }
                         CanonicalStreamEvent::ToolCallArgsDelta { partial_json, .. }
                             if !partial_json.is_empty() =>
@@ -143,11 +141,22 @@ impl Relay<'_> {
                             if first_content_ms < 0 {
                                 first_content_ms = self.start.elapsed().as_millis() as i64;
                             }
-                            crate::window::record_live_taskbar_tokens(
-                                crate::window::estimate_stream_tokens(partial_json),
-                            );
+                            Some(partial_json.as_str())
                         }
-                        _ => {}
+                        _ => None,
+                    };
+                    if let Some(s) = delta_text {
+                        crate::window::record_live_taskbar_tokens(
+                            crate::window::estimate_stream_tokens(s),
+                        );
+                        let est = crate::token_speed::estimate_text_tokens(s);
+                        if est > 0.0 {
+                            let now = Instant::now();
+                            let gap = now.saturating_duration_since(last_token_at);
+                            last_token_at = now;
+                            stream_estimated_tokens += est;
+                            self.app.record_stream_tokens(est, gap);
+                        }
                     }
                     capture_stream_usage(&canonical_ev, &mut captured_usage);
                     for frame in encoder.encode_event(&canonical_ev) {
@@ -199,6 +208,12 @@ impl Relay<'_> {
                 }
                 for (ev_name, data) in sse_parser.flush() {
                     for canonical_ev in decoder.push_sse_event(ev_name.as_deref(), &data) {
+                        record_canonical_delta_tokens(
+                            self.app,
+                            &canonical_ev,
+                            &mut last_token_at,
+                            &mut stream_estimated_tokens,
+                        );
                         capture_stream_usage(&canonical_ev, &mut captured_usage);
                         for frame in encoder.encode_event(&canonical_ev) {
                             let _ = write_chunk(socket, &frame).await;
@@ -206,6 +221,12 @@ impl Relay<'_> {
                     }
                 }
                 for canonical_ev in decoder.finish() {
+                    record_canonical_delta_tokens(
+                        self.app,
+                        &canonical_ev,
+                        &mut last_token_at,
+                        &mut stream_estimated_tokens,
+                    );
                     capture_stream_usage(&canonical_ev, &mut captured_usage);
                     for frame in encoder.encode_event(&canonical_ev) {
                         let _ = write_chunk(socket, &frame).await;
@@ -251,6 +272,7 @@ impl Relay<'_> {
             true,
             effective_chunks,
             has_reasoning_stream,
+            stream_estimated_tokens > 0.0,
             log_err_body,
             if log_is_err {
                 super::usage::format_body(self.request_body)
@@ -292,6 +314,8 @@ impl Relay<'_> {
         // at the end would lose input/cache usage carried in early events
         // (e.g. Anthropic `message_start`) once a long stream exceeds the tail cap.
         let mut usage_acc = Usage::default();
+        let mut stream_estimated_tokens: f64 = 0.0;
+        let mut last_token_at = self.start;
         while let Some(chunk) = stream.next().await {
             let chunk = match chunk {
                 Ok(c) => c,
@@ -305,18 +329,26 @@ impl Relay<'_> {
                 ttft_ms = now_ms;
             }
             for (_ev, data) in sse_parser.push_bytes(&chunk) {
-                merge_usage_payload(&mut usage_acc, &data, Some(&vendor_extractor));
+                let trimmed = data.trim();
+                if !trimmed.is_empty() && trimmed != "[DONE]" {
+                    if let Ok(obj) = serde_json::from_str::<Value>(trimmed) {
+                        merge_usage_value(&mut usage_acc, &obj, Some(&vendor_extractor));
+                        let est = crate::token_speed::estimate_sse_json_tokens(&obj);
+                        if est > 0.0 {
+                            crate::window::record_live_taskbar_tokens(est);
+                            let now = Instant::now();
+                            let gap = now.saturating_duration_since(last_token_at);
+                            last_token_at = now;
+                            stream_estimated_tokens += est;
+                            self.app.record_stream_tokens(est, gap);
+                        }
+                    }
+                }
                 if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
                     has_reasoning_stream = true;
                 }
                 if first_content_ms < 0 && chunk_has_content_delta(&data) {
                     first_content_ms = now_ms;
-                }
-                if chunk_has_content_delta(&data) {
-                    let est = estimate_sse_delta_tokens(&data);
-                    if est > 0.0 {
-                        crate::window::record_live_taskbar_tokens(est);
-                    }
                 }
             }
             chunk_count += 1;
@@ -327,7 +359,21 @@ impl Relay<'_> {
             }
         }
         for (_ev, data) in sse_parser.flush() {
-            merge_usage_payload(&mut usage_acc, &data, Some(&vendor_extractor));
+            let trimmed = data.trim();
+            if !trimmed.is_empty() && trimmed != "[DONE]" {
+                if let Ok(obj) = serde_json::from_str::<Value>(trimmed) {
+                    merge_usage_value(&mut usage_acc, &obj, Some(&vendor_extractor));
+                    let est = crate::token_speed::estimate_sse_json_tokens(&obj);
+                    if est > 0.0 {
+                        crate::window::record_live_taskbar_tokens(est);
+                        let now = Instant::now();
+                        let gap = now.saturating_duration_since(last_token_at);
+                        last_token_at = now;
+                        stream_estimated_tokens += est;
+                        self.app.record_stream_tokens(est, gap);
+                    }
+                }
+            }
             if !has_reasoning_stream && chunk_has_reasoning_delta(&data) {
                 has_reasoning_stream = true;
             }
@@ -373,6 +419,7 @@ impl Relay<'_> {
             true,
             chunk_count,
             has_reasoning_stream,
+            stream_estimated_tokens > 0.0,
             log_err_body,
             if log_is_err {
                 super::usage::format_body(self.request_body)
@@ -410,6 +457,7 @@ impl Relay<'_> {
                     total_ms,
                     false,
                     0,
+                    false,
                     false,
                     err_msg,
                     super::usage::format_body(self.request_body),
@@ -505,6 +553,7 @@ impl Relay<'_> {
             false,
             0,
             false,
+            false,
             error_body,
             request_body,
         );
@@ -551,49 +600,32 @@ fn chunk_has_content_delta(text: &str) -> bool {
             && (text.contains("\"content\"") || text.contains("\"tool_calls\"")))
 }
 
-fn estimate_sse_delta_tokens(data: &str) -> f64 {
-    let Ok(v) = serde_json::from_str::<Value>(data) else {
-        return 0.0;
+fn record_canonical_delta_tokens(
+    app: &dyn GatewayHost,
+    ev: &CanonicalStreamEvent,
+    last_token_at: &mut Instant,
+    stream_estimated_tokens: &mut f64,
+) {
+    let text = match ev {
+        CanonicalStreamEvent::ThinkingDelta { text, .. } if !text.is_empty() => Some(text.as_str()),
+        CanonicalStreamEvent::TextDelta { text, .. } if !text.is_empty() => Some(text.as_str()),
+        CanonicalStreamEvent::ToolCallArgsDelta { partial_json, .. }
+            if !partial_json.is_empty() =>
+        {
+            Some(partial_json.as_str())
+        }
+        _ => None,
     };
-    let mut tokens = 0.0;
-    // Anthropic Messages SSE: {"delta":{"text"|"thinking"|"partial_json": "..."}}
-    // OpenAI Responses SSE:   {"delta":"..."}
-    if let Some(delta) = v.get("delta") {
-        if let Some(s) = delta.as_str() {
-            tokens += crate::window::estimate_stream_tokens(s);
-        } else if let Some(obj) = delta.as_object() {
-            for key in ["text", "thinking", "partial_json", "content", "reasoning_content"] {
-                if let Some(s) = obj.get(key).and_then(|x| x.as_str()) {
-                    tokens += crate::window::estimate_stream_tokens(s);
-                }
-            }
+    if let Some(s) = text {
+        let est = crate::token_speed::estimate_text_tokens(s);
+        if est > 0.0 {
+            let now = Instant::now();
+            let gap = now.saturating_duration_since(*last_token_at);
+            *last_token_at = now;
+            *stream_estimated_tokens += est;
+            app.record_stream_tokens(est, gap);
         }
     }
-    // OpenAI Chat Completions SSE: {"choices":[{"delta":{"content"|"reasoning_content"|"tool_calls":...}}]}
-    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
-        for choice in choices {
-            let Some(delta) = choice.get("delta").and_then(|d| d.as_object()) else {
-                continue;
-            };
-            for key in ["content", "reasoning_content"] {
-                if let Some(s) = delta.get(key).and_then(|x| x.as_str()) {
-                    tokens += crate::window::estimate_stream_tokens(s);
-                }
-            }
-            if let Some(calls) = delta.get("tool_calls").and_then(|x| x.as_array()) {
-                for call in calls {
-                    if let Some(args) = call
-                        .get("function")
-                        .and_then(|f| f.get("arguments"))
-                        .and_then(|a| a.as_str())
-                    {
-                        tokens += crate::window::estimate_stream_tokens(args);
-                    }
-                }
-            }
-        }
-    }
-    tokens
 }
 
 fn capture_stream_usage(ev: &CanonicalStreamEvent, acc: &mut Usage) {

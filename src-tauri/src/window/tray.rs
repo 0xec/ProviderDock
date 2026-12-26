@@ -3,6 +3,8 @@
 use super::float::toggle_floating_widget;
 #[cfg(target_os = "macos")]
 use super::misc::set_dock_icon_visible;
+#[cfg(target_os = "macos")]
+use crate::settings::get_setting_or;
 use crate::settings::get_setting;
 use crate::state::AppState;
 use tauri::Manager;
@@ -77,7 +79,12 @@ pub fn setup_tray(app: &tauri::AppHandle, state: &AppState) -> tauri::Result<()>
     #[cfg(target_os = "macos")]
     let builder = {
         let icon = Image::new(include_bytes!("../../icons/tray-macos.rgba"), 44, 44);
-        TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon)
+        let b = TrayIconBuilder::with_id("providerdock-tray").icon_templated(icon);
+        if get_setting_or(state, "trayShowTokenSpeed", "true") == "true" {
+            b.title(crate::token_speed::format_tray_speed(0))
+        } else {
+            b
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let builder = {
@@ -121,4 +128,56 @@ pub fn setup_tray(app: &tauri::AppHandle, state: &AppState) -> tauri::Result<()>
 
     builder.build(app)?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn spawn_tray_speed_loop(app: tauri::AppHandle, state: AppState) {
+    let initial_enabled = get_setting_or(&state, "trayShowTokenSpeed", "true") == "true";
+    let mut last_rendered = if initial_enabled {
+        Some(crate::token_speed::format_tray_speed(0))
+    } else {
+        None
+    };
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let Some(tray) = app.tray_by_id("providerdock-tray") else {
+                break;
+            };
+            let enabled = get_setting_or(&state, "trayShowTokenSpeed", "true") == "true";
+            if !enabled {
+                if last_rendered.is_some() {
+                    let _ = tray.set_title::<&str>(None);
+                    last_rendered = None;
+                }
+                state.token_speed.notified_config().await;
+                continue;
+            }
+
+            let snap = state.token_speed.snapshot();
+            let title = crate::token_speed::format_tray_speed(snap.tps);
+            if last_rendered.as_deref() != Some(title.as_str()) {
+                let _ = tray.set_title(Some(&title));
+                last_rendered = Some(title);
+            }
+
+            if snap.has_samples {
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                    _ = state.token_speed.notified_config() => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = state.token_speed.notified_activity() => {
+                        // Brief coalesce window so initial burst updates immediately without thrashing.
+                        tokio::select! {
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+                            _ = state.token_speed.notified_config() => {}
+                        }
+                    }
+                    _ = state.token_speed.notified_config() => {}
+                }
+            }
+        }
+    });
 }

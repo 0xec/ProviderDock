@@ -400,7 +400,9 @@
       "quotaDisplayMode": "Режим показа квот",
       "quotaDisplayModeDesc": "Показывать шкалу и проценты как израсходовано или осталось",
       "quotaUsed": "Использовано",
-      "quotaRemaining": "Осталось"
+      "quotaRemaining": "Осталось",
+      "trayTokenSpeed": "Показывать скорость токенов в строке меню",
+      "trayTokenSpeedDesc": "Отображать текущую скорость вывода локального шлюза (tok/s) справа от значка в macOS"
     },
     "appearance": {
       "title": "Оформление",

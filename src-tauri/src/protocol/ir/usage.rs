@@ -116,6 +116,17 @@ impl Usage {
     }
 }
 
+/// Merge usage fields from a parsed JSON event object into `out`.
+pub fn merge_usage_value(out: &mut Usage, obj: &Value, vendor_cost: Option<VendorCostFn<'_>>) {
+    if let Some(u) = obj.get("usage") {
+        out.merge_json(u, vendor_cost);
+    } else if let Some(u) = obj.get("message").and_then(|m| m.get("usage")) {
+        out.merge_json(u, vendor_cost);
+    } else if let Some(u) = obj.get("response").and_then(|r| r.get("usage")) {
+        out.merge_json(u, vendor_cost);
+    }
+}
+
 /// Merge usage fields from one JSON payload (a stream event or a full response
 /// object) into `out`.
 pub fn merge_usage_payload(out: &mut Usage, payload: &str, vendor_cost: Option<VendorCostFn<'_>>) {
@@ -126,13 +137,7 @@ pub fn merge_usage_payload(out: &mut Usage, payload: &str, vendor_cost: Option<V
     let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
         return;
     };
-    if let Some(u) = obj.get("usage") {
-        out.merge_json(u, vendor_cost);
-    } else if let Some(u) = obj.get("message").and_then(|m| m.get("usage")) {
-        out.merge_json(u, vendor_cost);
-    } else if let Some(u) = obj.get("response").and_then(|r| r.get("usage")) {
-        out.merge_json(u, vendor_cost);
-    }
+    merge_usage_value(out, &obj, vendor_cost);
 }
 
 pub fn extract_usage_with_vendor(payload: &[u8], vendor_cost: Option<VendorCostFn<'_>>) -> Usage {

@@ -11,6 +11,7 @@ import {
 
 export const EMPTY_SETTINGS: Settings = {
   quotaDisplayMode: "used",
+  trayShowTokenSpeed: true,
   widgetBarWidthStyle: "fullWidth",
   widgetSubOrder: [],
   widgetSubSelected: [],

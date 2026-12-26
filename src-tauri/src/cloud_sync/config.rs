@@ -19,6 +19,7 @@ pub const SETTINGS_KEY_DEVICE_ID: &str = "cloudSyncDeviceId";
 /// 纳入云同步的设置白名单（排除本地窗口几何、开机自启、静默启动及云同步自身配置）。
 pub const SYNCED_SETTING_KEYS: &[&str] = &[
     "quotaDisplayMode",
+    "trayShowTokenSpeed",
     "widgetBarWidthStyle",
     "widgetSubOrder",
     "widgetSubSelected",

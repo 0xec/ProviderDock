@@ -195,6 +195,7 @@ export type FloatEffect = (typeof FLOAT_EFFECTS)[keyof typeof FLOAT_EFFECTS];
 
 export type Settings = {
   quotaDisplayMode: "used" | "remaining";
+  trayShowTokenSpeed: boolean;
   widgetBarWidthStyle: "fullWidth" | "halfWidth";
   widgetSubOrder: string[];
   widgetSubSelected: string[];

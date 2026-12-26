@@ -21,6 +21,8 @@ pub trait GatewayHost: Send + Sync + 'static {
         Vec<crate::model::AgentConfigPlan>,
     );
     fn record_usage(&self, entry: serde_json::Value);
+    fn record_stream_tokens(&self, _tokens: f64, _gap: Duration) {}
+    fn record_completed_tps(&self, _tps: i64, _duration_ms: i64) {}
     fn expected_auth_token(&self) -> Option<String>;
     fn allow_lan(&self) -> bool {
         false

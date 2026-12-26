@@ -400,7 +400,9 @@
       "quotaDisplayMode": "Exibição de cotas",
       "quotaDisplayModeDesc": "Mostrar barras e porcentagens como usado ou restante",
       "quotaUsed": "Usado",
-      "quotaRemaining": "Restante"
+      "quotaRemaining": "Restante",
+      "trayTokenSpeed": "Mostrar velocidade de tokens na barra de menus",
+      "trayTokenSpeedDesc": "Exibir ao vivo a velocidade de saída do gateway local (tok/s) à direita do ícone no macOS"
     },
     "appearance": {
       "title": "Aparência",

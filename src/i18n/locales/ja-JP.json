@@ -400,7 +400,9 @@
       "quotaDisplayMode": "残量表示方式",
       "quotaDisplayModeDesc": "バーとパーセントを使用量または残量で表示",
       "quotaUsed": "使用量",
-      "quotaRemaining": "残量"
+      "quotaRemaining": "残量",
+      "trayTokenSpeed": "メニューバーにトークン速度を表示",
+      "trayTokenSpeedDesc": "macOS メニューバーアイコンの右側にローカルゲートウェイの出力速度（tok/s）をリアルタイム表示"
     },
     "appearance": {
       "title": "外観とカラー",

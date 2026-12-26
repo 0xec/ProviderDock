@@ -244,6 +244,7 @@ pub(crate) fn apply_remote_payload_with_dirs(
 
     app.emit_subscriptions_updated();
     app.emit_theme_changed();
+    app.token_speed.notify_config_changed();
     app.emit_cloud_sync_updated();
 
     Ok(warnings)

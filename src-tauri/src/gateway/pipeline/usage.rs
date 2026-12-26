@@ -97,6 +97,7 @@ pub(super) fn record_usage(
     is_stream: bool,
     chunk_count: usize,
     has_reasoning_stream: bool,
+    has_live_token_samples: bool,
     error_body: String,
     request_body: String,
 ) {
@@ -111,6 +112,18 @@ pub(super) fn record_usage(
         chunk_count,
         has_reasoning_stream,
     );
+    if !is_http_error && !has_live_token_samples {
+        if let Some(tps_val) = tps {
+            if tps_val > 0 {
+                let dur_ms = if is_stream && ttft_ms >= 0 && total_ms > ttft_ms {
+                    total_ms - ttft_ms
+                } else {
+                    total_ms
+                };
+                app.record_completed_tps(tps_val, dur_ms);
+            }
+        }
+    }
     let total_input = total_input_tokens(&usage);
     let hit_pct = cache_hit_percent(&usage);
 

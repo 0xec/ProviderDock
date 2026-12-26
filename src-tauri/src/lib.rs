@@ -31,6 +31,7 @@ mod state;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod token_speed;
 mod updater;
 mod util;
 mod widget_sync;
@@ -139,6 +140,8 @@ pub fn run() {
 
             window::setup_tray(app.handle(), &state)?;
             state.set_app_handle(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            window::spawn_tray_speed_loop(app.handle().clone(), state.clone());
             state.set_on_subscriptions_updated(widget_sync::sync_widget_state);
             let widget_refresh_state = state.clone();
             widget_sync::init_widget_refresh_listener(move || {

@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 
 const ALLOWED_SETTING_KEYS: &[&str] = &[
     "quotaDisplayMode",
+    "trayShowTokenSpeed",
     "widgetBarWidthStyle",
     "widgetSubOrder",
     "widgetSubSelected",
@@ -55,6 +56,7 @@ fn sanitize_hex_color(color_hex: &str) -> &str {
 pub fn get_settings(app: &AppState) -> Value {
     json!({
         "quotaDisplayMode": get_setting_or(app, "quotaDisplayMode", "used"),
+        "trayShowTokenSpeed": get_setting_or(app, "trayShowTokenSpeed", "true") == "true",
         "widgetBarWidthStyle": get_setting_or(app, "widgetBarWidthStyle", "fullWidth"),
         "widgetSubOrder": parse_string_vec_setting(app, "widgetSubOrder"),
         "widgetSubSelected": parse_string_vec_setting(app, "widgetSubSelected"),
@@ -239,6 +241,9 @@ pub fn set_setting_value(app: &AppState, key: &str, value: &str) -> String {
             crate::window::refresh_float_title(handle, app);
         }
     }
+    if key == "trayShowTokenSpeed" {
+        app.token_speed.notify_config_changed();
+    }
     String::new()
 }
 
@@ -399,4 +404,24 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppInner;
+
+    #[test]
+    fn tray_show_token_speed_defaults_true_and_toggles() {
+        let app = AppInner::new_in_memory(vec![], vec![]);
+        assert_eq!(get_settings(&app)["trayShowTokenSpeed"], true);
+
+        let err = set_setting_value(&app, "trayShowTokenSpeed", "false");
+        assert!(err.is_empty(), "unexpected error: {err}");
+        assert_eq!(get_settings(&app)["trayShowTokenSpeed"], false);
+
+        let err = set_setting_value(&app, "trayShowTokenSpeed", "true");
+        assert!(err.is_empty(), "unexpected error: {err}");
+        assert_eq!(get_settings(&app)["trayShowTokenSpeed"], true);
+    }
 }

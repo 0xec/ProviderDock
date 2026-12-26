@@ -33,4 +33,4 @@ pub use taskbar_widget::{
 };
 pub use tray::{apply_silent_start, refresh_tray_menu, setup_tray};
 #[cfg(target_os = "macos")]
-pub use tray::show_main_window;
+pub use tray::{show_main_window, spawn_tray_speed_loop};

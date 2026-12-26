@@ -51,6 +51,8 @@ const { Text, Title, Paragraph } = Typography;
 
 const IS_WINDOWS =
   typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+const IS_MACOS =
+  typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 
 function generateGatewayApiKey(): string {
   const bytes = new Uint8Array(16);
@@ -355,7 +357,7 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
               <SettingRow
                 label={t("settings.general.quotaDisplayMode")}
                 description={t("settings.general.quotaDisplayModeDesc")}
-                last
+                last={!IS_MACOS}
               >
                 <Segmented
                   value={settings.quotaDisplayMode}
@@ -366,6 +368,18 @@ export default function SettingsPage({ sidebarOpen }: { sidebarOpen: boolean }) 
                   ]}
                 />
               </SettingRow>
+              {IS_MACOS && (
+                <SettingRow
+                  label={t("settings.general.trayTokenSpeed")}
+                  description={t("settings.general.trayTokenSpeedDesc")}
+                  last
+                >
+                  <Switch
+                    checked={settings.trayShowTokenSpeed !== false}
+                    onChange={(v) => saveSetting("trayShowTokenSpeed", String(v))}
+                  />
+                </SettingRow>
+              )}
             </SurfaceCard>
           </Flex>
         );

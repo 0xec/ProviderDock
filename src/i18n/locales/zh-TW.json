@@ -400,7 +400,9 @@
       "quotaDisplayMode": "配額顯示口徑",
       "quotaDisplayModeDesc": "進度條與百分比顯示使用量或剩餘量",
       "quotaUsed": "已用",
-      "quotaRemaining": "剩餘"
+      "quotaRemaining": "剩餘",
+      "trayTokenSpeed": "選單列顯示 Token 速度",
+      "trayTokenSpeedDesc": "在 macOS 選單列圖示右側即時顯示本機路由閘道的輸出速度（tok/s）"
     },
     "appearance": {
       "title": "外觀與顏色",
