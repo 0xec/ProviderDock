@@ -1055,16 +1055,15 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use tauri::AppHandle;
-
     pub fn estimate_tokens(_text: &str) -> f64 { 0.0 }
     pub fn record_live_tokens(_tokens: f64) {}
-    pub fn start(_app: AppHandle, _initial_visible: bool, _accent_hex: &str) {}
     pub fn stop() {}
     pub fn set_visible(_visible: bool) {}
     pub fn set_accent_color(_hex: &str) {}
 }
 
 pub use platform::{
-    estimate_tokens, record_live_tokens, set_accent_color, set_visible, start, stop,
+    estimate_tokens, record_live_tokens, set_accent_color, set_visible, stop,
 };
+#[cfg(windows)]
+pub use platform::start;
